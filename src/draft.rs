@@ -95,6 +95,7 @@ fn source_key(s: &Source) -> String {
         Source::Worktree => "worktree".into(),
         Source::Staged => "staged".into(),
         Source::Range { old, new, .. } => format!("{old}..{new}"),
+        Source::Patch { label } => format!("patch:{label}"),
     }
 }
 

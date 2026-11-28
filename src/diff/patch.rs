@@ -1,0 +1,748 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Reviews of a diff that isn't read from git directly: a patch file, `git diff`
+//! piped in (pager mode), `jj diff --git`, a GitHub pull request's patch, or two
+//! files compared by `git difftool`.
+//!
+//! A patch only holds the changed lines and a little context. When it names the
+//! old blob (`index abc123..def456`) and the repository has it, verdict reads the
+//! whole old file and applies the patch to it, so the review has full files: the
+//! full-file view works and highlighting starts from line 1. Otherwise each file is
+//! rebuilt from the patch alone, with the lines it doesn't show left blank.
+
+use super::load::{Versions, build};
+use super::{FileDiff, Hunk};
+use crate::git::{self, Mode, Status};
+use std::path::Path;
+
+/// One file in a patch, as parsed.
+#[derive(Default, Debug)]
+struct PFile {
+    old_path: Option<String>,
+    new_path: Option<String>,
+    old_oid: Option<String>,
+    mode: Option<Mode>,
+    created: bool,
+    deleted: bool,
+    binary: bool,
+    hunks: Vec<PHunk>,
+}
+
+#[derive(Debug)]
+struct PHunk {
+    old_start: usize,
+    /// (' ' | '-' | '+', text with its line ending).
+    lines: Vec<(char, String)>,
+}
+
+/// Remove terminal colors (`git diff` piped to a pager is colored).
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            if it.peek() == Some(&'[') {
+                it.next();
+                // Parameters, then one final byte in @..~.
+                for d in it.by_ref() {
+                    if ('@'..='~').contains(&d) {
+                        break;
+                    }
+                }
+            } else {
+                it.next();
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Whether `text` looks like a diff (it has a file header and a hunk, or a binary
+/// file line).
+pub fn looks_like_diff(text: &str) -> bool {
+    let mut header = false;
+    for l in text.lines() {
+        if l.starts_with("diff --git ") || l.starts_with("--- ") || l.starts_with("+++ ") {
+            header = true;
+        } else if header && (l.starts_with("@@ ") || l.starts_with("Binary files ")) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `a/src/x.rs` -> `src/x.rs`; `/dev/null` -> None. Handles git's quoted paths.
+fn clean_path(raw: &str) -> Option<String> {
+    let raw = raw.split('\t').next().unwrap_or(raw).trim_end();
+    let p = unquote(raw);
+    if p == "/dev/null" {
+        return None;
+    }
+    let p = p
+        .strip_prefix("a/")
+        .or_else(|| p.strip_prefix("b/"))
+        .unwrap_or(&p)
+        .to_owned();
+    Some(p)
+}
+
+/// Undo git's C-style quoting of unusual paths: `"a/caf\303\251.txt"`.
+fn unquote(s: &str) -> String {
+    let Some(inner) = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return s.to_owned();
+    };
+    let mut bytes = Vec::new();
+    let mut it = inner.bytes().peekable();
+    while let Some(b) = it.next() {
+        if b != b'\\' {
+            bytes.push(b);
+            continue;
+        }
+        match it.next() {
+            Some(b'n') => bytes.push(b'\n'),
+            Some(b't') => bytes.push(b'\t'),
+            Some(d @ b'0'..=b'7') => {
+                let mut v = u32::from(d - b'0');
+                for _ in 0..2 {
+                    if let Some(&n @ b'0'..=b'7') = it.peek() {
+                        v = v * 8 + u32::from(n - b'0');
+                        it.next();
+                    }
+                }
+                bytes.push(v as u8);
+            }
+            Some(o) => bytes.push(o),
+            None => {}
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The two paths of `diff --git a/x b/y`, when they can be told apart.
+fn git_header_paths(rest: &str) -> (Option<String>, Option<String>) {
+    if let Some(inner) = rest.strip_prefix('"') {
+        // Quoted paths: split after the closing quote.
+        if let Some(end) = inner.find("\" ").map(|i| i + 2) {
+            return (clean_path(&rest[..end]), clean_path(rest[end..].trim()));
+        }
+    }
+    // Unquoted: the two halves are "a/P b/P" with the same P when not renamed.
+    let n = rest.len();
+    if n % 2 == 1 {
+        let (a, b) = (&rest[..n / 2], &rest[n / 2 + 1..]);
+        if a.get(2..) == b.get(2..) {
+            return (clean_path(a), clean_path(b));
+        }
+    }
+    match rest.find(" b/") {
+        Some(i) => (clean_path(&rest[..i]), clean_path(&rest[i + 1..])),
+        None => (None, None),
+    }
+}
+
+/// "@@ -12,5 +12,7 @@ fn x" -> (12, 5, 7): where the hunk starts in the old file,
+/// and how many old and new lines it has (1 when the count is left out).
+fn hunk_header(line: &str) -> Option<(usize, usize, usize)> {
+    let mut parts = line.split_whitespace().skip(1);
+    let range = |s: &str| -> Option<(usize, usize)> {
+        let mut it = s.splitn(2, ',');
+        let start = it.next()?.parse().ok()?;
+        let count = match it.next() {
+            Some(c) => c.parse().ok()?,
+            None => 1,
+        };
+        Some((start, count))
+    };
+    let (old_start, old_count) = range(parts.next()?.strip_prefix('-')?)?;
+    let (_, new_count) = range(parts.next()?.strip_prefix('+')?)?;
+    Some((old_start, old_count, new_count))
+}
+
+fn parse(text: &str) -> Vec<PFile> {
+    let mut files: Vec<PFile> = Vec::new();
+    let mut cur: Option<PFile> = None;
+    // Old and new lines still to come in the current hunk, from its header. A hunk
+    // ends when both are used up, so whatever follows it (the next file, a blank
+    // line and the next commit in `git log -p`) is never taken for its lines.
+    let mut left: Option<(usize, usize)> = None;
+    let flush = |cur: &mut Option<PFile>, files: &mut Vec<PFile>| {
+        if let Some(f) = cur.take() {
+            if f.old_path.is_some() || f.new_path.is_some() {
+                files.push(f);
+            }
+        }
+    };
+    for raw in text.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\n', '\r']);
+        if let Some((old, new)) = left {
+            let f = cur.as_mut().expect("a hunk is inside a file");
+            let h = f.hunks.last_mut().expect("in a hunk");
+            let c = match line.chars().next() {
+                Some(c @ (' ' | '-' | '+')) => Some(c),
+                // An empty context line whose leading space was stripped.
+                None => Some(' '),
+                _ => None,
+            };
+            let fits = match c {
+                Some(' ') => old > 0 && new > 0,
+                Some('-') => old > 0,
+                Some('+') => new > 0,
+                _ => false,
+            };
+            if let (Some(c), true) = (c, fits) {
+                let body = if line.is_empty() {
+                    raw.to_owned()
+                } else {
+                    raw[1..].to_owned()
+                };
+                h.lines.push((c, body));
+                let (old, new) = match c {
+                    ' ' => (old - 1, new - 1),
+                    '-' => (old - 1, new),
+                    _ => (old, new - 1),
+                };
+                left = (old > 0 || new > 0).then_some((old, new));
+                continue;
+            }
+            if !line.starts_with('\\') {
+                // The hunk is shorter than its header said: take it as it is.
+                left = None;
+            }
+        }
+        if line.starts_with('\\') {
+            // "\ No newline at end of file": the line before has no newline.
+            if let Some((_, t)) = cur
+                .as_mut()
+                .and_then(|f| f.hunks.last_mut())
+                .and_then(|h| h.lines.last_mut())
+            {
+                let trimmed = t.trim_end_matches(['\n', '\r']).len();
+                t.truncate(trimmed);
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            flush(&mut cur, &mut files);
+            let (a, b) = git_header_paths(rest);
+            cur = Some(PFile {
+                old_path: a,
+                new_path: b,
+                ..PFile::default()
+            });
+        } else if let Some(rest) = line.strip_prefix("--- ") {
+            if cur.as_ref().is_none_or(|f| !f.hunks.is_empty()) {
+                flush(&mut cur, &mut files);
+                cur = Some(PFile::default());
+            }
+            let f = cur.as_mut().expect("just set");
+            match clean_path(rest) {
+                Some(p) => f.old_path = Some(p),
+                None => f.created = true,
+            }
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            if let Some(f) = cur.as_mut() {
+                match clean_path(rest) {
+                    Some(p) => f.new_path = Some(p),
+                    None => f.deleted = true,
+                }
+            }
+        } else if line.starts_with("@@ ") {
+            let Some(f) = cur.as_mut() else { continue };
+            if let Some((o, old, new)) = hunk_header(line) {
+                f.hunks.push(PHunk {
+                    old_start: o,
+                    lines: Vec::new(),
+                });
+                left = (old > 0 || new > 0).then_some((old, new));
+            }
+        } else if let Some(f) = cur.as_mut() {
+            if let Some(m) = line
+                .strip_prefix("new file mode ")
+                .or_else(|| line.strip_prefix("new mode "))
+            {
+                f.mode = Mode::parse(m.trim());
+                f.created |= line.starts_with("new file");
+            } else if line.starts_with("deleted file mode ") {
+                f.deleted = true;
+            } else if let Some(p) = line.strip_prefix("rename from ") {
+                f.old_path = Some(unquote(p));
+            } else if let Some(p) = line.strip_prefix("rename to ") {
+                f.new_path = Some(unquote(p));
+            } else if let Some(rest) = line.strip_prefix("index ") {
+                let mut parts = rest.split_whitespace();
+                if let Some(range) = parts.next() {
+                    let old = range.split("..").next().unwrap_or("");
+                    if !old.chars().all(|c| c == '0') {
+                        f.old_oid = Some(old.to_owned());
+                    }
+                }
+                if let Some(m) = parts.next() {
+                    f.mode = f.mode.or(Mode::parse(m));
+                }
+            } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                f.binary = true;
+            }
+        }
+    }
+    flush(&mut cur, &mut files);
+    files
+}
+
+/// The old file's content from the repository, if it has the blob.
+fn old_blob(repo: Option<&Path>, oid: &str) -> Option<Vec<u8>> {
+    let repo = repo?;
+    git::run(repo, &["cat-file", "blob", oid]).ok()
+}
+
+/// Apply `hunks` to `old`. `None` if they don't fit (the context doesn't match).
+fn apply(old: &[String], hunks: &[PHunk]) -> Option<Vec<String>> {
+    let mut out = Vec::with_capacity(old.len());
+    let mut at = 0usize;
+    for h in hunks {
+        // A hunk with no old lines starts after line old_start, not at it.
+        let has_old = h.lines.iter().any(|(c, _)| *c != '+');
+        let start = if has_old {
+            h.old_start.checked_sub(1)?
+        } else {
+            h.old_start
+        };
+        if start < at || start > old.len() {
+            return None;
+        }
+        out.extend_from_slice(&old[at..start]);
+        at = start;
+        for (c, t) in &h.lines {
+            match c {
+                '+' => out.push(t.clone()),
+                _ => {
+                    let o = old.get(at)?;
+                    if o.trim_end_matches(['\n', '\r']) != t.trim_end_matches(['\n', '\r']) {
+                        return None;
+                    }
+                    if *c == ' ' {
+                        out.push(o.clone());
+                    }
+                    at += 1;
+                }
+            }
+        }
+    }
+    out.extend_from_slice(old.get(at..)?);
+    Some(out)
+}
+
+/// Both versions rebuilt from the hunks alone. Lines the patch doesn't show are
+/// blank, the same on both sides, so they diff as unchanged.
+fn sparse(hunks: &[PHunk]) -> (Vec<String>, Vec<String>) {
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    for h in hunks {
+        let has_old = h.lines.iter().any(|(c, _)| *c != '+');
+        let o0 = if has_old {
+            h.old_start.saturating_sub(1)
+        } else {
+            h.old_start
+        };
+        // Pad the gap before the hunk, the same length on both sides.
+        while old.len() < o0 {
+            old.push("\n".to_owned());
+            new.push("\n".to_owned());
+        }
+        for (c, t) in &h.lines {
+            match c {
+                '+' => new.push(t.clone()),
+                '-' => old.push(t.clone()),
+                _ => {
+                    old.push(t.clone());
+                    new.push(t.clone());
+                }
+            }
+        }
+    }
+    (old, new)
+}
+
+/// The files of a unified diff, ready to review. `repo`, when given, supplies whole
+/// old files (see the module docs).
+pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>, String> {
+    let text = strip_ansi(text);
+    let parsed = parse(&text);
+    if parsed.is_empty() {
+        return Err("no diff found in the input".into());
+    }
+    let mut out = Vec::new();
+    let mut texts = Vec::new();
+    for p in parsed {
+        let path = match (&p.new_path, &p.old_path) {
+            (Some(n), _) if !p.deleted => n.clone(),
+            (_, Some(o)) => o.clone(),
+            (Some(n), None) => n.clone(),
+            (None, None) => continue,
+        };
+        let renamed = match (&p.old_path, &p.new_path) {
+            (Some(o), Some(n)) if o != n && !p.created && !p.deleted => Some(o.clone()),
+            _ => None,
+        };
+        let status = if p.created {
+            Status::Untracked
+        } else if p.deleted {
+            Status::Deleted
+        } else if renamed.is_some() {
+            Status::Renamed
+        } else {
+            Status::Modified
+        };
+        let mode = p.mode.unwrap_or(Mode::Regular);
+        if !mode.is_file() {
+            continue;
+        }
+        if p.binary {
+            let mut f = build(Versions {
+                path: path.clone(),
+                old_path: renamed,
+                status,
+                mode,
+                old: Vec::new(),
+                new: (!p.deleted).then(Vec::new),
+            })
+            .unwrap_or_else(|| empty_file(&path, status, mode));
+            f.binary = true;
+            f.hunks = vec![Hunk::placeholder(
+                "binary file",
+                "binary content changed (not shown in the patch)".into(),
+            )];
+            out.push(f);
+            continue;
+        }
+        let whole_old = if p.created {
+            Some(Vec::new())
+        } else {
+            p.old_oid
+                .as_deref()
+                .and_then(|oid| old_blob(repo, oid))
+                .filter(|b| !super::is_binary(b))
+                .map(|b| super::split_lines(&String::from_utf8_lossy(&b)))
+        };
+        let (old, new, whole) = match whole_old.and_then(|o| apply(&o, &p.hunks).map(|n| (o, n))) {
+            Some((o, n)) => (o, n, true),
+            None => {
+                let (o, n) = sparse(&p.hunks);
+                (o, n, false)
+            }
+        };
+        let join = |v: &[String]| v.concat().into_bytes();
+        texts.push(Text {
+            whole,
+            v: Versions {
+                path,
+                old_path: renamed,
+                status,
+                mode,
+                old: join(&old),
+                new: (!p.deleted).then(|| join(&new)),
+            },
+        });
+    }
+    for v in merge_repeats(texts) {
+        out.extend(build(v));
+    }
+    // Stable: a file that's still in the list more than once keeps its order.
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// One text file's versions as read from a patch, and whether they're whole files
+/// (the patch applied to the old blob) rather than rebuilt from the hunks.
+struct Text {
+    whole: bool,
+    v: Versions,
+}
+
+/// A file a patch changes more than once (`git log -p`, a patch series) becomes
+/// one diff, from its first version to its last, when the changes follow on from
+/// each other: each one's new file is the next one's old file. That's the net
+/// change, as `git diff` over those commits would show it. Otherwise (commits
+/// filtered out in between, or files rebuilt from hunks) each change stays its own
+/// diff.
+fn merge_repeats(texts: Vec<Text>) -> Vec<Versions> {
+    let mut groups: Vec<Vec<Text>> = Vec::new();
+    for t in texts {
+        match groups.iter_mut().find(|g| g[0].v.path == t.v.path) {
+            Some(g) => g.push(t),
+            None => groups.push(vec![t]),
+        }
+    }
+    let mut out = Vec::new();
+    for mut g in groups {
+        if g.len() == 1 {
+            out.extend(g.pop().map(|t| t.v));
+            continue;
+        }
+        let follows = |a: &Text, b: &Text| a.v.new.as_deref() == Some(b.v.old.as_slice());
+        let mergeable = g.iter().all(|t| t.whole && t.v.old_path.is_none());
+        // `git log -p` lists the newest commit first; a patch series, the oldest.
+        if mergeable && g.windows(2).all(|w| follows(&w[1], &w[0])) {
+            g.reverse();
+        }
+        if mergeable && g.windows(2).all(|w| follows(&w[0], &w[1])) {
+            let last = g.pop().expect("two or more");
+            let first = g.swap_remove(0);
+            let status = match (first.v.status, last.v.new.is_some()) {
+                (_, false) => Status::Deleted,
+                (Status::Untracked, true) => Status::Untracked,
+                _ => Status::Modified,
+            };
+            out.push(Versions {
+                status,
+                mode: last.v.mode,
+                new: last.v.new,
+                ..first.v
+            });
+        } else {
+            out.extend(g.into_iter().map(|t| t.v));
+        }
+    }
+    out
+}
+
+fn empty_file(path: &str, status: Status, mode: Mode) -> FileDiff {
+    FileDiff {
+        path: path.to_owned(),
+        old_path: None,
+        status,
+        mode,
+        binary: true,
+        new_exists: status != Status::Deleted,
+        old_bytes: Vec::new(),
+        new_bytes: Vec::new(),
+        old: Vec::new(),
+        new: Vec::new(),
+        hunks: Vec::new(),
+        hl: None,
+        file_mode: None,
+        note: String::new(),
+    }
+}
+
+/// Two files compared, as `git difftool` hands them over: `path` is the name to
+/// show (the repo path git passes as `$MERGED`).
+pub fn files_from_pair(left: &Path, right: &Path, path: &str) -> Result<Vec<FileDiff>, String> {
+    let read = |p: &Path| -> Result<Option<Vec<u8>>, String> {
+        if p == Path::new("/dev/null") || p == Path::new("nul") {
+            return Ok(None);
+        }
+        match std::fs::read(p) {
+            Ok(b) => Ok(Some(b)),
+            // git passes /dev/null (or a missing file) for the absent side.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", p.display())),
+        }
+    };
+    let (old, new) = (read(left)?, read(right)?);
+    let status = match (&old, &new) {
+        (None, _) => Status::Untracked,
+        (_, None) => Status::Deleted,
+        _ => Status::Modified,
+    };
+    Ok(build(Versions {
+        path: path.to_owned(),
+        old_path: None,
+        status,
+        mode: Mode::Regular,
+        old: old.unwrap_or_default(),
+        new,
+    })
+    .into_iter()
+    .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::Kind;
+    use crate::testutil::{self, git};
+
+    const PATCH: &str = "\
+diff --git a/src/a.rs b/src/a.rs
+index 1111111..2222222 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -2,3 +2,4 @@ fn main() {
+ two
+-three
++THREE
++three and a half
+ four
+@@ -10,2 +11,2 @@
+ ten
+-eleven
++ELEVEN
+diff --git a/new.txt b/new.txt
+new file mode 100755
+index 0000000..3333333
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1,2 @@
++hello
++world
+\\ No newline at end of file
+diff --git a/gone.txt b/gone.txt
+deleted file mode 100644
+index 4444444..0000000
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+diff --git a/old name.txt b/new name.txt
+similarity index 100%
+rename from old name.txt
+rename to new name.txt
+diff --git a/img.png b/img.png
+index 5555555..6666666 100644
+Binary files a/img.png and b/img.png differ
+";
+
+    #[test]
+    fn parses_a_git_patch_without_a_repo() {
+        let files = files_from_patch(PATCH, None).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["gone.txt", "img.png", "new name.txt", "new.txt", "src/a.rs"]
+        );
+        let a = &files[4];
+        assert_eq!(a.status, Status::Modified);
+        assert_eq!(a.hunks.len(), 2);
+        // Line numbers are the file's real ones, even without the whole file.
+        let added: Vec<usize> = a.hunks[0]
+            .lines
+            .iter()
+            .filter(|l| l.kind == Kind::Add)
+            .filter_map(|l| l.new_no)
+            .collect();
+        assert_eq!(added, [3, 4]);
+        assert_eq!(
+            a.hunks[1]
+                .lines
+                .iter()
+                .find(|l| l.kind == Kind::Add)
+                .unwrap()
+                .new_no,
+            Some(12)
+        );
+        let new = &files[3];
+        assert_eq!(new.status, Status::Untracked);
+        assert_eq!(new.mode, Mode::Executable);
+        assert_eq!(new.new_bytes, b"hello\nworld");
+        assert_eq!(files[0].status, Status::Deleted);
+        assert!(!files[0].new_exists);
+        assert_eq!(files[2].status, Status::Renamed);
+        assert_eq!(files[2].old_path.as_deref(), Some("old name.txt"));
+        assert!(files[1].binary);
+    }
+
+    #[test]
+    fn uses_the_repos_blob_for_whole_files() {
+        let dir = testutil::repo("patch-blob");
+        let body: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.join("f.txt"), &body).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "c"]);
+        std::fs::write(
+            dir.join("f.txt"),
+            body.replace("line 15\n", "line fifteen\n"),
+        )
+        .unwrap();
+        let patch = git(&dir, &["diff", "--color=always"]);
+        assert!(patch.contains('\u{1b}'));
+        let files = files_from_patch(&patch, Some(&dir)).unwrap();
+        assert_eq!(files[0].new.len(), 30);
+        assert_eq!(files[0].old[0], "line 1\n");
+        assert_eq!(files[0].hunks.len(), 1);
+        // Without the repo, the lines the patch doesn't show are blank.
+        let sparse = files_from_patch(&patch, None).unwrap();
+        assert_eq!(sparse[0].old[0], "\n");
+        assert_eq!(sparse[0].hunks.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plain_unified_diffs_and_odd_input() {
+        let plain = "--- a.txt\t2024-01-01\n+++ a.txt\t2024-01-02\n@@ -1,2 +1,2 @@\n x\n-y\n+z\n";
+        let f = files_from_patch(plain, None).unwrap();
+        assert_eq!(f[0].path, "a.txt");
+        assert!(files_from_patch("just some text\n", None).is_err());
+        assert!(looks_like_diff(plain));
+        assert!(!looks_like_diff("commit abc\nAuthor: x\n"));
+        assert_eq!(unquote("\"caf\\303\\251.txt\""), "café.txt");
+        assert_eq!(strip_ansi("\u{1b}[32m+x\u{1b}[m"), "+x");
+    }
+
+    #[test]
+    fn git_log_p_reads_each_commit_and_merges_repeated_files() {
+        let dir = testutil::repo("patch-log");
+        let body: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.join("f.txt"), &body).unwrap();
+        std::fs::write(dir.join("g.txt"), "g\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        let one = body.replace("line 20\n", "line twenty\n");
+        std::fs::write(dir.join("f.txt"), &one).unwrap();
+        git(&dir, &["commit", "-qam", "one"]);
+        std::fs::write(dir.join("f.txt"), one.replace("line 2\n", "line two\n")).unwrap();
+        std::fs::write(dir.join("g.txt"), "G\n").unwrap();
+        git(&dir, &["commit", "-qam", "two"]);
+        // Newest first, a blank line and the next commit's header after each diff.
+        let log = git(&dir, &["log", "-p", "-2", "--color=always"]);
+        let files = files_from_patch(&log, Some(&dir)).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["f.txt", "g.txt"]);
+        // Whole files, and the net change of both commits.
+        let f = &files[0];
+        assert_eq!(f.old.len(), 20);
+        assert_eq!(f.new.len(), 20);
+        assert_eq!(f.old[19], "line 20\n");
+        assert_eq!(f.new[1], "line two\n");
+        assert_eq!(f.new[19], "line twenty\n");
+        assert_eq!(f.hunks.len(), 2);
+        // Oldest first works too.
+        let rev = git(&dir, &["log", "-p", "-2", "--reverse"]);
+        assert_eq!(files_from_patch(&rev, Some(&dir)).unwrap().len(), 2);
+        // With a commit missing in between, each change stays its own diff.
+        let gap = git(&dir, &["log", "-p", "--", "f.txt"]);
+        let skip: String = gap
+            .split("\ncommit ")
+            .step_by(2)
+            .collect::<Vec<_>>()
+            .join("\ncommit ");
+        assert!(skip.contains("two") && !skip.contains("\n    one\n"));
+        let apart = files_from_patch(&skip, Some(&dir)).unwrap();
+        assert_eq!(apart.len(), 2);
+        assert!(apart.iter().all(|f| f.path == "f.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hunks_end_where_their_header_says() {
+        // A removed "-- a/x" line followed by an added "++ b/x" line looks like the
+        // next file's header; the counts say it isn't.
+        let p = "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n keep\n--- a/x\n+++ b/x\n\ncommit abc\n";
+        let f = files_from_patch(p, None).unwrap();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].old, ["keep\n", "-- a/x\n"]);
+        assert_eq!(f[0].new, ["keep\n", "++ b/x\n"]);
+    }
+
+    #[test]
+    fn difftool_pairs() {
+        let dir = testutil::temp_dir("pair");
+        std::fs::write(dir.join("l"), "a\nb\n").unwrap();
+        std::fs::write(dir.join("r"), "a\nc\n").unwrap();
+        let f = files_from_pair(&dir.join("l"), &dir.join("r"), "src/x.txt").unwrap();
+        assert_eq!(f[0].path, "src/x.txt");
+        assert_eq!(f[0].hunks.len(), 1);
+        let added = files_from_pair(Path::new("/dev/null"), &dir.join("r"), "y").unwrap();
+        assert_eq!(added[0].status, Status::Untracked);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -328,6 +328,10 @@ pub enum Source {
         new: String,
         label: String,
     },
+    /// A diff from outside git's own reading: a patch file, a pager's input, two
+    /// files from `git difftool`, `jj diff`. Feedback only. `label` says where it
+    /// came from.
+    Patch { label: String },
 }
 
 impl Source {
@@ -341,7 +345,7 @@ impl Source {
         match self {
             Source::Worktree => "unstaged changes".into(),
             Source::Staged => "staged changes".into(),
-            Source::Range { label, .. } => label.clone(),
+            Source::Range { label, .. } | Source::Patch { label } => label.clone(),
         }
     }
 
@@ -351,6 +355,7 @@ impl Source {
             Source::Worktree => ("", ""),
             Source::Staged => ("HEAD", ""),
             Source::Range { old, new, .. } => (old, new),
+            Source::Patch { .. } => ("", ""),
         }
     }
 }
@@ -405,6 +410,9 @@ pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
         Source::Range { old, new, .. } => {
             args.push(old);
             args.push(new);
+        }
+        Source::Patch { label } => {
+            return Err(Error::Invalid(format!("{label} isn't read from git")));
         }
     }
     let out = run(repo, &args)?;

@@ -245,21 +245,21 @@ fn similarity(del: &FileDiff, add: &FileDiff) -> f32 {
 }
 
 /// The two versions of a file, to diff.
-struct Versions {
-    path: String,
+pub(super) struct Versions {
+    pub(super) path: String,
     /// Where it was before a rename.
-    old_path: Option<String>,
-    status: Status,
-    mode: Mode,
+    pub(super) old_path: Option<String>,
+    pub(super) status: Status,
+    pub(super) mode: Mode,
     /// Empty for an added file.
-    old: Vec<u8>,
+    pub(super) old: Vec<u8>,
     /// `None` when the file was deleted.
-    new: Option<Vec<u8>>,
+    pub(super) new: Option<Vec<u8>>,
 }
 
 /// A file's diff from its two versions. `None` when they don't differ (unless it was
 /// renamed: the move alone is something to review).
-fn build(v: Versions) -> Option<FileDiff> {
+pub(super) fn build(v: Versions) -> Option<FileDiff> {
     let Versions {
         path,
         old_path,
