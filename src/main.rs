@@ -23,6 +23,7 @@ mod turn;
 mod ui;
 
 use commands::manual::{self, SessionArg};
+use commands::sources::Input;
 use commands::{hook, info, notes as notes_cmd};
 use std::path::Path;
 use std::process::ExitCode;
@@ -43,6 +44,21 @@ USAGE:
                      ~/.claude/settings.json (--project: this repo's) and install
                      the skill that teaches the agent `verdict note`
   verdict skill      Print that skill (instructions for agents)
+  verdict show [REV] Review one commit against its parent (default HEAD), feedback only
+  verdict pr N|OWNER/REPO#N|URL [--base BRANCH]
+                     Review a GitHub pull request (or GitLab merge request): fetches
+                     its head with plain git, no token or gh needed, and diffs it
+                     from where it left its base. Feedback only
+  verdict patch [FILE|-]
+                     Review a patch file, or one piped in. Feedback only
+  verdict pager      Git's pager: `git config --global core.pager \"verdict pager\"`
+                     reviews every `git diff`, `git show` and `git log -p` in the
+                     terminal; other output goes to $PAGER (or less -R)
+  verdict difftool LEFT RIGHT [NAME]
+                     Review two files: `git config --global difftool.verdict.cmd
+                     'verdict difftool \"$LOCAL\" \"$REMOTE\" \"$MERGED\"'`
+  verdict jj [REV]   Review a Jujutsu revision (default @), feedback only
+  ... -- PATH...     Only review files under these paths
   verdict hook       Claude Code hook entry point (reads hook JSON on stdin)
                      for UserPromptSubmit, Stop and SessionEnd
   verdict note PATH[:LINE[-END]] SUMMARY [--why TEXT]
@@ -101,6 +117,10 @@ fn main() -> ExitCode {
     let mut args: Vec<String> = Vec::new();
     let mut it = raw.into_iter();
     while let Some(a) = it.next() {
+        if a == "--" {
+            opts.pathspec.extend(it.by_ref());
+            break;
+        }
         let mut value = |name: &str| -> Result<String, ExitCode> {
             it.next().ok_or_else(|| {
                 eprintln!("verdict: {name} needs a value");
@@ -121,6 +141,11 @@ fn main() -> ExitCode {
         } else if a == "--agent-context" {
             match value("--agent-context") {
                 Ok(p) => opts.agent_context = Some(p),
+                Err(c) => return c,
+            }
+        } else if a == "--base" {
+            match value("--base") {
+                Ok(b) => opts.base = Some(b),
                 Err(c) => return c,
             }
         } else if let Some(p) = a.strip_prefix("--agent-context=") {
@@ -153,13 +178,97 @@ fn main() -> ExitCode {
             }
         }
         Some("init") => info::init(),
-        _ => match manual::run(&args, opts) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("verdict: {e}");
-                ExitCode::FAILURE
+        Some(cmd @ ("show" | "patch" | "jj" | "pr" | "difftool" | "pager")) => {
+            let rest = &args[1..];
+            let one = rest.first().cloned();
+            opts.input = match cmd {
+                "show" => Input::Show(one.unwrap_or_else(|| "HEAD".into())),
+                "patch" => Input::Patch(one),
+                "jj" => Input::Jj(one),
+                "pr" => match one {
+                    Some(s) => Input::Pr(s),
+                    None => {
+                        eprintln!("usage: verdict pr NUMBER|OWNER/REPO#N|URL [--base BRANCH]");
+                        return ExitCode::FAILURE;
+                    }
+                },
+                "difftool" => match rest {
+                    [l, r, name @ ..] => Input::Pair {
+                        left: l.into(),
+                        right: r.into(),
+                        name: name.first().cloned(),
+                    },
+                    _ => {
+                        eprintln!("usage: verdict difftool LEFT RIGHT [NAME]");
+                        return ExitCode::FAILURE;
+                    }
+                },
+                _ => match pager_input() {
+                    Some(i) => {
+                        // A pager runs in a terminal: review there unless asked otherwise.
+                        opts.flag = Some(opts.flag.unwrap_or(ui::Choice::Tui));
+                        i
+                    }
+                    None => return ExitCode::SUCCESS,
+                },
+            };
+            // Arguments after the subcommand's own are a path, like a plain review's.
+            let keep = match cmd {
+                "difftool" => 3,
+                "pager" => 0,
+                _ => 1,
+            };
+            let path: Vec<String> = rest.iter().skip(keep).cloned().collect();
+            run_manual(&path, opts)
+        }
+        _ => run_manual(&args, opts),
+    }
+}
+
+fn run_manual(args: &[String], opts: manual::Opts) -> ExitCode {
+    match manual::run(args, opts) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("verdict: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `verdict pager`: git's output on stdin. A diff is reviewed; anything else (a log
+/// without patches, `git branch`, ...) goes to the usual pager as it comes.
+fn pager_input() -> Option<Input> {
+    use commands::sources::{PAGER_MAX, PAGER_SNIFF, Paged, page_text, read_pager};
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        eprintln!(
+            "verdict pager reads a diff on stdin. Set it as git's pager:\n  git config --global core.pager \"verdict pager\""
+        );
+        return None;
+    }
+    let mut stdin = std::io::stdin().lock();
+    match read_pager(&mut stdin, PAGER_SNIFF, PAGER_MAX) {
+        Paged::Diff(text) => Some(Input::Text {
+            text,
+            label: "git output (pager)".into(),
+        }),
+        Paged::Text {
+            head,
+            done,
+            too_big,
+        } => {
+            if too_big {
+                eprintln!(
+                    "verdict: git's output is over {} MB, more than a review can hold; showing it in your usual pager",
+                    PAGER_MAX / (1024 * 1024)
+                );
             }
-        },
+            let _ = page_text(
+                &head,
+                (!done).then_some(&mut stdin as &mut dyn std::io::Read),
+            );
+            None
+        }
     }
 }
 

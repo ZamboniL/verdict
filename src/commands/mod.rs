@@ -7,3 +7,4 @@ pub mod info;
 pub mod manual;
 pub mod notes;
 pub mod setup;
+pub mod sources;

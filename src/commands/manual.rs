@@ -2,6 +2,8 @@
 //! `verdict [--staged | RANGE] [PATH]`: a review started by hand, of a session's
 //! changes when it can tell whose they are.
 
+use super::sources::{self, Input};
+use crate::diff::FileDiff;
 use crate::ui::{self, Choice};
 use crate::{config, diff, git, handoff, review, session, turn};
 use std::collections::HashSet;
@@ -15,6 +17,12 @@ pub struct Opts {
     pub sess: SessionArg,
     /// A file of notes about the change (`--agent-context`), `-` for stdin.
     pub agent_context: Option<String>,
+    /// What to review, when it's not the working tree, the index or a range.
+    pub input: Input,
+    /// Only files under these paths (`-- PATH...`).
+    pub pathspec: Vec<String>,
+    /// The base branch of a pull request (`--base`).
+    pub base: Option<String>,
 }
 
 /// Which session a review by hand sends its feedback to.
@@ -82,6 +90,9 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         flag,
         sess,
         agent_context,
+        input,
+        pathspec,
+        base,
     } = opts;
     let extra_notes = match agent_context.as_deref() {
         None => crate::notes::NoteFile::default(),
@@ -100,26 +111,46 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
     let (ranges, paths): (Vec<&String>, Vec<&String>) = args
         .iter()
         .partition(|a| a.contains("..") && !Path::new(a.as_str()).exists());
-    if ranges.len() > 1 || paths.len() > 1 || (staged && !ranges.is_empty()) {
+    if ranges.len() > 1
+        || paths.len() > 1
+        || (staged && !ranges.is_empty())
+        || (input != Input::Default && (staged || !ranges.is_empty()))
+    {
         return Err("usage: verdict [--staged | RANGE] [PATH]   (see verdict --help)".into());
     }
     let path = Path::new(paths.first().map_or(".", |p| p.as_str()));
-    let repo = git::toplevel(path)
-        .ok_or_else(|| format!("{} is not inside a git repository", path.display()))?;
-    let source = match ranges.first() {
-        Some(r) => git::parse_range(&repo, r)?,
-        None if staged => git::Source::Staged,
-        None => git::Source::Worktree,
+    let (repo, source, files, picked) = match sources::resolve(&input, path, base.as_deref())? {
+        Some(r) => {
+            if let SessionArg::Id(_) = sess {
+                return Err("--session only works for uncommitted changes".into());
+            }
+            let files = match r.files {
+                Some(f) => f,
+                None => diff::load(&r.repo, &r.source, None)?,
+            };
+            (r.repo, r.source, files, None)
+        }
+        None => {
+            let repo = git::toplevel(path)
+                .ok_or_else(|| format!("{} is not inside a git repository", path.display()))?;
+            let source = match ranges.first() {
+                Some(r) => git::parse_range(&repo, r)?,
+                None if staged => git::Source::Staged,
+                None => git::Source::Worktree,
+            };
+            let picked = if source == git::Source::Worktree {
+                pick_session(&repo, sess)?
+            } else if let SessionArg::Id(_) = sess {
+                return Err("--session only works for uncommitted changes".into());
+            } else {
+                None
+            };
+            let only = picked.as_ref().map(|(_, _, files)| files);
+            let files = diff::load(&repo, &source, only)?;
+            (repo, source, files, picked)
+        }
     };
-    let picked = if source == git::Source::Worktree {
-        pick_session(&repo, sess)?
-    } else if let SessionArg::Id(_) = sess {
-        return Err("--session only works for uncommitted changes".into());
-    } else {
-        None
-    };
-    let only = picked.as_ref().map(|(_, _, files)| files);
-    let files = diff::load(&repo, &source, only)?;
+    let files = filter_paths(files, &pathspec, &repo);
     if files.is_empty() {
         let what = match &source {
             git::Source::Range { label, .. } => format!("changes in {label}"),
@@ -177,4 +208,33 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         None => print!("{m}"),
     }
     Ok(())
+}
+
+/// Only the files under `pathspec` (paths relative to the current directory: a
+/// file, or a directory and everything in it). All of them when it's empty.
+fn filter_paths(files: Vec<FileDiff>, pathspec: &[String], repo: &Path) -> Vec<FileDiff> {
+    if pathspec.is_empty() {
+        return files;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| repo.to_path_buf());
+    let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let wanted: Vec<String> = pathspec
+        .iter()
+        .map(|p| {
+            crate::session::repo_path(&repo, &cwd.join(p))
+                .unwrap_or_else(|| p.trim_start_matches("./").to_owned())
+        })
+        .collect();
+    files
+        .into_iter()
+        .filter(|f| {
+            wanted.iter().any(|w| {
+                w.is_empty()
+                    || [Some(f.path.as_str()), f.old_path.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|p| p == w || p.starts_with(&format!("{}/", w.trim_end_matches('/'))))
+            })
+        })
+        .collect()
 }
