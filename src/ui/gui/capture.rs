@@ -133,7 +133,8 @@ fn parse_steps(s: &str) -> Result<Vec<Step>, String> {
 }
 
 fn write_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
-    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let file = std::fs::File::create(path).map_err(|e| fail(&e))?;
     let mut enc = png::Encoder::new(
         std::io::BufWriter::new(file),
         img.size[0] as u32,
@@ -144,10 +145,10 @@ fn write_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), Strin
     let data: Vec<u8> = img
         .pixels
         .iter()
-        .flat_map(|p| p.to_srgba_unmultiplied())
+        .flat_map(eframe::egui::Color32::to_srgba_unmultiplied)
         .collect();
-    let mut w = enc.write_header().map_err(|e| e.to_string())?;
-    w.write_image_data(&data).map_err(|e| e.to_string())
+    let mut w = enc.write_header().map_err(|e| fail(&e))?;
+    w.write_image_data(&data).map_err(|e| fail(&e))
 }
 
 #[cfg(test)]

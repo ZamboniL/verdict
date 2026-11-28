@@ -19,6 +19,7 @@ use crate::session::{self, Snapshot};
 use crate::store;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -273,7 +274,6 @@ pub fn deliver(
     let claude = std::env::var("VERDICT_CLAUDE").unwrap_or_else(|_| "claude".into());
     let claude_args = [claude.as_str(), "--resume", id, prompt.as_str()];
 
-    use std::io::IsTerminal;
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
         eprintln!("verdict: resuming session {short} with your review");
         let mut cmd = std::process::Command::new(claude_args[0]);

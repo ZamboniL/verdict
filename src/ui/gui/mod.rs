@@ -84,7 +84,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
             }))
         }),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| format!("could not open the window: {e}"))?;
     Ok(result.take())
 }
 
@@ -152,7 +152,7 @@ impl App {
                 self.notice = Some(
                     "Binary file: it can't be edited, shown in full or commented on by line."
                         .into(),
-                )
+                );
             }
             Effect::None | Effect::ReadOnly => {}
         }
@@ -330,7 +330,7 @@ impl eframe::App for App {
             if self.frame.is_drawn() {
                 chrome::drag_area(ui, ui.max_rect().expand2(egui::vec2(14.0, 8.0)));
             }
-            self.top_bar(ui)
+            self.top_bar(ui);
         });
         egui::Panel::bottom("bottom")
             .frame(bar(14, 8))

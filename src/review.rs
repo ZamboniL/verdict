@@ -454,16 +454,15 @@ impl Review {
                     .iter()
                     .position(|c| single && (c.first..=c.last).contains(&first))
             });
-        let ci = match existing {
-            Some(ci) => ci,
-            None => {
-                h.comments.push(LineComment {
-                    first,
-                    last,
-                    text: String::new(),
-                });
-                h.comments.len() - 1
-            }
+        let ci = if let Some(ci) = existing {
+            ci
+        } else {
+            h.comments.push(LineComment {
+                first,
+                last,
+                text: String::new(),
+            });
+            h.comments.len() - 1
         };
         if h.decision == Decision::Pending {
             h.decision = Decision::Comment;

@@ -40,9 +40,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 #[derive(Deserialize, Default)]
@@ -141,17 +139,14 @@ fn discover(dir: &Path, warnings: &mut Vec<String>) -> (Vec<Source>, Vec<ThemeSo
     let mut files = Vec::new();
     walk(&dir.join("grammars"), &mut files);
     for p in files {
-        let n = name_of(&p);
+        // Extensions in any case: Foo.tmlanguage and foo.JSON load too.
+        let n = name_of(&p).to_ascii_lowercase();
         if n.ends_with(".sublime-syntax") {
             warnings.push(format!(
                 "{}: .sublime-syntax grammars aren't supported, use a TextMate grammar",
                 p.display()
             ));
-            continue;
-        } else if n.ends_with(".tmLanguage")
-            || n.ends_with(".tmLanguage.json")
-            || n.ends_with(".json")
-        {
+        } else if n.ends_with(".tmlanguage") || n.ends_with(".json") {
             sources.push(Source {
                 path: p,
                 name: None,
@@ -171,7 +166,8 @@ fn discover(dir: &Path, warnings: &mut Vec<String>) -> (Vec<Source>, Vec<ThemeSo
             .trim_end_matches(".json")
             .trim_end_matches("-color-theme")
             .to_owned();
-        if n.ends_with(".tmTheme") || n.ends_with(".json") {
+        let lower = n.to_ascii_lowercase();
+        if lower.ends_with(".tmtheme") || lower.ends_with(".json") {
             themes.push(ThemeSource {
                 path: p,
                 name: stem,
@@ -503,13 +499,11 @@ impl Registry {
             return Vec::new();
         }
         // giallo breaks lines at a lone '\r' too; blank those to keep our numbering.
-        let text: String = lines[..n]
-            .iter()
-            .map(|l| {
-                let body = l.trim_end_matches(['\n', '\r']);
-                format!("{}\n", body.replace('\r', " "))
-            })
-            .collect();
+        let mut text = String::new();
+        for l in &lines[..n] {
+            text.push_str(&l.trim_end_matches(['\n', '\r']).replace('\r', " "));
+            text.push('\n');
+        }
         let opts = HighlightOptions::new(lang, ThemeVariant::Single(&self.theme_name));
         let Ok(hl) = self.hl.highlight(&text, &opts) else {
             return Vec::new();
@@ -542,7 +536,7 @@ impl Registry {
                 for sp in line.iter_mut() {
                     let len = sp.text.len();
                     if let Some(orig) = body.get(at..at + len) {
-                        sp.text = orig.to_owned();
+                        orig.clone_into(&mut sp.text);
                     }
                     at += len;
                 }
@@ -625,7 +619,7 @@ mod tests {
     }
 
     fn lines(src: &[&str]) -> Vec<String> {
-        src.iter().map(|l| l.to_string()).collect()
+        src.iter().map(std::string::ToString::to_string).collect()
     }
 
     #[test]

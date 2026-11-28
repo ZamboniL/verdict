@@ -20,24 +20,21 @@ pub fn compute_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
         let mut lines = Vec::new();
         for op in &group {
             let (tag, o, n) = op.as_tag_tuple();
-            match tag {
-                DiffTag::Equal => {
-                    for (i, j) in o.zip(n) {
-                        lines.push(DLine::new(
-                            Kind::Ctx,
-                            Some(i + 1),
-                            Some(j + 1),
-                            strip_eol(&old[i]),
-                        ));
-                    }
+            if tag == DiffTag::Equal {
+                for (i, j) in o.zip(n) {
+                    lines.push(DLine::new(
+                        Kind::Ctx,
+                        Some(i + 1),
+                        Some(j + 1),
+                        strip_eol(&old[i]),
+                    ));
                 }
-                _ => {
-                    for i in o {
-                        lines.push(DLine::new(Kind::Del, Some(i + 1), None, strip_eol(&old[i])));
-                    }
-                    for j in n {
-                        lines.push(DLine::new(Kind::Add, None, Some(j + 1), strip_eol(&new[j])));
-                    }
+            } else {
+                for i in o {
+                    lines.push(DLine::new(Kind::Del, Some(i + 1), None, strip_eol(&old[i])));
+                }
+                for j in n {
+                    lines.push(DLine::new(Kind::Add, None, Some(j + 1), strip_eol(&new[j])));
                 }
             }
         }
@@ -248,7 +245,7 @@ mod tests {
     fn split_pairs_match_removed_with_added() {
         let f = file("a\nb\nc\nd\n", "a\nB\nC\nX\nd\n");
         let lines = &f.hunks[0].lines;
-        let text = |i: Option<usize>| i.map(|i| lines[i].text.as_str()).unwrap_or("");
+        let text = |i: Option<usize>| i.map_or("", |i| lines[i].text.as_str());
         let rows: Vec<(&str, &str)> = split_pairs(lines)
             .into_iter()
             .map(|(l, r)| (text(l), text(r)))

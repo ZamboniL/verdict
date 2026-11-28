@@ -101,8 +101,9 @@ impl<'a> Hook<'a> {
         // the same repo during this turn would otherwise show up here.
         let activity = self
             .transcript_path()
-            .map(|t| session::turn_activity(t, &self.repo, turn.transcript_at))
-            .unwrap_or(session::Activity::Unknown);
+            .map_or(session::Activity::Unknown, |t| {
+                session::turn_activity(t, &self.repo, turn.transcript_at)
+            });
         match activity {
             session::Activity::NoEdits => touched.clear(),
             session::Activity::Paths(p) => touched.retain(|f| p.contains(f)),

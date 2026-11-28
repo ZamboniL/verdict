@@ -23,8 +23,7 @@ pub(super) fn elsewhere(
     let exe = std::env::current_exe().ok()?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!("verdict-{}-{nanos}", std::process::id()));
     let r = child_review(repo, review, cfg, in_tmux, &exe, &dir);
     let _ = std::fs::remove_dir_all(&dir);
@@ -39,7 +38,7 @@ fn child_review(
     exe: &Path,
     dir: &Path,
 ) -> Result<Option<Outcome>, String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(io_err(dir))?;
     let list = dir.join("files");
     let out = dir.join("result.json");
     let pid = dir.join("pid");
@@ -49,9 +48,10 @@ fn child_review(
         .iter()
         .flat_map(|f| std::iter::once(f.path.as_str()).chain(f.old_path.as_deref()))
         .collect();
-    std::fs::write(&list, paths.join("\n")).map_err(|e| e.to_string())?;
+    std::fs::write(&list, paths.join("\n")).map_err(io_err(&list))?;
     if let Some(m) = &review.agent_message {
-        std::fs::write(dir.join("agent.md"), m).map_err(|e| e.to_string())?;
+        let agent = dir.join("agent.md");
+        std::fs::write(&agent, m).map_err(io_err(&agent))?;
     }
     let child_args = [
         exe.as_os_str(),
@@ -135,7 +135,8 @@ fn alive(pid: u32) -> bool {
 }
 
 fn parse_result(text: &str) -> Result<Option<Outcome>, String> {
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| format!("unreadable result from the terminal review: {e}"))?;
     if let Some(e) = v["error"].as_str() {
         return Err(e.to_owned());
     }
@@ -152,7 +153,8 @@ fn parse_result(text: &str) -> Result<Option<Outcome>, String> {
 pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
     let _ = std::fs::write(dir.join("pid"), std::process::id().to_string());
     let result = (|| -> Result<Option<Outcome>, String> {
-        let list = std::fs::read_to_string(dir.join("files")).map_err(|e| e.to_string())?;
+        let path = dir.join("files");
+        let list = std::fs::read_to_string(&path).map_err(io_err(&path))?;
         let only = list.lines().map(String::from).collect();
         let files = crate::diff::load(repo, &crate::git::Source::Worktree, Some(&only))?;
         if files.is_empty() {
@@ -170,4 +172,9 @@ pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
     // The parent polls for this file, so it must never see half of it.
     let _ = store::write_atomic(&dir.join("result.json"), v.to_string());
     std::process::ExitCode::SUCCESS
+}
+
+/// A failed file operation on `path`, as a message that names it.
+fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
+    move |e| format!("{}: {e}", path.display())
 }

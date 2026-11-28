@@ -10,6 +10,7 @@ use crossterm::{cursor, execute, terminal};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::fs::File;
+use std::io::IsTerminal;
 
 pub(super) type Term = Terminal<CrosstermBackend<File>>;
 
@@ -24,7 +25,8 @@ impl Tty {
             term: Self::new_term().map_err(|e| format!("no terminal available: {e}"))?,
             kbd: false,
         };
-        t.enter().map_err(|e| e.to_string())?;
+        t.enter()
+            .map_err(|e| format!("could not set up the terminal: {e}"))?;
         Ok(t)
     }
 
@@ -43,7 +45,6 @@ impl Tty {
         )?;
         // Lets us tell Ctrl+Enter from Enter, where the terminal supports it. crossterm
         // sends the query to stdout, so only ask when stdout is the terminal.
-        use std::io::IsTerminal;
         self.kbd = std::io::stdout().is_terminal()
             && matches!(terminal::supports_keyboard_enhancement(), Ok(true));
         if self.kbd {
@@ -105,7 +106,8 @@ pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String,
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    std::fs::write(&path, text).map_err(fail)?;
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
@@ -129,7 +131,7 @@ pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String,
     let out = std::fs::read_to_string(&path);
     let _ = std::fs::remove_file(&path);
     match status {
-        Ok(s) if s.success() => out.map_err(|e| e.to_string()),
+        Ok(s) if s.success() => out.map_err(fail),
         Ok(s) => Err(format!("{editor} exited with {s}")),
         Err(e) => Err(format!("could not run {editor}: {e}")),
     }

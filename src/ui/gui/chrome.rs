@@ -86,6 +86,7 @@ pub(super) fn window_buttons(ui: &mut egui::Ui) {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Icon {
     Close,
     /// Whether the window is maximized now, so the button restores it.

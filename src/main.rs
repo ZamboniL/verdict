@@ -76,12 +76,11 @@ fn main() -> ExitCode {
         } else if a == "--no-session" {
             sess = SessionArg::Off;
         } else if a == "--session" {
-            match it.next() {
-                Some(id) => sess = SessionArg::Id(id),
-                None => {
-                    eprintln!("verdict: --session needs a session id");
-                    return ExitCode::FAILURE;
-                }
+            if let Some(id) = it.next() {
+                sess = SessionArg::Id(id);
+            } else {
+                eprintln!("verdict: --session needs a session id");
+                return ExitCode::FAILURE;
             }
         } else if let Some(id) = a.strip_prefix("--session=") {
             sess = SessionArg::Id(id.to_owned());
@@ -103,13 +102,14 @@ fn main() -> ExitCode {
         },
         Some("langs") => info::langs(),
         Some("themes") => info::themes(),
-        Some("lang") => match args.get(1) {
-            Some(f) => info::lang(f),
-            None => {
+        Some("lang") => {
+            if let Some(f) = args.get(1) {
+                info::lang(f)
+            } else {
                 eprintln!("usage: verdict lang FILE");
                 ExitCode::FAILURE
             }
-        },
+        }
         Some("init") => info::init(),
         _ => match manual::run(&args, staged, flag, sess) {
             Ok(()) => ExitCode::SUCCESS,

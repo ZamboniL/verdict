@@ -260,7 +260,7 @@ impl App {
         };
         match self.r.files[fi].hunks[hi].decision {
             Decision::Reject | Decision::Comment | Decision::Edit => {
-                self.open_input(Target::Hunk(fi, hi))
+                self.open_input(Target::Hunk(fi, hi));
             }
             _ if self.r.files[fi].file_mode.is_some() => self.open_input(Target::File(fi)),
             _ => self.info("press r to reject or c to comment first"),

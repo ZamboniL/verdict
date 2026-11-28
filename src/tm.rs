@@ -62,7 +62,7 @@ pub fn parse_jsonc(src: &str) -> Result<Value, String> {
             while j < b.len() && b[j].is_ascii_whitespace() {
                 j += 1;
             }
-            if matches!(b.get(j), Some(b'}') | Some(b']')) {
+            if matches!(b.get(j), Some(b'}' | b']')) {
                 return 1;
             }
         }
@@ -81,7 +81,7 @@ fn plist_to_json(v: plist::Value) -> Value {
         plist::Value::Array(a) => Value::Array(a.into_iter().map(plist_to_json).collect()),
         plist::Value::String(s) => Value::String(s),
         plist::Value::Boolean(b) => Value::Bool(b),
-        plist::Value::Integer(i) => i.as_signed().map(Value::from).unwrap_or(Value::Null),
+        plist::Value::Integer(i) => i.as_signed().map_or(Value::Null, Value::from),
         plist::Value::Real(f) => Value::from(f),
         _ => Value::Null,
     }
@@ -109,7 +109,10 @@ pub(crate) fn token_colors(
     let v = read_doc(path)?;
     let dir = path.parent().unwrap_or(Path::new("."));
     let (mut tokens, mut colors) = match v["include"].as_str() {
-        Some(base) => token_colors(&dir.join(base), depth + 1)?,
+        Some(base) => {
+            let base = dir.join(base);
+            token_colors(&base, depth + 1).map_err(|e| format!("{}: {e}", base.display()))?
+        }
         None => (Vec::new(), Map::new()),
     };
     if let Some(c) = v["colors"].as_object() {
@@ -118,7 +121,8 @@ pub(crate) fn token_colors(
     match &v["tokenColors"] {
         Value::Array(a) => tokens.extend(a.iter().cloned()),
         Value::String(p) => {
-            let sub = read_doc(&dir.join(p))?;
+            let p = dir.join(p);
+            let sub = read_doc(&p).map_err(|e| format!("{}: {e}", p.display()))?;
             // a referenced .tmTheme keeps its rules under "settings"
             let arr = sub["settings"].as_array().or(sub["tokenColors"].as_array());
             tokens.extend(arr.into_iter().flatten().cloned());

@@ -76,7 +76,7 @@ impl Fnv {
     /// Feed `bytes`, then a separator, so ("ab", "c") and ("a", "bc") differ.
     fn feed(&mut self, bytes: &[u8]) -> &mut Fnv {
         for &b in bytes.iter().chain(&(bytes.len() as u64).to_le_bytes()) {
-            self.0 ^= b as u64;
+            self.0 ^= u64::from(b);
             self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
         }
         self
@@ -109,8 +109,7 @@ fn file_key(source: &str, f: &FileDiff) -> String {
 fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// What there is to save for a file: `None` when nothing was decided or written.
@@ -162,15 +161,15 @@ fn restore(f: &mut FileDiff, d: &FileDraft, read_only: bool) -> bool {
         return false;
     }
     f.file_mode = d.file_mode;
-    f.note = d.note.clone();
+    f.note.clone_from(&d.note);
     for (h, dh) in f.hunks.iter_mut().zip(&d.hunks) {
         h.decision = match dh.decision {
             Decision::Edit if read_only || f.binary => Decision::Pending,
             other => other,
         };
-        h.note = dh.note.clone();
+        h.note.clone_from(&dh.note);
         if let (Decision::Edit, Some(e)) = (h.decision, &dh.edit) {
-            h.edit_buf = e.clone();
+            h.edit_buf.clone_from(e);
         }
         h.comments = dh
             .comments
@@ -226,12 +225,12 @@ impl Drafts {
             }
         }
         if let Some(g) = store.general.get(&d.review) {
-            r.general = g.text.clone();
+            r.general.clone_from(&g.text);
         }
         if restored > 0 || !r.general.is_empty() {
             r.dirty = true;
         }
-        d.last = Some(d.snapshot(r, 0));
+        d.last = Some(snapshot(r, 0));
         (d, restored)
     }
 
@@ -267,19 +266,13 @@ impl Drafts {
         let _ = store::write_atomic(path, text);
     }
 
-    /// This review's part of the store, as text, to compare with the last save.
-    fn snapshot(&self, r: &Review, saved: u64) -> String {
-        let files: Vec<Option<FileDraft>> = r.files.iter().map(|f| capture(f, saved)).collect();
-        serde_json::to_string(&(files, &r.general)).unwrap_or_default()
-    }
-
     /// Save the review if anything changed since the last save. Cheap when nothing
     /// did, so it can run after every frame or key.
     pub fn save(&mut self, r: &Review) {
         if self.path.is_none() {
             return;
         }
-        let snap = self.snapshot(r, 0);
+        let snap = snapshot(r, 0);
         if self.last.as_ref() == Some(&snap) {
             return;
         }
@@ -326,6 +319,12 @@ impl Drafts {
         // Nothing more is saved for it, even if a frame is drawn after this.
         self.path = None;
     }
+}
+
+/// This review's part of the store, as text, to compare with the last save.
+fn snapshot(r: &Review, saved: u64) -> String {
+    let files: Vec<Option<FileDraft>> = r.files.iter().map(|f| capture(f, saved)).collect();
+    serde_json::to_string(&(files, &r.general)).unwrap_or_default()
 }
 
 #[cfg(test)]

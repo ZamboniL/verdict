@@ -52,10 +52,10 @@ fn prefer_x11() -> bool {
 /// The session type decides, unless exactly one display server is reachable.
 #[cfg(target_os = "linux")]
 fn pick_x11(session_type: Option<&str>, wayland: bool, x11: bool) -> bool {
-    let use_wayland = if wayland != x11 {
-        wayland
-    } else {
+    let use_wayland = if wayland == x11 {
         session_type == Some("wayland")
+    } else {
+        wayland
     };
     !use_wayland
 }

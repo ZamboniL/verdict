@@ -25,7 +25,7 @@ fn pick_session(
     if matches!(arg, SessionArg::Off) {
         return Ok(None);
     }
-    let now = session::snapshot(repo).map_err(|e| e.to_string())?;
+    let now = session::snapshot(repo)?;
     let mut found = handoff::attribute(repo, &now);
     if let SessionArg::Id(id) = arg {
         let Some((id, _)) = handoff::find(repo, &id) else {
@@ -80,7 +80,7 @@ pub fn run(
     let repo = git::toplevel(path)
         .ok_or_else(|| format!("{} is not inside a git repository", path.display()))?;
     let source = match ranges.first() {
-        Some(r) => git::parse_range(&repo, r).map_err(|e| e.to_string())?,
+        Some(r) => git::parse_range(&repo, r)?,
         None if staged => git::Source::Staged,
         None => git::Source::Worktree,
     };
@@ -92,7 +92,7 @@ pub fn run(
         None
     };
     let only = picked.as_ref().map(|(_, _, files)| files);
-    let files = diff::load(&repo, &source, only).map_err(|e| e.to_string())?;
+    let files = diff::load(&repo, &source, only)?;
     if files.is_empty() {
         let what = match &source {
             git::Source::Range { label, .. } => format!("changes in {label}"),

@@ -184,10 +184,10 @@ pub fn items(repo: &Path, rev: &str, paths: &[&str]) -> Result<HashMap<String, I
                 continue;
             };
             let f: Vec<&str> = meta.split(' ').collect();
-            let (mode, oid) = match (rev.is_empty(), f.as_slice()) {
-                (true, [m, o, _]) => (m, o),
-                (false, [m, _, o]) => (m, o),
-                _ => continue,
+            // The index lists mode, oid and stage; a tree lists mode, type and oid.
+            let ((true, [mode, oid, _]) | (false, [mode, _, oid])) = (rev.is_empty(), f.as_slice())
+            else {
+                continue;
             };
             let Some(mode) = Mode::parse(mode) else {
                 continue;
@@ -281,7 +281,7 @@ pub fn changed(repo: &Path) -> Result<Vec<Entry>> {
         }
         let status = match (x, y) {
             (b'?', b'?') => Status::Untracked,
-            (_, b'M') | (_, b'T') => Status::Modified,
+            (_, b'M' | b'T') => Status::Modified,
             (_, b'D') => Status::Deleted,
             _ => continue,
         };

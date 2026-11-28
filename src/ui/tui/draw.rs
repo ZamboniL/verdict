@@ -195,7 +195,7 @@ impl App {
                 f.render_widget(question(q, pal::AMBER), status);
             }
             State::ConfirmSubmit => {
-                f.render_widget(question(self.submit_question(), pal::ACCENT), status)
+                f.render_widget(question(self.submit_question(), pal::ACCENT), status);
             }
             State::Normal | State::Help | State::Agent(_) => {
                 f.render_widget(self.status_line(), status);
