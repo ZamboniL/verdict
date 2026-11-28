@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>verdict: review AI-written code, hunk by hunk</title>
+<meta name="description" content="verdict opens when your coding agent finishes a turn. Approve, reject, edit or ask about each hunk: decisions are real git operations, and your review becomes the agent's next instruction.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%238b9cff'/%3E%3Cpath d='M8 17l5 5 11-12' stroke='%230e1014' stroke-width='4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="nav">
+  <div class="wrap nav-in">
+    <a class="brand" href="./"><span class="mark" aria-hidden="true">✓</span>verdict</a>
+    <nav>
+      <a href="docs/">Docs</a>
+      <a href="docs/compare.html">Compare</a>
+      <a href="https://github.com/ZamboniL/verdict/releases">Download</a>
+      <a href="https://github.com/ZamboniL/verdict">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero">
+  <div class="wrap">
+    <p class="eyebrow">Code review for AI-written changes</p>
+    <h1>Review the agent's work hunk by hunk.<br><span>Your verdict becomes its next instruction.</span></h1>
+    <p class="lede">verdict opens when your coding agent finishes a turn. Approve, reject, edit or ask
+      about each hunk. Decisions are real git operations, the agent's own notes sit next to
+      verdict's checks, and your review goes straight back to the session that wrote the code.</p>
+    <div class="cta">
+      <a class="btn primary" href="docs/install.html">Install</a>
+      <a class="btn" href="docs/quick-start.html">Quick start</a>
+    </div>
+    <pre class="install"><code><span class="dim">$</span> cargo install --git https://github.com/ZamboniL/verdict
+<span class="dim">$</span> verdict setup   <span class="dim"># hooks + agent skill for Claude Code</span></code></pre>
+    <figure class="shot">
+      <img src="docs/images/agent-notes.png" alt="verdict reviewing a change: the agent's notes over its hunks, a debug println rejected with a reason" width="1280" height="860">
+    </figure>
+  </div>
+</section>
+
+<section class="loop">
+  <div class="wrap">
+    <h2>The loop closes by itself</h2>
+    <ol class="steps">
+      <li>
+        <h3>The agent works</h3>
+        <p>And explains as it goes: <code>verdict note src/limiter.rs:30-33 "Refill by elapsed time"</code>.
+          Notes show up in an open review within a second.</p>
+      </li>
+      <li>
+        <h3>It stops, verdict opens</h3>
+        <p>Only the files that session changed, with what you asked, whether its tests ran and passed
+          after its last edit, and risk flags on the usual AI mistakes.</p>
+      </li>
+      <li>
+        <h3>You decide</h3>
+        <p>Approve stages. Reject reverts. Edit applies your version. Comment or ask keeps the hunk
+          and sends a note. Nothing touches disk until you submit.</p>
+      </li>
+      <li>
+        <h3>The agent continues</h3>
+        <p>Your review is its next instruction. Next round, what you said shows over the hunk that
+          answers it, with the agent's reply under it.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section class="features">
+  <div class="wrap">
+    <h2>Built for judging, not just reading</h2>
+    <div class="grid">
+      <article>
+        <h3>The agent's claim, verdict's check</h3>
+        <p>Agent notes with rationale and confidence sit next to flags for deleted tests, swallowed
+          errors, debug output, secrets, new dependencies and callers that weren't updated.</p>
+      </article>
+      <article>
+        <h3>Did it check its work?</h3>
+        <p>verdict reads the session's transcript: every test, build and lint it ran, and a warning
+          when files were edited after the last passing run, or nothing ran at all.</p>
+      </article>
+      <article>
+        <h3>Decisions are git</h3>
+        <p>The index is the approved state. <code>git diff --cached</code> is everything you approved.
+          No database, no lock-in, and an unsubmitted review survives a crash.</p>
+      </article>
+      <article>
+        <h3>Memory across rounds</h3>
+        <p>Earlier feedback reappears over the hunk that answers it, ignored notes are listed, and a
+          comment can become a lasting rule in <code>CLAUDE.md</code>.</p>
+      </article>
+      <article>
+        <h3>Watch mode</h3>
+        <p><code>verdict --watch</code> follows the agent while it works. New hunks arrive; your
+          decisions on unchanged ones stay put.</p>
+      </article>
+      <article>
+        <h3>Window or terminal</h3>
+        <p>A native window or a terminal UI, same keys, over SSH and in tmux. One Rust binary that
+          opens in a fraction of a second. VS Code grammars and themes.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="sources">
+  <div class="wrap two">
+    <div>
+      <h2>Any diff, not just the agent's</h2>
+      <p>The same review, with the same checks, wherever the change comes from. Post a pull request
+        review straight back to GitHub, or make verdict your git pager.</p>
+      <a class="more" href="docs/sources.html">Diffs from anywhere →</a>
+    </div>
+<pre class="term"><code>verdict                <span class="dim"># uncommitted changes</span>
+verdict --staged       <span class="dim"># what's staged</span>
+verdict main...feature <span class="dim"># a branch</span>
+verdict show HEAD~2    <span class="dim"># one commit</span>
+verdict stash          <span class="dim"># a stash entry</span>
+verdict pr 123 --post  <span class="dim"># review a PR, post it back</span>
+verdict patch fix.diff <span class="dim"># any patch</span>
+verdict jj @-          <span class="dim"># a Jujutsu revision</span>
+git config core.pager "verdict pager"</code></pre>
+  </div>
+</section>
+
+<section class="compare">
+  <div class="wrap">
+    <h2>Viewer or review loop?</h2>
+    <p class="sub">Diff viewers make a change easier to read. verdict makes reading it count.</p>
+    <div class="table">
+      <table>
+        <thead><tr><th></th><th>verdict</th><th>Hunk</th><th>delta / difftastic</th></tr></thead>
+        <tbody>
+          <tr><td>Decisions change git</td><td class="y">stage, revert, edit</td><td class="n">notes only</td><td class="n">—</td></tr>
+          <tr><td>Feedback reaches the agent by itself</td><td class="y">hooks, resume, queue</td><td class="n">agent polls a session</td><td class="n">—</td></tr>
+          <tr><td>Agent notes on hunks</td><td class="y">live, Hunk's format too</td><td class="y">live</td><td class="n">—</td></tr>
+          <tr><td>Checks on the agent's work</td><td class="y">tests, risk flags, scope</td><td class="n">—</td><td class="n">—</td></tr>
+          <tr><td>Memory across rounds</td><td class="y">follow-ups, rules</td><td class="n">—</td><td class="n">—</td></tr>
+          <tr><td>Pull requests</td><td class="y">review and post back</td><td class="y">view</td><td class="n">—</td></tr>
+          <tr><td>Git pager, difftool, jj</td><td class="y">yes</td><td class="y">yes, plus Sapling</td><td class="y">pager</td></tr>
+          <tr><td>Native window</td><td class="y">yes</td><td class="n">terminal + browser</td><td class="n">terminal</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <a class="more" href="docs/compare.html">The full comparison →</a>
+  </div>
+</section>
+
+<section class="final">
+  <div class="wrap">
+    <h2>Two commands to a closed loop</h2>
+<pre class="install"><code><span class="dim">$</span> cargo install --git https://github.com/ZamboniL/verdict
+<span class="dim">$</span> verdict setup</code></pre>
+    <p>Prebuilt binaries for Linux, macOS and Windows are on the
+      <a href="https://github.com/ZamboniL/verdict/releases">releases page</a>.
+      Works standalone with any agent: the feedback prints, ready to paste.</p>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>verdict is free software under the GNU GPL v3 or later.</span>
+    <span><a href="docs/">Docs</a> · <a href="https://github.com/ZamboniL/verdict">Source</a> · <a href="https://github.com/ZamboniL/verdict/issues">Issues</a></span>
+  </div>
+</footer>
+</body>
+</html>
