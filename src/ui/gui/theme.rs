@@ -48,6 +48,8 @@ pub(super) mod pal {
     pub const ACCENT: Color32 = c(0x8b9cff);
     /// Questions, and what you asked last time.
     pub const VIOLET: Color32 = c(0xc792ea);
+    /// What the agent says about its own change.
+    pub const TEAL: Color32 = c(0x5fd4c4);
     /// Text on a filled button.
     pub const ON_FILL: Color32 = c(0x0e1014);
 }

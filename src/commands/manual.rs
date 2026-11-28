@@ -7,9 +7,21 @@ use crate::{config, diff, git, handoff, review, session, turn};
 use std::collections::HashSet;
 use std::path::Path;
 
+/// How a review by hand was asked for, besides its range and path.
+#[derive(Default)]
+pub struct Opts {
+    pub staged: bool,
+    pub flag: Option<Choice>,
+    pub sess: SessionArg,
+    /// A file of notes about the change (`--agent-context`), `-` for stdin.
+    pub agent_context: Option<String>,
+}
+
 /// Which session a review by hand sends its feedback to.
+#[derive(Default)]
 pub enum SessionArg {
     /// The session whose changes are on disk, if any.
+    #[default]
     Auto,
     /// This one (an id or the start of one).
     Id(String),
@@ -64,12 +76,27 @@ fn pick_session(
 
 /// `verdict [--staged] [RANGE] [PATH]`: an argument that isn't an existing path and
 /// contains ".." is a range.
-pub fn run(
-    args: &[String],
-    staged: bool,
-    flag: Option<Choice>,
-    sess: SessionArg,
-) -> Result<(), String> {
+pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
+    let Opts {
+        staged,
+        flag,
+        sess,
+        agent_context,
+    } = opts;
+    let extra_notes = match agent_context.as_deref() {
+        None => crate::notes::NoteFile::default(),
+        Some(p) => {
+            let text = if p == "-" {
+                let mut t = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)
+                    .map_err(|e| format!("--agent-context: {e}"))?;
+                t
+            } else {
+                std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?
+            };
+            crate::notes::parse(&text).map_err(|e| format!("{p}: {e}"))?
+        }
+    };
     let (ranges, paths): (Vec<&String>, Vec<&String>) = args
         .iter()
         .partition(|a| a.contains("..") && !Path::new(a.as_str()).exists());
@@ -105,6 +132,7 @@ pub fn run(
     let choice = ui::choice(flag, &cfg);
     let mut review = review::Review::new(files, cfg.split, source);
     review.cfg = config::load();
+    review.extra_notes = extra_notes;
     let mode = match &picked {
         Some((id, owner, _)) => {
             review.session = Some(owner.label(id));

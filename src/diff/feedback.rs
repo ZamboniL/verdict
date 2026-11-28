@@ -124,6 +124,14 @@ pub fn feedback_with(
     for &(title, want) in sections {
         section(&mut s, files, title, want, read_only);
     }
+    if c.ask > 0 && !read_only {
+        let _ = writeln!(
+            s,
+            "To show an answer right under its question in the reviewer's next review, \
+             also record it on the question's lines: `{} note PATH:LINE \"your answer\"`.\n",
+            crate::notes::command()
+        );
+    }
     if !extra.failed_checks.is_empty() {
         s.push_str(
             "## Checks that failed\n\nThe reviewer's checks ran on your version, before the \

@@ -35,6 +35,10 @@ pub enum Command {
     NextFile,
     PrevFile,
     NextPending,
+    /// The next / previous hunk the agent wrote a note on.
+    NextNote {
+        forward: bool,
+    },
     /// Decide the selected hunk.
     Decide(Decision),
     /// Act on the whole file.
@@ -127,6 +131,8 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Char(']') | K::Tab => C::NextFile,
         K::Char('[') | K::BackTab => C::PrevFile,
         K::Char('n') => C::NextPending,
+        K::Char('}') => C::NextNote { forward: true },
+        K::Char('{') => C::NextNote { forward: false },
         K::Char('a') => C::Decide(Decision::Approve),
         K::Char('r') => C::Decide(Decision::Reject),
         K::Char('e') => C::Decide(Decision::Edit),
@@ -186,6 +192,7 @@ pub const HELP: &[HelpRow] = {
         row("] / [, Tab", "next / previous file", Both),
         row("g / G", "first / last hunk", Both),
         row("n", "next undecided hunk", Both),
+        row("} / {", "next / previous hunk with an agent note", Both),
         row("a", "approve hunk (stage it)", Both),
         row("r", "reject hunk (revert it) and give a reason", Both),
         row("e", "edit the hunk", Both),

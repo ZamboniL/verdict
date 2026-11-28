@@ -72,6 +72,36 @@ pub fn sections(r: &Review) -> Vec<Section> {
             lines: p.lines().map(|l| (Tone::Text, l.to_owned())).collect(),
         });
     }
+    let notes = r.notes.total();
+    if !r.notes.summary.is_empty() || notes > 0 {
+        let mut lines: Vec<(Tone, String)> = r
+            .notes
+            .summary
+            .lines()
+            .map(|l| (Tone::Text, l.to_owned()))
+            .collect();
+        if notes > 0 {
+            lines.push((
+                Tone::Dim,
+                format!(
+                    "{notes} note(s) from the agent on its hunks and files: {{ and }} jump between them"
+                ),
+            ));
+        }
+        if r.notes.elsewhere > 0 {
+            lines.push((
+                Tone::Dim,
+                format!(
+                    "{} more about files not in this review (verdict notes lists them)",
+                    r.notes.elsewhere
+                ),
+            ));
+        }
+        out.push(Section {
+            title: "What the agent says it did",
+            lines,
+        });
+    }
     if let Some(t) = &r.turn {
         let v = t.verify();
         let tone = match &v {

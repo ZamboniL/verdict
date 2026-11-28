@@ -95,6 +95,11 @@ impl App {
             Command::NextFile => self.r.next_file(),
             Command::PrevFile => self.r.prev_file(),
             Command::NextPending => self.r.next_pending(),
+            Command::NextNote { forward } => {
+                if !self.r.next_noted(forward) {
+                    self.info("the agent hasn't written a note on any hunk");
+                }
+            }
             Command::Decide(d) => return self.set_decision(d),
             Command::File(d) => return self.file_action(d),
             Command::Clear => self.r.clear(),

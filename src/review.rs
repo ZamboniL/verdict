@@ -9,6 +9,7 @@ use crate::config::ReviewConfig;
 use crate::diff::{self, DLine, Decision, FileDiff, Hunk, LineComment};
 use crate::followup::{self, Asked, Linked};
 use crate::git::Source;
+use crate::notes;
 use crate::risk::{self, Insight};
 use crate::turn::TurnInfo;
 use std::collections::{HashMap, HashSet};
@@ -101,6 +102,12 @@ pub struct Review {
     pub cfg: ReviewConfig,
     /// The configured checks, running or done.
     pub checks: Checks,
+    /// The agent's notes about its changes, placed on their hunks.
+    pub notes: notes::Placed,
+    /// Notes given with `--agent-context`: set before `prepare`.
+    pub extra_notes: notes::NoteFile,
+    /// Picks up notes the agent writes while the review is open.
+    live: Option<notes::Live>,
 }
 
 impl Review {
@@ -119,6 +126,9 @@ impl Review {
             rules: Vec::new(),
             cfg: ReviewConfig::default(),
             checks: Checks::default(),
+            notes: notes::Placed::default(),
+            extra_notes: notes::NoteFile::default(),
+            live: None,
             files,
             source,
             flat,
@@ -181,6 +191,9 @@ impl Review {
         // Noise sorts last, so the first file is noise only when all of them are:
         // keep that one open.
         self.collapsed.remove(&0);
+        let live = notes::Live::new(repo, std::mem::take(&mut self.extra_notes));
+        self.notes = notes::place(&live.read(), &self.files);
+        self.live = Some(live);
     }
 
     /// Run the configured checks in the background, for a review of the working tree.
@@ -192,7 +205,34 @@ impl Review {
 
     /// Take in check results that arrived. Returns whether any did.
     pub fn poll(&mut self) -> bool {
-        self.checks.poll()
+        let mut any = self.checks.poll();
+        if let Some(n) = self.live.as_mut().and_then(notes::Live::changed) {
+            self.notes = notes::place(&n, &self.files);
+            any = true;
+        }
+        any
+    }
+
+    /// Select the next (or previous) hunk the agent wrote a note on. False when
+    /// there's none.
+    pub fn next_noted(&mut self, forward: bool) -> bool {
+        let noted = self.notes.noted_hunks();
+        let pos: Vec<usize> = noted
+            .iter()
+            .filter_map(|p| self.flat.iter().position(|q| q == p))
+            .collect();
+        let pick = if forward {
+            pos.iter().find(|&&i| i > self.sel).or(pos.first())
+        } else {
+            pos.iter().rev().find(|&&i| i < self.sel).or(pos.last())
+        };
+        match pick {
+            Some(&i) => {
+                self.select(i);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Files that are noise (lockfiles, generated code).
@@ -731,6 +771,15 @@ impl Review {
             .collect();
         if !self.source.read_only() {
             diff::apply(repo, &self.files)?;
+        }
+        if self.source == Source::Worktree {
+            // The notes were about this version of these files: they've been read.
+            let paths: Vec<&str> = self
+                .files
+                .iter()
+                .flat_map(|f| std::iter::once(f.path.as_str()).chain(f.old_path.as_deref()))
+                .collect();
+            let _ = notes::update(repo, |n| n.forget(&paths));
         }
         let rules_error = if rules.is_empty() {
             None

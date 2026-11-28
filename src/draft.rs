@@ -187,6 +187,89 @@ fn restore(f: &mut FileDiff, d: &FileDraft, read_only: bool) -> bool {
     true
 }
 
+/// One thing the reviewer has decided or written and not submitted yet, for
+/// `verdict notes --reviewer`.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Peek {
+    /// Empty for the general message.
+    pub path: String,
+    /// The first line of the new version the hunk shows, or the comment's line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// approve, reject, edit, comment, ask, file-reject, file-comment, or general.
+    pub decision: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// The new side's start line in a hunk header: 15 in "@@ -15,6 +15,7 @@".
+fn header_line(header: &str) -> Option<usize> {
+    let plus = header.split_whitespace().find(|w| w.starts_with('+'))?;
+    let n: usize = plus[1..].split(',').next()?.parse().ok()?;
+    Some(n.max(1))
+}
+
+/// What the reviewer has decided or written in unsubmitted reviews of this repo,
+/// newest first.
+pub fn peek(repo: &Path) -> Vec<Peek> {
+    let d = Drafts {
+        path: store::dir(repo).map(|d| d.join("draft.json")),
+        keys: Vec::new(),
+        review: String::new(),
+        last: None,
+    };
+    let store = d.load();
+    let mut files: Vec<&FileDraft> = store.files.values().collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.saved));
+    let name = |d: Decision| {
+        serde_json::to_value(d)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for g in store.general.values() {
+        if !g.text.trim().is_empty() {
+            out.push(Peek {
+                path: String::new(),
+                line: None,
+                decision: "general".into(),
+                note: g.text.trim().to_owned(),
+            });
+        }
+    }
+    for f in files {
+        if let Some(m) = f.file_mode {
+            out.push(Peek {
+                path: f.path.clone(),
+                line: None,
+                decision: format!("file-{}", name(m)),
+                note: f.note.trim().to_owned(),
+            });
+        }
+        for h in &f.hunks {
+            let line = header_line(&h.header);
+            if h.decision != Decision::Pending || !h.note.trim().is_empty() {
+                out.push(Peek {
+                    path: f.path.clone(),
+                    line,
+                    decision: name(h.decision),
+                    note: h.note.trim().to_owned(),
+                });
+            }
+            for c in h.comments.iter().filter(|c| !c.text.trim().is_empty()) {
+                out.push(Peek {
+                    path: f.path.clone(),
+                    line,
+                    decision: format!("line-comment (hunk lines {}-{})", c.first + 1, c.last + 1),
+                    note: c.text.trim().to_owned(),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// The draft of one open review.
 pub struct Drafts {
     /// None when there's no git dir to write to: drafts are then off.

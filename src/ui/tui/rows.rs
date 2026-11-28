@@ -132,8 +132,13 @@ impl App {
                 flag_rows(rows, None, flag);
             }
         }
+        if let Some(s) = self.r.notes.summary_of(fi) {
+            rows.note(None, 2, "✎ Agent: ", s, pal::TEAL);
+        }
+        let mut reply = false;
         for i in self.r.linked.on_file(fi) {
             let a = &self.r.prior[i];
+            reply = true;
             rows.note(
                 None,
                 2,
@@ -141,6 +146,9 @@ impl App {
                 &a.note,
                 pal::VIOLET,
             );
+        }
+        for n in self.r.notes.on_file(fi) {
+            note_rows(rows, None, n, reply);
         }
         if let Some(m) = f.file_mode {
             let (label, col) = if m == Decision::Reject {
@@ -162,8 +170,10 @@ impl App {
                 rows.gap(hi, g);
             }
             rows.push(RowKind::HunkHeader, Some(hi));
+            let mut reply = false;
             for i in self.r.linked.on_hunk(rows.fi, hi) {
                 let a = &self.r.prior[i];
+                reply = true;
                 rows.note(
                     Some(hi),
                     4,
@@ -171,6 +181,9 @@ impl App {
                     &a.note,
                     pal::VIOLET,
                 );
+            }
+            for n in self.r.notes.on_hunk(rows.fi, hi) {
+                note_rows(rows, Some(hi), n, reply);
             }
             if let Some(ins) = self.r.insight.get(rows.fi) {
                 for flag in ins.hunk_flags(hi) {
@@ -208,6 +221,19 @@ impl App {
                 comments_after(rows, &[li]);
             }
         }
+    }
+}
+
+/// A note from the agent: its headline, then why, quieter. `reply` when it follows
+/// what you said last time.
+fn note_rows(rows: &mut Rows, hi: Option<usize>, n: &crate::notes::Note, reply: bool) {
+    let indent = if hi.is_some() { 4 } else { 2 };
+    let head = n.headline();
+    let (who, what) = head.split_once(": ").unwrap_or(("Agent", head.as_str()));
+    let label = format!("{}✎ {who}: ", if reply { "↳ " } else { "" });
+    rows.note(hi, indent, &label, what, pal::TEAL);
+    for l in n.rationale.lines().filter(|l| !l.trim().is_empty()).take(6) {
+        rows.text(hi, indent + 4, l.to_owned(), fg(pal::DIM));
     }
 }
 

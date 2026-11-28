@@ -247,6 +247,11 @@ impl App {
             Command::NextFile => self.r.next_file(),
             Command::PrevFile => self.r.prev_file(),
             Command::NextPending => self.r.next_pending(),
+            Command::NextNote { forward } => {
+                if !self.r.next_noted(forward) {
+                    self.notice = Some("The agent hasn't written a note on any hunk.".into());
+                }
+            }
             Command::Decide(d) => self.set_decision(d),
             Command::File(d) => match cur {
                 Some(fi) => self.file_action(fi, d),
@@ -344,6 +349,8 @@ impl eframe::App for App {
             self.hl_left = self.hl_left.saturating_sub(1);
         }
         self.r.poll();
+        // Notes the agent writes while the review is open show up within a second.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         self.keyboard(&ctx);
         if self.r.take_moved() {
             self.focus.scroll_to_sel = true;

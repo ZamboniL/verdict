@@ -10,6 +10,7 @@ mod git;
 mod handoff;
 mod highlight;
 mod langs;
+mod notes;
 mod review;
 mod risk;
 mod rules;
@@ -22,7 +23,7 @@ mod turn;
 mod ui;
 
 use commands::manual::{self, SessionArg};
-use commands::{hook, info};
+use commands::{hook, info, notes as notes_cmd};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -40,6 +41,11 @@ USAGE:
                      A...B (from where B branched off A), e.g. HEAD~3.. or main...feature
   verdict hook       Claude Code hook entry point (reads hook JSON on stdin)
                      for UserPromptSubmit, Stop and SessionEnd
+  verdict note PATH[:LINE[-END]] SUMMARY [--why TEXT]
+                     For agents: explain a change to the reviewer. The note shows
+                     over its hunk, in an open review too (see verdict note --help)
+  verdict notes      List the agent's notes (--json; --reviewer for the reviewer's
+                     unsubmitted ones; `clear` removes them)
   verdict langs      List languages (builtin + yours) and grammar load warnings
   verdict themes     List syntax themes; the active one is marked with *
   verdict lang FILE  Show which language FILE is highlighted as
@@ -52,6 +58,12 @@ SESSIONS:
   the next prompt in a session that's still open.
   --session ID       Review the changes of this session (an id or the start of one)
   --no-session       Review every change and only print the feedback
+
+AGENT NOTES:
+  --agent-context FILE
+                     Show the notes in FILE over their hunks: Hunk's agent-context
+                     JSON, or a batch of its live comments. `-` reads stdin.
+                     Notes agents write with `verdict note` show without it.
 
 INTERFACE:
   --gui              Review in a native window
@@ -72,31 +84,48 @@ in the working tree. Nothing is written until you submit.
 
 fn main() -> ExitCode {
     wslg_env();
-    let mut flag = None;
-    let mut staged = false;
-    let mut sess = SessionArg::Auto;
+    // Agent-facing commands take their own arguments, untouched.
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    match raw.first().map(String::as_str) {
+        Some("note") => return notes_cmd::note(&raw[1..]),
+        Some("notes") => return notes_cmd::notes(&raw[1..]),
+        _ => {}
+    }
+    let mut opts = manual::Opts::default();
     let mut args: Vec<String> = Vec::new();
-    let mut it = std::env::args().skip(1);
+    let mut it = raw.into_iter();
     while let Some(a) = it.next() {
+        let mut value = |name: &str| -> Result<String, ExitCode> {
+            it.next().ok_or_else(|| {
+                eprintln!("verdict: {name} needs a value");
+                ExitCode::FAILURE
+            })
+        };
         if a == "--staged" || a == "--cached" {
-            staged = true;
+            opts.staged = true;
         } else if a == "--no-session" {
-            sess = SessionArg::Off;
+            opts.sess = SessionArg::Off;
         } else if a == "--session" {
-            if let Some(id) = it.next() {
-                sess = SessionArg::Id(id);
-            } else {
-                eprintln!("verdict: --session needs a session id");
-                return ExitCode::FAILURE;
+            match value("--session") {
+                Ok(id) => opts.sess = SessionArg::Id(id),
+                Err(c) => return c,
             }
         } else if let Some(id) = a.strip_prefix("--session=") {
-            sess = SessionArg::Id(id.to_owned());
+            opts.sess = SessionArg::Id(id.to_owned());
+        } else if a == "--agent-context" {
+            match value("--agent-context") {
+                Ok(p) => opts.agent_context = Some(p),
+                Err(c) => return c,
+            }
+        } else if let Some(p) = a.strip_prefix("--agent-context=") {
+            opts.agent_context = Some(p.to_owned());
         } else if let Some(c) = ui::parse_flag(&a) {
-            flag = Some(c);
+            opts.flag = Some(c);
         } else {
             args.push(a);
         }
     }
+    let flag = opts.flag;
     match args.first().map(String::as_str) {
         Some("-h" | "--help") => {
             print!("{HELP}");
@@ -118,7 +147,7 @@ fn main() -> ExitCode {
             }
         }
         Some("init") => info::init(),
-        _ => match manual::run(&args, staged, flag, sess) {
+        _ => match manual::run(&args, opts) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("verdict: {e}");

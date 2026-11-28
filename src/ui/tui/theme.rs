@@ -28,6 +28,8 @@ pub(super) mod pal {
     pub const ACCENT: Color = Color::Rgb(0x8f, 0xa8, 0xff);
     /// Questions.
     pub const VIOLET: Color = Color::Rgb(0xc6, 0x78, 0xdd);
+    /// What the agent says about its own change.
+    pub const TEAL: Color = Color::Rgb(0x56, 0xc8, 0xb8);
 }
 
 /// The color of a risk flag.

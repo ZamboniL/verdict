@@ -13,6 +13,7 @@ use super::widgets::{
 use super::{App, Focus};
 use crate::diff::{DLine, Decision, FileDiff};
 use crate::followup::{Asked, Linked};
+use crate::notes::{Note, Placed};
 use crate::review::{LineSel, Review};
 use crate::risk::{Flag, Insight};
 use eframe::egui::{
@@ -57,6 +58,7 @@ struct Card<'a> {
     insight: Option<&'a Insight>,
     prior: &'a [Asked],
     linked: &'a Linked,
+    notes: &'a Placed,
     reasons: &'a [String],
 }
 
@@ -73,6 +75,27 @@ fn flag_note(f: &Flag) -> CardNote {
             format!("{}: {first}", f.kind.label())
         },
         tip: more.then(|| f.detail.clone()),
+    }
+}
+
+/// A note the agent wrote about its change; `reply` when it follows what you said
+/// last time, so it reads as the answer.
+fn agent_note(n: &Note, reply: bool) -> CardNote {
+    let mut text = format!("{}{}", if reply { "↳ " } else { "" }, n.headline());
+    if !n.rationale.trim().is_empty() {
+        text.push_str(" — ");
+        text.push_str(&n.rationale.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    let place = n.place();
+    CardNote {
+        icon: Icon::Message,
+        color: pal::TEAL,
+        text,
+        tip: Some(if place.is_empty() {
+            "What the agent wrote about this change (verdict note)".to_owned()
+        } else {
+            format!("What the agent wrote about {place} (verdict note)")
+        }),
     }
 }
 
@@ -93,6 +116,12 @@ impl Card<'_> {
             .on_hunk(self.fi, hi)
             .map(|i| prior_note(&self.prior[i]))
             .collect();
+        let reply = !v.is_empty();
+        v.extend(
+            self.notes
+                .on_hunk(self.fi, hi)
+                .map(|n| agent_note(n, reply)),
+        );
         if let Some(ins) = self.insight {
             v.extend(ins.hunk_flags(hi).map(flag_note));
         }
@@ -102,6 +131,14 @@ impl Card<'_> {
     /// Who wrote the file, its own flags, and what you said about it last time.
     fn file_notes(&self) -> Vec<CardNote> {
         let mut v = Vec::new();
+        if let Some(s) = self.notes.summary_of(self.fi) {
+            v.push(CardNote {
+                icon: Icon::Message,
+                color: pal::TEAL,
+                text: format!("Agent: {s}"),
+                tip: Some("What the agent says it changed in this file, and why".into()),
+            });
+        }
         if let Some(ins) = self.insight {
             if let Some(a) = &ins.author {
                 v.push(CardNote {
@@ -113,11 +150,14 @@ impl Card<'_> {
             }
             v.extend(ins.file_flags().map(flag_note));
         }
+        let before = v.len();
         v.extend(
             self.linked
                 .on_file(self.fi)
                 .map(|i| prior_note(&self.prior[i])),
         );
+        let reply = v.len() > before;
+        v.extend(self.notes.on_file(self.fi).map(|n| agent_note(n, reply)));
         v
     }
 }
@@ -160,6 +200,7 @@ impl App {
             prior,
             linked,
             cfg,
+            notes,
             ..
         } = &mut self.r;
         let focus = &mut self.focus;
@@ -176,6 +217,7 @@ impl App {
                     insight: insight.get(fi),
                     prior,
                     linked,
+                    notes,
                     reasons: &cfg.reasons,
                 };
                 file_card(ui, f, &card, &view, focus, &mut clicks);
