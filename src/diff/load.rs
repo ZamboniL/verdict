@@ -5,6 +5,7 @@
 use super::{FileDiff, Hunk, compute_hunks, is_binary, split_lines};
 use crate::git::{self, Mode, Status};
 use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Load the files changed in `source`, restricted to `only` (repo-relative paths)
@@ -91,15 +92,22 @@ pub fn load(
         .flatten()
         .collect();
     let mut blobs = git::blobs(repo, &oids)?.into_iter();
+    let on_disk: Vec<&str> = wanted
+        .iter()
+        .filter(|w| matches!(w.3, Some(New::Disk)))
+        .map(|w| w.0.path.as_str())
+        .collect();
+    let mut stored = stored_forms(repo, &on_disk)?;
 
     let mut files = Vec::new();
     for (e, mode, old, new) in wanted {
         let old = old.map(|_| blobs.next().unwrap_or_default());
         let new = match new {
             Some(New::Blob(_)) => Some(blobs.next().unwrap_or_default()),
-            Some(New::Disk) => {
-                Some(std::fs::read(repo.join(&e.path)).map_err(git::Error::io(&e.path))?)
-            }
+            Some(New::Disk) => Some(match stored.remove(&e.path) {
+                Some(b) => b,
+                None => std::fs::read(repo.join(&e.path)).map_err(git::Error::io(&e.path))?,
+            }),
             None => None,
         };
         files.extend(build(Versions {
@@ -114,6 +122,32 @@ pub fn load(
     let mut files = pair_renames(files);
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+/// The working-tree files among `paths` that git stores differently from how they
+/// are on disk, with the form it stores: line endings converted (`core.autocrlf`,
+/// `eol` attributes) or a clean filter run (Git LFS, ...). That's the form the index
+/// side is in, so it's the one to diff against it and to stage. Files stored as they
+/// are aren't listed: their bytes on disk are that form already.
+fn stored_forms(repo: &Path, paths: &[&str]) -> git::Result<HashMap<String, Vec<u8>>> {
+    if paths.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let raw = git::hash_files(repo, paths, git::Hash::Raw)?;
+    let stored = git::hash_files(repo, paths, git::Hash::Stored)?;
+    let converted: Vec<&str> = paths
+        .iter()
+        .zip(raw.iter().zip(&stored))
+        .filter(|(_, (r, s))| r != s)
+        .map(|(p, _)| *p)
+        .collect();
+    if converted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let oids = git::hash_files(repo, &converted, git::Hash::StoreObject)?;
+    let oids: Vec<&str> = oids.iter().map(String::as_str).collect();
+    let blobs = git::blobs(repo, &oids)?;
+    Ok(converted.into_iter().map(String::from).zip(blobs).collect())
 }
 
 /// Where a file's new side is read from.

@@ -424,6 +424,68 @@ pub fn hash_object(repo: &Path, content: &[u8]) -> Result<String> {
     Ok(String::from_utf8_lossy(&oid).trim().to_owned())
 }
 
+/// How [`hash_files`] reads a working-tree file.
+#[derive(Clone, Copy)]
+pub enum Hash {
+    /// The bytes on disk, as they are.
+    Raw,
+    /// As `git add` would store it: line endings converted and clean filters (Git
+    /// LFS, ...) run, as the file's attributes and config say.
+    Stored,
+    /// Like `Stored`, and write the result to the object database, so it can be
+    /// read back. Nothing refers to it yet, so this changes nothing anyone can see.
+    StoreObject,
+}
+
+/// The object id of each working-tree file in `paths` (repo-relative), in order.
+pub fn hash_files(repo: &Path, paths: &[&str], how: Hash) -> Result<Vec<String>> {
+    let flag = match how {
+        Hash::Raw => Some("--no-filters"),
+        Hash::Stored => None,
+        Hash::StoreObject => Some("-w"),
+    };
+    let args = |tail: &[&'static str]| -> Vec<&str> {
+        std::iter::once("hash-object")
+            .chain(flag)
+            .chain(tail.iter().copied())
+            .collect()
+    };
+    let mut oids = vec![String::new(); paths.len()];
+    // `--stdin-paths` reads one path per line and unquotes a leading '"', so the few
+    // paths it would misread are hashed one at a time.
+    let (odd, plain): (Vec<usize>, Vec<usize>) = (0..paths.len())
+        .partition(|&i| paths[i].contains(['\n', '\r']) || paths[i].starts_with('"'));
+    if !plain.is_empty() {
+        let input: String = plain.iter().map(|&i| format!("{}\n", paths[i])).collect();
+        let out = run_stdin(repo, &args(&["--stdin-paths"]), input.as_bytes())?;
+        let out = String::from_utf8_lossy(&out);
+        let lines: Vec<&str> = out.lines().collect();
+        if lines.len() != plain.len() {
+            return Err(Error::Invalid("git hash-object: unexpected output".into()));
+        }
+        for (&i, oid) in plain.iter().zip(lines) {
+            oid.clone_into(&mut oids[i]);
+        }
+    }
+    for i in odd {
+        let mut a = args(&["--"]);
+        a.push(paths[i]);
+        let out = run(repo, &a)?;
+        oids[i] = String::from_utf8_lossy(&out).trim().to_owned();
+    }
+    Ok(oids)
+}
+
+/// `content`, in the form git stores, as it would be checked out at `path`: with the
+/// line endings and smudge filters that apply there.
+pub fn checkout_form(repo: &Path, path: &str, content: &[u8]) -> Result<Vec<u8>> {
+    let oid = hash_object(repo, content)?;
+    run(
+        repo,
+        &["cat-file", "--filters", &format!("--path={path}"), &oid],
+    )
+}
+
 /// A change to one index entry.
 pub enum IndexOp {
     /// Set `path` to the blob `oid`.

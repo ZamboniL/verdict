@@ -33,27 +33,9 @@ pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
             present.push(e.path);
         }
     }
-    // `--stdin-paths` reads one path per line and unquotes a leading '"', so the few
-    // paths it would misread are hashed one at a time.
-    let (odd, plain): (Vec<String>, Vec<String>) = present
-        .into_iter()
-        .partition(|p| p.contains(['\n', '\r']) || p.starts_with('"'));
-    if !plain.is_empty() {
-        let input = plain.join("\n") + "\n";
-        let out = git::run_stdin(
-            repo,
-            &["hash-object", "--no-filters", "--stdin-paths"],
-            input.as_bytes(),
-        )?;
-        let shas = String::from_utf8_lossy(&out);
-        for (p, sha) in plain.into_iter().zip(shas.lines()) {
-            snap.insert(p, sha.to_owned());
-        }
-    }
-    for p in odd {
-        let out = git::run(repo, &["hash-object", "--no-filters", "--", &p])?;
-        snap.insert(p, String::from_utf8_lossy(&out).trim().to_owned());
-    }
+    let paths: Vec<&str> = present.iter().map(String::as_str).collect();
+    let shas = git::hash_files(repo, &paths, git::Hash::Raw)?;
+    snap.extend(present.into_iter().zip(shas));
     Ok(snap)
 }
 

@@ -112,24 +112,27 @@ impl<'a> Plan<'a> {
         });
     }
 
-    /// Write `bytes` as `f` in the working tree. A deleted executable comes back
-    /// executable.
-    fn write(&mut self, f: &'a FileDiff, bytes: Vec<u8>) {
+    /// Write `content` (in the form git stores) as `f` in the working tree, in the
+    /// form a checkout would write: with its line endings and smudge filters. A
+    /// deleted executable comes back executable.
+    fn write(&mut self, repo: &Path, f: &'a FileDiff, content: &[u8]) -> git::Result<()> {
         self.worktree.push(FsOp::Write {
             path: &f.path,
-            bytes,
+            bytes: git::checkout_form(repo, &f.path, content)?,
             exec: !f.new_exists && f.mode == Mode::Executable,
         });
+        Ok(())
     }
 
     /// A rename rejected as a whole: the file goes back to its old path.
-    fn unrename(&mut self, repo: &Path, f: &'a FileDiff, from: &'a str) {
+    fn unrename(&mut self, repo: &Path, f: &'a FileDiff, from: &'a str) -> git::Result<()> {
         self.worktree.push(FsOp::Write {
             path: from,
-            bytes: f.old_bytes.clone(),
+            bytes: git::checkout_form(repo, from, &f.old_bytes)?,
             exec: git::index_mode(repo, from) == Some(Mode::Executable),
         });
         self.worktree.push(FsOp::Remove(&f.path));
+        Ok(())
     }
 }
 
@@ -141,9 +144,9 @@ fn plan<'a>(repo: &Path, f: &'a FileDiff) -> git::Result<Plan<'a>> {
             Decision::Approve if f.new_exists => p.stage(repo, f, &f.new_bytes)?,
             Decision::Approve => p.unstage(&f.path),
             Decision::Reject => match &f.old_path {
-                Some(from) => p.unrename(repo, f, from),
+                Some(from) => p.unrename(repo, f, from)?,
                 None if f.status == Status::Untracked => p.worktree.push(FsOp::Remove(&f.path)),
-                None => p.write(f, f.old_bytes.clone()),
+                None => p.write(repo, f, &f.old_bytes)?,
             },
             _ => {}
         }
@@ -166,7 +169,7 @@ fn plan<'a>(repo: &Path, f: &'a FileDiff) -> git::Result<Plan<'a>> {
     if any([Decision::Reject, Decision::Edit]) {
         let all_rejected = f.all(Decision::Reject);
         match &f.old_path {
-            Some(from) if all_rejected => p.unrename(repo, f, from),
+            Some(from) if all_rejected => p.unrename(repo, f, from)?,
             _ => {
                 let wt = mix(f, |h| match h.decision {
                     Decision::Reject => Pick::Old,
@@ -176,7 +179,7 @@ fn plan<'a>(repo: &Path, f: &'a FileDiff) -> git::Result<Plan<'a>> {
                 if f.status == Status::Untracked && wt.is_empty() && all_rejected {
                     p.worktree.push(FsOp::Remove(&f.path));
                 } else {
-                    p.write(f, wt.concat().into_bytes());
+                    p.write(repo, f, wt.concat().as_bytes())?;
                 }
             }
         }
@@ -306,6 +309,79 @@ mod tests {
         // Everything decided -> nothing left to review.
         assert!(load(&dir, &git::Source::Worktree, None).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review a file git converts between disk and index: `setup` configures the
+    /// repo, `disk` turns stored text into what's on disk. The diff must show only
+    /// the real edits, the index must get the stored form, and what's written back
+    /// must be in the disk form.
+    fn review_converted(name: &str, setup: impl Fn(&Path), disk: impl Fn(&str) -> String) {
+        let dir = testutil::repo(name);
+        setup(&dir);
+        std::fs::write(dir.join("t.txt"), disk(OLD)).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        assert_eq!(git::index_blob(&dir, "t.txt").unwrap(), OLD.as_bytes());
+        std::fs::write(dir.join("t.txt"), disk(NEW)).unwrap();
+
+        let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
+        assert_eq!(files.len(), 1, "{name}");
+        assert_eq!(files[0].line_stats(), file(OLD, NEW).line_stats(), "{name}");
+        assert_eq!(files[0].hunks.len(), 2, "{name}");
+        files[0].hunks[0].decision = Decision::Approve; // b -> B
+        files[0].hunks[1].decision = Decision::Reject; // L/n back to l
+        apply(&dir, &files).unwrap();
+
+        let want = OLD.replace("b\n", "B\n");
+        assert_eq!(
+            git::index_blob(&dir, "t.txt").unwrap(),
+            want.as_bytes(),
+            "{name}"
+        );
+        let on_disk = std::fs::read_to_string(dir.join("t.txt")).unwrap();
+        assert_eq!(on_disk, disk(&want), "{name}");
+        assert!(load(&dir, &git::Source::Worktree, None).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn crlf(s: &str) -> String {
+        s.replace('\n', "\r\n")
+    }
+
+    #[test]
+    fn autocrlf_files_diff_and_apply_in_git_form() {
+        let setup = |d: &Path| {
+            git(d, &["config", "core.autocrlf", "true"]);
+        };
+        review_converted("autocrlf", setup, crlf);
+    }
+
+    #[test]
+    fn eol_attribute_files_diff_and_apply_in_git_form() {
+        let setup =
+            |d: &Path| std::fs::write(d.join(".gitattributes"), "t.txt text eol=crlf\n").unwrap();
+        review_converted("eol", setup, crlf);
+    }
+
+    #[test]
+    fn filtered_files_diff_and_apply_in_git_form() {
+        // Like Git LFS: what git stores isn't what's on disk. rot13 is its own inverse.
+        let rot13 = |s: &str| -> String {
+            s.chars()
+                .map(|c| match c {
+                    'a'..='m' | 'A'..='M' => char::from(c as u8 + 13),
+                    'n'..='z' | 'N'..='Z' => char::from(c as u8 - 13),
+                    _ => c,
+                })
+                .collect()
+        };
+        let setup = |d: &Path| {
+            let tr = "tr a-zA-Z n-za-mN-ZA-M";
+            git(d, &["config", "filter.rot.clean", tr]);
+            git(d, &["config", "filter.rot.smudge", tr]);
+            std::fs::write(d.join(".gitattributes"), "t.txt filter=rot\n").unwrap();
+        };
+        review_converted("filter", setup, rot13);
     }
 
     #[test]
