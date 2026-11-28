@@ -21,6 +21,7 @@ mod testutil;
 mod tm;
 mod turn;
 mod ui;
+mod watch;
 
 use commands::manual::{self, SessionArg};
 use commands::sources::Input;
@@ -59,6 +60,9 @@ USAGE:
                      'verdict difftool \"$LOCAL\" \"$REMOTE\" \"$MERGED\"'`
   verdict jj [REV]   Review a Jujutsu revision (default @), feedback only
   ... -- PATH...     Only review files under these paths
+  --watch, -w        Follow the diff while the review is open: as the agent keeps
+                     working, new and changed hunks appear, and decisions on hunks
+                     that didn't change are kept (Ctrl+R reloads by hand)
   verdict hook       Claude Code hook entry point (reads hook JSON on stdin)
                      for UserPromptSubmit, Stop and SessionEnd
   verdict note PATH[:LINE[-END]] SUMMARY [--why TEXT]
@@ -143,6 +147,8 @@ fn main() -> ExitCode {
                 Ok(p) => opts.agent_context = Some(p),
                 Err(c) => return c,
             }
+        } else if a == "--watch" || a == "-w" {
+            opts.watch = true;
         } else if a == "--base" {
             match value("--base") {
                 Ok(b) => opts.base = Some(b),

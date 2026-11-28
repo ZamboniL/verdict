@@ -153,6 +153,25 @@ impl Focus {
 }
 
 impl App {
+    /// Read the diff again if it changed (watch mode), or now when asked.
+    fn reload(&mut self, ctx: &egui::Context, now: bool) {
+        match crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now) {
+            Ok(Some((jobs, msg))) => {
+                self.hl_left = jobs.len();
+                let (tx, rx) = mpsc::channel();
+                let wake = ctx.clone();
+                std::thread::spawn(move || {
+                    run_highlighter(jobs, tx, move || wake.request_repaint())
+                });
+                self.hl_rx = rx;
+                self.focus = Focus::default();
+                self.notice = Some(msg);
+            }
+            Ok(None) => {}
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
     /// Focus the text box or editor the review asks for next.
     fn effect(&mut self, e: Effect) {
         match e {
@@ -281,6 +300,7 @@ impl App {
                 self.effect(e);
             }
             Command::LeaveLines => self.r.lines = None,
+            Command::Reload => self.reload(ctx, true),
             Command::AgentMessage => {
                 self.show_agent = !self.show_agent && !crate::brief::sections(&self.r).is_empty();
             }
@@ -351,6 +371,9 @@ impl eframe::App for App {
         self.r.poll();
         // Notes the agent writes while the review is open show up within a second.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if self.capture.is_none() && !ctx.text_edit_focused() {
+            self.reload(&ctx, false);
+        }
         self.keyboard(&ctx);
         if self.r.take_moved() {
             self.focus.scroll_to_sel = true;

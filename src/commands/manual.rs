@@ -5,6 +5,7 @@
 use super::sources::{self, Input};
 use crate::diff::FileDiff;
 use crate::ui::{self, Choice};
+use crate::watch::{self, Watch};
 use crate::{config, diff, git, handoff, review, session, turn};
 use std::collections::HashSet;
 use std::path::Path;
@@ -23,6 +24,8 @@ pub struct Opts {
     pub pathspec: Vec<String>,
     /// The base branch of a pull request (`--base`).
     pub base: Option<String>,
+    /// Follow the diff while the review is open (`--watch`).
+    pub watch: bool,
 }
 
 /// Which session a review by hand sends its feedback to.
@@ -93,6 +96,7 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         input,
         pathspec,
         base,
+        watch,
     } = opts;
     let extra_notes = match agent_context.as_deref() {
         None => crate::notes::NoteFile::default(),
@@ -150,8 +154,21 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
             (repo, source, files, picked)
         }
     };
-    let files = filter_paths(files, &pathspec, &repo);
-    if files.is_empty() {
+    let only = picked.as_ref().map(|(_, _, files)| files.clone());
+    let follow = Watch::new(&repo, &source, only, repo_paths(&pathspec, &repo));
+    let files: Vec<FileDiff> = files
+        .into_iter()
+        .filter(|f| follow.wants(&f.path, f.old_path.as_deref()))
+        .collect();
+    if watch && !watch::watchable(&source) {
+        return Err(format!(
+            "--watch follows uncommitted or staged changes; {} doesn't change",
+            source.describe()
+        ));
+    }
+    if files.is_empty() && watch {
+        eprintln!("verdict: nothing to review yet; watching for changes");
+    } else if files.is_empty() {
         let what = match &source {
             git::Source::Range { label, .. } => format!("changes in {label}"),
             s => s.describe(),
@@ -164,6 +181,10 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
     let mut review = review::Review::new(files, cfg.split, source);
     review.cfg = config::load();
     review.extra_notes = extra_notes;
+    if watch::watchable(&review.source) {
+        review.watch = Some(follow);
+        review.auto_reload = watch;
+    }
     let mode = match &picked {
         Some((id, owner, _)) => {
             review.session = Some(owner.label(id));
@@ -210,31 +231,15 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
     Ok(())
 }
 
-/// Only the files under `pathspec` (paths relative to the current directory: a
-/// file, or a directory and everything in it). All of them when it's empty.
-fn filter_paths(files: Vec<FileDiff>, pathspec: &[String], repo: &Path) -> Vec<FileDiff> {
-    if pathspec.is_empty() {
-        return files;
-    }
+/// `pathspec` (paths relative to the current directory) as repo paths.
+fn repo_paths(pathspec: &[String], repo: &Path) -> Vec<String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| repo.to_path_buf());
     let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
-    let wanted: Vec<String> = pathspec
+    pathspec
         .iter()
         .map(|p| {
             crate::session::repo_path(&repo, &cwd.join(p))
                 .unwrap_or_else(|| p.trim_start_matches("./").to_owned())
-        })
-        .collect();
-    files
-        .into_iter()
-        .filter(|f| {
-            wanted.iter().any(|w| {
-                w.is_empty()
-                    || [Some(f.path.as_str()), f.old_path.as_deref()]
-                        .into_iter()
-                        .flatten()
-                        .any(|p| p == w || p.starts_with(&format!("{}/", w.trim_end_matches('/'))))
-            })
         })
         .collect()
 }

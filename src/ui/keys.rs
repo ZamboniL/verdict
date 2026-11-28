@@ -75,6 +75,8 @@ pub enum Command {
     },
     ScrollHome,
     Help,
+    /// Read the diff again (watch mode does it by itself).
+    Reload,
     /// Submit, asking first.
     AskSubmit,
     /// Submit at once.
@@ -94,6 +96,7 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
             K::Char('d') => Some(C::ScrollPage { down: true }),
             K::Char('u') => Some(C::ScrollPage { down: false }),
             K::Char('c') => Some(C::Quit),
+            K::Char('r') => Some(C::Reload),
             _ => None,
         };
     }
@@ -235,6 +238,11 @@ pub const HELP: &[HelpRow] = {
         ),
         row("z", "approve the lockfiles and generated files", Both),
         row("Ctrl+A", "approve every pending hunk", Both),
+        row(
+            "Ctrl+R",
+            "reload the diff, keeping decisions on unchanged hunks",
+            Both,
+        ),
         row("f", "full file: show unchanged code between hunks", Both),
         row("s", "split view: old and new side by side", Both),
         row("Space", "fold / unfold the file", Both),

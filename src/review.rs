@@ -108,6 +108,10 @@ pub struct Review {
     pub extra_notes: notes::NoteFile,
     /// Picks up notes the agent writes while the review is open.
     live: Option<notes::Live>,
+    /// Follows the diff while the review is open (`--watch`).
+    pub watch: Option<crate::watch::Watch>,
+    /// Reload when the diff changes; without it a reload only happens on request.
+    pub auto_reload: bool,
 }
 
 impl Review {
@@ -129,6 +133,8 @@ impl Review {
             notes: notes::Placed::default(),
             extra_notes: notes::NoteFile::default(),
             live: None,
+            watch: None,
+            auto_reload: false,
             files,
             source,
             flat,
@@ -191,7 +197,10 @@ impl Review {
         // Noise sorts last, so the first file is noise only when all of them are:
         // keep that one open.
         self.collapsed.remove(&0);
-        let live = notes::Live::new(repo, std::mem::take(&mut self.extra_notes));
+        let live = match self.live.take() {
+            Some(l) => l,
+            None => notes::Live::new(repo, std::mem::take(&mut self.extra_notes)),
+        };
         self.notes = notes::place(&live.read(), &self.files);
         self.live = Some(live);
     }
@@ -304,6 +313,101 @@ impl Review {
     #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn tidy_rules(&mut self) {
         self.rules.retain(|r| !r.trim().is_empty());
+    }
+
+    // ---- watch mode -------------------------------------------------------
+
+    /// A review of `files`, the diff as it is now, that keeps everything about this
+    /// one that still applies: the turn, settings, general message and rules, and
+    /// each decision, note and comment on a hunk that's still exactly the same.
+    /// The selection stays on the same file. Notes are re-placed.
+    pub fn reloaded(&mut self, repo: &Path, files: Vec<FileDiff>) -> Review {
+        let mut new = Review::new(files, self.split, self.source.clone());
+        new.cfg = self.cfg.clone();
+        new.turn = self.turn.take();
+        new.prior = std::mem::take(&mut self.prior);
+        new.session = self.session.take();
+        new.agent_message = self.agent_message.take();
+        new.checks = std::mem::take(&mut self.checks);
+        new.live = self.live.take();
+        new.prepare(repo);
+        new.carry_from(self);
+        new.general = std::mem::take(&mut self.general);
+        new.rules = std::mem::take(&mut self.rules);
+        new.dirty = self.dirty;
+        new.watch = self.watch.take();
+        new.auto_reload = self.auto_reload;
+        // Same folds and selection, by path.
+        let path_of = |r: &Review, fi: usize| r.files.get(fi).map(|f| f.path.clone());
+        let folded: HashSet<String> = self
+            .collapsed
+            .iter()
+            .filter_map(|&fi| path_of(self, fi))
+            .collect();
+        for (fi, f) in new.files.iter().enumerate() {
+            if folded.contains(&f.path) {
+                new.collapsed.insert(fi);
+            } else if self.files.iter().any(|o| o.path == f.path) {
+                new.collapsed.remove(&fi);
+            }
+        }
+        if let Some((fi, hi)) = self.sel_pair() {
+            let path = path_of(self, fi);
+            if let Some(nfi) = new
+                .files
+                .iter()
+                .position(|f| Some(&f.path) == path.as_ref())
+            {
+                let nhi = hi.min(new.files[nfi].hunks.len().saturating_sub(1));
+                new.select_quietly(nfi, nhi);
+            }
+        }
+        new
+    }
+
+    /// Take over decisions from `old` for hunks of the same file whose lines are
+    /// exactly the same, and whole-file notes of files that are still here.
+    pub fn carry_from(&mut self, old: &Review) {
+        let same = |a: &Hunk, b: &Hunk| {
+            a.lines.len() == b.lines.len()
+                && a.lines
+                    .iter()
+                    .zip(&b.lines)
+                    .all(|(x, y)| x.kind == y.kind && x.text == y.text)
+        };
+        for f in &mut self.files {
+            let Some(of) = old.files.iter().find(|o| o.path == f.path) else {
+                continue;
+            };
+            if f.file_mode.is_none() && of.file_mode.is_some() {
+                f.file_mode = of.file_mode;
+                f.note.clone_from(&of.note);
+            }
+            let mut used = vec![false; of.hunks.len()];
+            for h in &mut f.hunks {
+                if h.decision != Decision::Pending || !h.comments.is_empty() {
+                    continue;
+                }
+                let Some(i) = of
+                    .hunks
+                    .iter()
+                    .enumerate()
+                    .position(|(i, oh)| !used[i] && same(oh, h))
+                else {
+                    continue;
+                };
+                used[i] = true;
+                let oh = &of.hunks[i];
+                h.decision = if oh.decision == Decision::Edit && f.binary {
+                    Decision::Pending
+                } else {
+                    oh.decision
+                };
+                h.note.clone_from(&oh.note);
+                h.edit_buf.clone_from(&oh.edit_buf);
+                h.comments.clone_from(&oh.comments);
+            }
+        }
     }
 
     // ---- selection --------------------------------------------------------
@@ -1153,5 +1257,41 @@ mod tests {
         let m = r.submit(&dir).unwrap().message.unwrap();
         assert!(m.contains("Add them yourself"), "{m}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reload_keeps_decisions_on_unchanged_hunks() {
+        let dir = std::env::temp_dir();
+        let mut r = Review::new(
+            vec![file("a.txt", OLD, NEW), file("b.txt", "x\n", "y\n")],
+            false,
+            Source::Worktree,
+        );
+        r.files[0].hunks[0].decision = Decision::Approve;
+        r.files[0].hunks[1].decision = Decision::Reject;
+        r.files[0].hunks[1].note = "keep l".into();
+        r.files[1].hunks[0].decision = Decision::Approve;
+        r.general = "thanks".into();
+        r.collapsed.insert(1);
+        r.select_quietly(0, 1);
+        // The agent changed a.txt's second hunk again and left the first alone;
+        // b.txt is gone, c.txt is new.
+        let again = NEW.replace("L\n", "LL\n");
+        let mut n = r.reloaded(
+            &dir,
+            vec![file("a.txt", OLD, &again), file("c.txt", "", "new\n")],
+        );
+        let a = n.files.iter().position(|f| f.path == "a.txt").unwrap();
+        assert_eq!(n.files[a].hunks[0].decision, Decision::Approve);
+        assert_eq!(n.files[a].hunks[1].decision, Decision::Pending);
+        assert_eq!(n.general, "thanks");
+        assert_eq!(n.sel_pair(), Some((a, 1)));
+        let c = n.files.iter().position(|f| f.path == "c.txt").unwrap();
+        assert!(n.files[c].all(Decision::Pending));
+        // Reloading the same diff keeps everything.
+        let same: Vec<FileDiff> = vec![file("a.txt", OLD, &again)];
+        n.files[a].hunks[1].decision = Decision::Comment;
+        let m = n.reloaded(&dir, same);
+        assert_eq!(m.files[0].hunks[1].decision, Decision::Comment);
     }
 }

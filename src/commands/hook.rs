@@ -171,6 +171,13 @@ impl<'a> Hook<'a> {
             .and_then(|t| turn::read(t, repo, turn.transcript_at, turn_to));
         review.prior = prior;
         review.cfg = config::load();
+        // Ctrl+R reads this session's files again, e.g. after you fixed one by hand.
+        review.watch = Some(crate::watch::Watch::new(
+            repo,
+            &git::Source::Worktree,
+            Some(touched.clone()),
+            Vec::new(),
+        ));
         review.prepare(repo);
         let outcome = ui::run(repo.clone(), review, ui::Mode::Hook, choice, &cfg);
         // Whatever happened, the reviewed state is the new baseline. Feedback sends the

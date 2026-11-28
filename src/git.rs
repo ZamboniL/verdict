@@ -68,6 +68,11 @@ impl Error {
 fn git(repo: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(repo);
+    // No optional locks: `git status` would otherwise rewrite the index to refresh
+    // its stat data, holding index.lock while it does. Watch mode runs it every
+    // second, and the agent's own `git add` or `git commit` would then fail on
+    // the lock. Locks git needs for a change it was asked to make are still taken.
+    c.env("GIT_OPTIONAL_LOCKS", "0");
     c
 }
 
@@ -562,4 +567,33 @@ pub fn update_index(repo: &Path, ops: &[IndexOp]) -> Result<()> {
         input.as_bytes(),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{self, git};
+
+    #[test]
+    fn status_leaves_the_index_alone() {
+        // `git status` rewrites the index when it can lock it, to refresh stat
+        // data. Watch mode runs it every second; it mustn't hold index.lock while
+        // the agent's own git commands need it.
+        let dir = testutil::repo("optional-locks");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "c"]);
+        // Same content, new modification time: the index's stat data is stale.
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("a.txt"))
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        let index = dir.join(".git/index");
+        let before = std::fs::read(&index).unwrap();
+        assert!(changed(&dir).unwrap().is_empty());
+        assert_eq!(std::fs::read(&index).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -131,6 +131,9 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
             }
         }
         app.r.poll();
+        if matches!(app.state, State::Normal) {
+            app.reload(false);
+        }
         app.drafts.save(&app.r);
         tty.term.draw(|f| app.draw(f)).map_err(io)?;
         if !event::poll(Duration::from_millis(100)).map_err(io)? {
@@ -174,6 +177,20 @@ impl App {
 
     fn error(&mut self, e: String) {
         self.flash = Some((e, pal::RED));
+    }
+
+    /// Read the diff again if it changed (watch mode), or now when asked.
+    fn reload(&mut self, now: bool) {
+        match crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now) {
+            Ok(Some((jobs, msg))) => {
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || run_highlighter(jobs, tx, || {}));
+                self.hl_rx = rx;
+                self.info(msg);
+            }
+            Ok(None) => {}
+            Err(e) => self.error(e),
+        }
     }
 
     fn info(&mut self, s: impl Into<String>) {
