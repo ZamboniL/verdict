@@ -10,6 +10,9 @@ next instruction.
 
 ![verdict reviewing a change: one file approved, a debug println rejected with a reason](docs/screenshot.png)
 
+**[Documentation](https://zambonil.github.io/verdict/docs/)** ·
+[How it compares to Hunk and others](docs/src/compare.md)
+
 ## Why
 
 With an AI agent writing the code, most of the work is reading and judging its
@@ -30,6 +33,19 @@ verdict does one job:
 
 ## Features
 
+- **The agent explains, verdict checks.** The agent leaves notes on its own hunks
+  with `verdict note src/a.rs:12-20 "why"` (rationale, confidence). They show
+  over the hunk, next to verdict's risk flags, and appear in an open review
+  within a second. Answers to your questions land under the question in the next
+  review. Hunk's agent-context files work as they are (`--agent-context`).
+- **One-command setup**: `verdict setup` adds the Claude Code hooks and a skill
+  that teaches the agent to write notes and read your feedback.
+- **Watch mode**: `verdict --watch` follows the agent while it works; decisions on
+  hunks that didn't change are kept across reloads (Ctrl+R reloads by hand).
+- **Any diff**: single commits (`verdict show`), stashes, GitHub and GitLab pull
+  requests (`verdict pr 123`, fetched with plain git, and `--post` sends your
+  review back to GitHub as line comments), patch files, Jujutsu (`verdict jj`),
+  and every `git diff` when verdict is git's pager or difftool.
 - Approve, reject, edit or comment on each **hunk**, or **ask** about it: the
   agent answers the question without touching the code.
 - **Did the agent check its work?** verdict reads the session's transcript and
@@ -60,7 +76,8 @@ verdict does one job:
 - Edit hunks inline. The agent sees exactly what you changed.
 - **Full file** view: show the whole file, with unchanged code between the hunk
   cards, when 3 lines of context aren't enough.
-- **Split view**: old and new side by side, in the window and in the terminal.
+- **Split view**: old and new side by side, in the window and in the terminal, or
+  `layout = "auto"` to get it whenever there's room.
 - **Word-level highlighting**: inside a changed line, the words that actually
   changed are marked.
 - **Renames** are shown as renames, with only the edits made along with the move,
@@ -83,6 +100,9 @@ verdict does one job:
 - **Claude Code** integration through hooks. It works standalone with any agent.
 
 ## Install
+
+The [docs](https://zambonil.github.io/verdict/docs/) cover everything below in
+more depth.
 
 Prebuilt binaries for Linux (x86_64, arm64), macOS (Intel, Apple silicon) and
 Windows (x86_64) are on the
@@ -193,8 +213,14 @@ To leave the window out of the build, for example on a server:
 
 ## Claude Code integration
 
-Add both hooks to `~/.claude/settings.json`, or to a project's
-`.claude/settings.json`:
+```sh
+verdict setup            # or: verdict setup --project, for this repo only
+```
+
+This adds the hooks below to `~/.claude/settings.json` (keeping everything else,
+with a backup) and installs the verdict skill, which teaches the agent to explain
+its changes with `verdict note`. `verdict setup --remove` takes the hooks out. To
+add them by hand instead:
 
 ```json
 {
@@ -231,6 +257,23 @@ Add both hooks to `~/.claude/settings.json`, or to a project's
 The long `Stop` timeout lets you take your time reviewing. Set `VERDICT_DISABLE=1`
 in the environment to turn verdict off for a session. `SessionEnd` is optional. It
 tells verdict a session has closed, so a later review can resume it (see below).
+
+### Agent notes
+
+The agent can explain its change while it works:
+
+```sh
+verdict note src/limiter.rs:30-33 "Refill by elapsed time" --why "Bursts after idle refilled everything"
+verdict note --file src/limiter.rs "Proportional refill"
+verdict note --summary "Proportional refill, plus tracing"
+```
+
+Each note shows over its hunk, next to the risk flags; `{` and `}` jump between
+them, and the turn panel shows the summary. Notes live in
+`.git/verdict/notes.json` (Hunk's agent-context format) until a review of those
+files is submitted. `verdict notes` lists them, and `verdict notes --reviewer`
+shows an agent what you've decided so far in a review that isn't submitted yet.
+See [Agent notes](docs/src/agent-notes.md).
 
 ### Reviewing after the turn is over
 
@@ -279,6 +322,8 @@ of `claude`.
 | `f` | show the whole file around its hunks |
 | `s` | split view: old and new side by side |
 | `t` | the turn: what you asked, what the agent ran and said, your checks |
+| `}` / `{` | next / previous hunk with an agent note |
+| `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks |
 | `!` | make the selected note a project rule (added to `CLAUDE.md`) |
 | `z` | approve the lockfiles and generated files |
 | `Space` | fold / unfold the current file |
@@ -505,9 +550,24 @@ when a file changes.
 verdict [PATH]     review uncommitted changes in the repo containing PATH
 verdict --staged   review staged changes (feedback only)
 verdict RANGE      review a commit range such as HEAD~3.. (feedback only)
-verdict hook       Claude Code hook entry point (UserPromptSubmit, Stop, SessionEnd)
+verdict show [REV] review one commit (feedback only)
+verdict stash [N]  review a stash entry (feedback only)
+verdict pr N|OWNER/REPO#N|URL [--base B] [--post]
+                   review a pull request; --post sends the review to GitHub
+verdict patch [FILE|-]   review a patch (feedback only)
+verdict pager      git's pager: review diffs, page everything else
+verdict difftool LEFT RIGHT [NAME]   for git difftool
+verdict jj [REV]   review a Jujutsu revision (feedback only)
+  --watch          follow the diff while the review is open
+  -- PATH...       only files under these paths
+  --agent-context FILE   show the notes in FILE over their hunks
 verdict --session ID   review a session's changes and send the feedback back to it
 verdict --no-session   review every change, only print the feedback
+verdict note PATH[:LINE[-END]] TEXT [--why TEXT]   for agents: explain a change
+verdict notes      list the agent's notes (--json, --reviewer, clear)
+verdict setup      connect verdict to Claude Code (hooks + skill)
+verdict skill      print the agent skill
+verdict hook       Claude Code hook entry point (UserPromptSubmit, Stop, SessionEnd)
 verdict langs      list languages and grammar warnings
 verdict themes     list syntax themes (* = active)
 verdict lang FILE  show which language FILE is highlighted as

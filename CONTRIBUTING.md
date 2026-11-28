@@ -50,11 +50,14 @@ and set up the hooks as described in the README.
 | File | What it does |
 |---|---|
 | `src/main.rs` | argument parsing, dispatch to a command |
-| `src/commands/` | each way of running verdict: `manual.rs` (a review by hand), `hook.rs` (the Claude Code hook protocol), `info.rs` (`langs`, `themes`, `lang`, `init`) |
+| `src/commands/` | each way of running verdict: `manual.rs` (a review by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`), `info.rs` (`langs`, `themes`, `lang`, `init`) |
 | `src/git.rs` | thin wrapper over the `git` CLI (no libgit2) |
-| `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`), cutting it into hunks (`hunks.rs`), applying decisions (`apply.rs`), the feedback message (`feedback.rs`) |
+| `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), applying decisions (`apply.rs`), the feedback message (`feedback.rs`) |
 | `src/session.rs` | per-session turn snapshots, transcript analysis |
 | `src/handoff.rs` | sending feedback to a session whose turn is over |
+| `src/notes.rs` | the agent's notes: the file format, placing notes on hunks, picking up new ones live |
+| `src/watch.rs` | watch mode: noticing that the diff under review changed |
+| `src/github.rs` | turning a review into a GitHub pull request review |
 | `src/review.rs` | review state shared by both interfaces: decisions, selection, folds, line mode |
 | `src/draft.rs` | saving unsubmitted reviews and restoring them |
 | `src/store.rs` | where verdict keeps its state (`.git/verdict`), written atomically |
@@ -168,6 +171,21 @@ git push origin v0.2.0
 publishes a GitHub release with a `.tar.gz` and a SHA-256 checksum for each,
 plus generated release notes. The version comes from the tag: the workflow
 writes it into `Cargo.toml` for the build, so there's no version bump to commit.
+
+## Docs and site
+
+The documentation is an mdBook in `docs/` (`docs/src/SUMMARY.md` lists the
+pages), and `site/` is the landing page, plain HTML and CSS. A change to
+behavior, a key or an option updates the matching docs page as well as the
+README. To preview both:
+
+```sh
+cargo install mdbook
+mdbook build docs        # writes site/docs
+open site/index.html     # or xdg-open
+```
+
+Screenshots in `docs/src/images` are taken with the scripted capture below.
 
 ## License
 
