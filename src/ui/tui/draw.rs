@@ -2,8 +2,9 @@
 //! Drawing everything around the diff: the top and bottom bars, the file list,
 //! and the help and agent-message boxes over the review.
 
-use super::theme::{fg, pal, status_color};
+use super::theme::{fg, pal, severity_color, status_color, tone_color};
 use super::{App, Input, State, Target, cells};
+use crate::brief;
 use crate::diff::Decision;
 use crate::ui::keys::{HELP, Where};
 use crate::ui::{Mode, REG};
@@ -16,13 +17,27 @@ use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
 impl App {
     pub(super) fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
+        let asked = brief::prompt_line(&self.r, area.width.saturating_sub(12) as usize);
         let [top, mid, bottom] = Layout::vertical([
-            Constraint::Length(1),
+            Constraint::Length(if asked.is_some() { 2 } else { 1 }),
             Constraint::Min(1),
             Constraint::Length(2),
         ])
         .areas(area);
+        let [top, ask_row] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(top);
         self.top_bar(f, top);
+        if let Some(p) = asked {
+            f.buffer_mut()
+                .set_style(ask_row, Style::new().bg(pal::PANEL));
+            f.render_widget(
+                Line::from(vec![
+                    Span::styled(" Asked: ", fg(pal::ACCENT)),
+                    Span::styled(p, fg(pal::TEXT)),
+                ]),
+                ask_row,
+            );
+        }
         let longest = self
             .r
             .files
@@ -48,8 +63,9 @@ impl App {
         if matches!(self.state, State::Help) {
             help(f, area);
         }
-        if let (State::Agent(scroll), Some(msg)) = (&mut self.state, &self.r.agent_message) {
-            agent_message(f, area, msg, scroll);
+        if let State::Agent(scroll) = &mut self.state {
+            let sections = brief::sections(&self.r);
+            turn_box(f, area, &sections, scroll);
         }
     }
 
@@ -77,6 +93,7 @@ impl App {
             (c.reject, "rejected", pal::RED),
             (c.edit, "edited", pal::BLUE),
             (c.comment, "commented", pal::AMBER),
+            (c.ask, "asked", pal::VIOLET),
             (c.pending, "pending", pal::DIM),
         ] {
             if n > 0 {
@@ -92,11 +109,21 @@ impl App {
                 fg(pal::AMBER),
             ));
         }
+        if let Some((tone, h)) = brief::headline(&self.r) {
+            spans.push(Span::styled(format!(" · {h}"), fg(tone_color(tone))));
+        }
+        let unaddressed = self.r.linked.unaddressed.len();
+        if unaddressed > 0 {
+            spans.push(Span::styled(
+                format!(" · {unaddressed} of your notes not addressed"),
+                fg(pal::AMBER),
+            ));
+        }
         if let Some(s) = &self.r.session {
             spans.push(Span::styled(format!(" · session {s}"), fg(pal::ACCENT)));
         }
-        if self.r.agent_message.is_some() {
-            spans.push(Span::styled(" · t: what the agent said", fg(pal::ACCENT)));
+        if !brief::sections(&self.r).is_empty() {
+            spans.push(Span::styled(" · t: the turn", fg(pal::ACCENT)));
         }
         let submit = match (self.mode, self.r.will_send()) {
             (Mode::Hook, true) => " S send feedback ",
@@ -147,7 +174,17 @@ impl App {
                 pal::DIM
             };
             let prog = format!(" {decided}/{total}");
-            let room = (inner.width as usize).saturating_sub(3 + prog.chars().count());
+            let room = (inner.width as usize).saturating_sub(4 + prog.chars().count());
+            let ins = self.r.insight.get(fi);
+            let (mark, mark_col) = match ins.and_then(|i| i.max()) {
+                Some(s) => ("!", severity_color(s)),
+                None => (" ", pal::DIM),
+            };
+            let path_col = if ins.is_some_and(|i| i.noise) {
+                pal::DIM
+            } else {
+                pal::TEXT
+            };
             let rect = Rect {
                 y: inner.y.saturating_add(cells(row)),
                 height: 1,
@@ -158,11 +195,12 @@ impl App {
             }
             f.render_widget(
                 Line::from(vec![
+                    Span::styled(mark, fg(mark_col).add_modifier(Modifier::BOLD)),
                     Span::styled(
-                        format!(" {} ", file.status.letter()),
+                        format!("{} ", file.status.letter()),
                         fg(status_color(file.status)),
                     ),
-                    Span::styled(truncate_left(&file.path, room), fg(pal::TEXT)),
+                    Span::styled(truncate_left(&file.path, room), fg(path_col)),
                 ]),
                 rect,
             );
@@ -180,8 +218,15 @@ impl App {
         match &self.state {
             State::Input(inp) => {
                 self.text_box(f, status, inp);
+                let reasons = if inp.target.takes_reason() && !self.r.cfg.reasons.is_empty() {
+                    " · Ctrl+R saved reasons"
+                } else {
+                    ""
+                };
                 f.render_widget(
-                    hint(" Enter save · Esc cancel · Alt+Enter newline · Ctrl+O open in $EDITOR"),
+                    hint(&format!(
+                        " Enter save · Esc cancel · Alt+Enter newline · Ctrl+O open in $EDITOR{reasons}"
+                    )),
                     keys,
                 );
             }
@@ -256,6 +301,21 @@ impl App {
     fn status_line(&self) -> Line<'static> {
         if let Some((msg, col)) = &self.flash {
             Line::from(Span::styled(format!(" {msg}"), fg(*col)))
+        } else if self.r.rules.iter().any(|r| !r.trim().is_empty()) {
+            let rules: Vec<&str> = self
+                .r
+                .rules
+                .iter()
+                .map(|r| r.trim())
+                .filter(|r| !r.is_empty())
+                .collect();
+            Line::from(vec![
+                Span::styled(
+                    format!(" Rules for {} (! edits): ", self.r.cfg.rules_file),
+                    fg(pal::VIOLET),
+                ),
+                Span::styled(rules.join(" · "), fg(pal::TEXT)),
+            ])
         } else if !self.r.general.is_empty() {
             Line::from(vec![
                 Span::styled(" Message to agent: ", fg(pal::ACCENT)),
@@ -270,7 +330,7 @@ impl App {
     fn key_line(&self) -> Line<'static> {
         let Some(l) = self.r.lines else {
             return hint(
-                " j/k move · a/r/e/c hunk · A/R/C file · x clear · Enter note · v lines · f full file · s split · Space fold · n next pending · ? help · S submit · q quit",
+                " j/k move · a/r/e/c/w hunk · A/R/C file · x clear · Enter note · ! rule · v lines · f full · s split · t turn · z noise · ? help · S submit · q quit",
             );
         };
         let (a, b) = l.range();
@@ -290,6 +350,7 @@ impl App {
     fn prompt(&self, t: Target) -> String {
         match t {
             Target::General => "Message to the agent: ".into(),
+            Target::Rules => format!("Rules for {}, one per line: ", self.r.cfg.rules_file),
             Target::File(fi) => match self.r.files[fi].file_mode {
                 Some(Decision::Reject) => "Why reject the whole file? ".into(),
                 _ => "Comment on the file: ".into(),
@@ -312,6 +373,7 @@ impl App {
                     }
                     Decision::Reject => format!("Why reject hunk{n}? "),
                     Decision::Edit => format!("Why you edited hunk{n} (optional): "),
+                    Decision::Ask => format!("Question about hunk{n}: "),
                     _ => format!("Comment on hunk{n}: "),
                 }
             }
@@ -340,8 +402,8 @@ fn truncate_left(s: &str, room: usize) -> String {
     format!("…{}", s.chars().skip(n - keep).collect::<String>())
 }
 
-/// The agent's last message in a scrollable box over the review.
-fn agent_message(f: &mut Frame, area: Rect, msg: &str, scroll: &mut u16) {
+/// The turn summary in a scrollable box over the review.
+fn turn_box(f: &mut Frame, area: Rect, sections: &[brief::Section], scroll: &mut u16) {
     let w = (area.width * 9 / 10).clamp(20.min(area.width), 110);
     let h = area.height.saturating_sub(4).max(3).min(area.height);
     let rect = Rect {
@@ -350,10 +412,30 @@ fn agent_message(f: &mut Frame, area: Rect, msg: &str, scroll: &mut u16) {
         width: w,
         height: h,
     };
-    let lines: Vec<Line> = msg
-        .lines()
-        .map(|l| Line::from(Span::styled(l.to_owned(), fg(pal::TEXT))))
-        .collect();
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, s) in sections.iter().enumerate() {
+        if i > 0 {
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(
+            s.title,
+            Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
+        )));
+        for (tone, l) in &s.lines {
+            let text = if *tone == brief::Tone::Code {
+                format!("  {l}")
+            } else {
+                l.clone()
+            };
+            lines.push(Line::from(Span::styled(text, fg(tone_color(*tone)))));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "Nothing is known about this turn.",
+            fg(pal::DIM),
+        )));
+    }
     let para = Paragraph::new(lines).wrap(Wrap { trim: false });
     // Keep the last screenful reachable, and no further. (Borders and padding take 4
     // columns and 2 rows.)
@@ -365,7 +447,7 @@ fn agent_message(f: &mut Frame, area: Rect, msg: &str, scroll: &mut u16) {
     f.render_widget(
         para.scroll((*scroll, 0)).block(
             Block::bordered()
-                .title(format!(" What the agent said (t closes{more}) "))
+                .title(format!(" The turn (t closes{more}) "))
                 .border_style(fg(pal::ACCENT))
                 .padding(Padding::horizontal(1))
                 .style(Style::new().bg(pal::PANEL)),

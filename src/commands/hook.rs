@@ -3,7 +3,7 @@
 
 use crate::session::{self, Snapshot};
 use crate::ui::{self, Choice};
-use crate::{diff, git, handoff, review};
+use crate::{config, diff, git, handoff, review, turn};
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ pub fn run(flag: Option<Choice>) -> ExitCode {
         return ExitCode::SUCCESS;
     };
     match v["hook_event_name"].as_str() {
-        Some("UserPromptSubmit") => h.prompt_submit(),
+        Some("UserPromptSubmit") => h.prompt_submit(v["prompt"].as_str().unwrap_or("")),
         Some("SessionEnd") => h.session_end(),
         _ => h.stop(&v, flag),
     }
@@ -77,10 +77,20 @@ impl<'a> Hook<'a> {
         o.ended = false;
     }
 
-    fn prompt_submit(&self) {
+    fn prompt_submit(&self, prompt: &str) {
+        let continuing = session::load(&self.repo, self.session).is_some_and(|t| t.open);
         session::start_turn(&self.repo, self.session, self.transcript_path());
-        handoff::update(&self.repo, self.session, |o| self.note(o));
-        if let Some(feedback) = handoff::take(&self.repo, self.session) {
+        let queued = handoff::take(&self.repo, self.session);
+        // A new request that isn't the last review being delivered: what that review
+        // asked for no longer frames the next one.
+        let fresh = !continuing && queued.is_none() && !turn::is_review_text(prompt);
+        handoff::update(&self.repo, self.session, |o| {
+            self.note(o);
+            if fresh {
+                o.asked.clear();
+            }
+        });
+        if let Some(feedback) = queued {
             println!("{feedback}");
         }
     }
@@ -130,11 +140,22 @@ impl<'a> Hook<'a> {
                 return;
             }
         };
+        let prior = handoff::load(repo, sess)
+            .map(|o| o.asked)
+            .unwrap_or_default();
+        // Where the turn ends in the transcript: what it did is read up to here.
+        let turn_to = self
+            .transcript_path()
+            .and_then(|t| std::fs::metadata(t).ok())
+            .map(|m| m.len());
         // Recorded before the review opens: if it's closed, or the hook times out, a
-        // review by hand later still knows these changes are this session's.
+        // review by hand later still knows these changes are this session's, and
+        // which turn made them.
         handoff::update(repo, sess, |o| {
             self.note(o);
             o.track(&touched, &now);
+            o.turn_from = turn.transcript_at;
+            o.turn_to = turn_to;
         });
         let cfg = ui::ui_config();
         let choice = ui::choice(flag, &cfg);
@@ -145,11 +166,27 @@ impl<'a> Hook<'a> {
             .filter(|m| !m.trim().is_empty())
             .map(String::from)
             .or_else(|| session::last_reply(self.transcript_path()?));
+        review.turn = self
+            .transcript_path()
+            .and_then(|t| turn::read(t, repo, turn.transcript_at, turn_to));
+        review.prior = prior;
+        review.cfg = config::load();
+        review.prepare(repo);
         let outcome = ui::run(repo.clone(), review, ui::Mode::Hook, choice, &cfg);
         // Whatever happened, the reviewed state is the new baseline. Feedback sends the
         // agent back to work in the same turn, and the next Stop shows only what it
         // changes in response; otherwise the turn is over.
-        let continues = matches!(&outcome, Ok(Some(ui::Outcome { message: Some(_) })));
+        let continues = matches!(
+            &outcome,
+            Ok(Some(ui::Outcome {
+                message: Some(_),
+                ..
+            }))
+        );
+        let asked = match &outcome {
+            Ok(Some(o)) if continues => o.asked.clone(),
+            _ => Vec::new(),
+        };
         if let Ok(snap) = session::snapshot(repo) {
             let next = if continues {
                 session::Turn::open(snap.clone(), self.transcript_path())
@@ -159,12 +196,17 @@ impl<'a> Hook<'a> {
             session::save(repo, sess, &next);
             // What's left of the session's changes after the review. Files no longer
             // in the snapshot were fully approved (staged) or reverted.
-            handoff::update(repo, sess, |o| o.track(&touched, &snap));
+            handoff::update(repo, sess, |o| {
+                o.track(&touched, &snap);
+                o.asked = asked;
+            });
         } else if !continues {
             session::end_turn(repo, sess);
         }
         match outcome {
-            Ok(Some(ui::Outcome { message: Some(m) })) => {
+            Ok(Some(ui::Outcome {
+                message: Some(m), ..
+            })) => {
                 println!(
                     "{}",
                     serde_json::json!({ "decision": "block", "reason": m })

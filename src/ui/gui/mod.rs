@@ -19,7 +19,7 @@ use crate::ui::keys::{self, Command};
 use crate::ui::{Mode, Outcome, hl_jobs, run_highlighter};
 use backend::event_loop_hook;
 use capture::Capture;
-use eframe::egui::{self, Event, Key, RichText};
+use eframe::egui::{self, Event, Key};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -61,6 +61,17 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         opts,
         Box::new(move |cc| {
             setup_style(&cc.egui_ctx);
+            let mut review = review;
+            let wake = cc.egui_ctx.clone();
+            if capture.is_none() {
+                review.start_checks(&repo, move || wake.request_repaint());
+            }
+            // Open the turn panel when it has a warning to show.
+            let show_agent = !review.linked.unaddressed.is_empty()
+                || matches!(
+                    crate::brief::headline(&review),
+                    Some((crate::brief::Tone::Warn | crate::brief::Tone::Bad, _))
+                );
             let ctx = cc.egui_ctx.clone();
             let jobs = hl_jobs(&review.files);
             let hl_left = jobs.len();
@@ -75,7 +86,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 result: res,
                 done: false,
                 hl_rx: rx,
-                show_agent: false,
+                show_agent,
                 hl_left,
                 capture,
                 drafts,
@@ -126,6 +137,8 @@ struct Focus {
     file_note: Option<usize>,
     /// This line comment's text box: file, hunk, comment.
     line: Option<(usize, usize, usize)>,
+    /// This project rule's text box.
+    rule: Option<usize>,
 }
 
 impl Focus {
@@ -173,9 +186,9 @@ impl App {
             return;
         }
         match self.r.submit(&self.repo) {
-            Ok(message) => {
+            Ok(s) => {
                 self.drafts.discard();
-                *self.result.borrow_mut() = Some(Outcome { message });
+                *self.result.borrow_mut() = Some(Outcome::from(s));
                 self.done = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -264,7 +277,20 @@ impl App {
             }
             Command::LeaveLines => self.r.lines = None,
             Command::AgentMessage => {
-                self.show_agent = !self.show_agent && self.r.agent_message.is_some();
+                self.show_agent = !self.show_agent && !crate::brief::sections(&self.r).is_empty();
+            }
+            Command::AddRule => {
+                let i = self.r.add_rule();
+                self.focus.rule = Some(i);
+            }
+            Command::ApproveNoise => {
+                self.notice = Some(match self.r.approve_noise() {
+                    0 if self.r.noise_files() == 0 => {
+                        "No lockfiles or generated files here.".into()
+                    }
+                    0 => "The generated files are already decided.".into(),
+                    n => format!("Approved {n} hunk(s) of lockfiles and generated files."),
+                });
             }
             Command::Submit => self.submit(ctx),
             Command::Note
@@ -317,6 +343,7 @@ impl eframe::App for App {
             }
             self.hl_left = self.hl_left.saturating_sub(1);
         }
+        self.r.poll();
         self.keyboard(&ctx);
         if self.r.take_moved() {
             self.focus.scroll_to_sel = true;
@@ -335,22 +362,17 @@ impl eframe::App for App {
         egui::Panel::bottom("bottom")
             .frame(bar(14, 8))
             .show(ui, |ui| self.bottom_bar(ui));
-        if let (true, Some(msg)) = (self.show_agent, &self.r.agent_message) {
+        let sections = if self.show_agent {
+            crate::brief::sections(&self.r)
+        } else {
+            Vec::new()
+        };
+        if !sections.is_empty() {
             egui::Panel::right("agent")
                 .resizable(true)
-                .default_size(380.0)
+                .default_size(400.0)
                 .frame(bar(14, 10))
-                .show(ui, |ui| {
-                    icons::label(ui, icons::Icon::Message, pal::FAINT)
-                        .on_hover_text("What the agent said at the end of its turn");
-                    ui.add_space(4.0);
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(msg).color(pal::TEXT).size(13.5))
-                                .selectable(true),
-                        );
-                    });
-                });
+                .show(ui, |ui| panels::turn_panel(ui, &sections));
         }
         egui::Panel::left("files")
             .resizable(true)

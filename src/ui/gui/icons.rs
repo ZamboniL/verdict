@@ -36,6 +36,12 @@ pub(super) enum Icon {
     From,
     /// Lines with a bar beside them: picked lines.
     Lines,
+    /// A question mark in a circle: ask the agent.
+    Question,
+    /// A bookmark: a lasting project rule.
+    Rule,
+    /// A circular arrow: what you said last time.
+    Again,
 }
 
 /// Draw `icon` centered at `c`, in `color`.
@@ -155,6 +161,37 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
                 line(&[(-2.5, y), (5.5, y)]);
             }
         }
+        Icon::Question => {
+            p.circle_stroke(c, 6.0, s);
+            line(&[
+                (-2.0, -1.75),
+                (-1.5, -3.25),
+                (0.0, -3.75),
+                (1.75, -3.0),
+                (2.0, -1.5),
+                (0.0, 0.0),
+                (0.0, 1.25),
+            ]);
+            p.circle_filled(at(0.0, 3.4), 0.85, color);
+        }
+        Icon::Rule => closed(&[
+            (-4.0, -6.0),
+            (4.0, -6.0),
+            (4.0, 6.0),
+            (0.0, 2.5),
+            (-4.0, 6.0),
+        ]),
+        Icon::Again => {
+            let arc: Vec<(f32, f32)> = (0..=12)
+                .map(|i| {
+                    let t = (0.15 + 0.7 * i as f32 / 12.0) * std::f32::consts::TAU;
+                    (5.0 * t.cos(), 5.0 * t.sin())
+                })
+                .collect();
+            line(&arc);
+            let (ex, ey) = arc[arc.len() - 1];
+            line(&[(ex - 3.0, ey - 0.5), (ex, ey), (ex + 0.5, ey - 3.0)]);
+        }
     }
 }
 
@@ -176,6 +213,7 @@ pub(super) fn decision(d: crate::diff::Decision) -> Icon {
         Reject => Icon::Cross,
         Edit => Icon::Pencil,
         Comment => Icon::Bubble,
+        Ask => Icon::Question,
         Pending => Icon::Lines,
     }
 }

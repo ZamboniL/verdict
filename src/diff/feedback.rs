@@ -26,16 +26,46 @@ fn lines_diff(lines: &[DLine]) -> String {
     s
 }
 
+/// What else goes in the message besides the decisions.
+#[derive(Default)]
+pub struct Extra<'a> {
+    /// Rules the reviewer added to the project's rules file.
+    pub rules: &'a [String],
+    /// Where they went, relative to the repo.
+    pub rules_file: &'a str,
+    /// Why they couldn't be written there, if they couldn't.
+    pub rules_error: Option<String>,
+    /// Checks that failed on the agent's version: command and the end of its output.
+    pub failed_checks: Vec<(String, String)>,
+}
+
 /// The message handed back to the agent. `None` when there's nothing to act on.
 /// For a read-only `source` (staged changes, a commit range) nothing was changed in
 /// git, and the message says so.
+#[cfg(test)]
 pub fn feedback(files: &[FileDiff], general: &str, source: &git::Source) -> Option<String> {
+    feedback_with(files, general, source, &Extra::default())
+}
+
+/// [`feedback`], with rules and check results.
+pub fn feedback_with(
+    files: &[FileDiff],
+    general: &str,
+    source: &git::Source,
+    extra: &Extra,
+) -> Option<String> {
     let c = counts(files);
     let general = general.trim();
     let file_notes = files.iter().filter(|f| f.file_note().is_some()).count();
-    if c.reject + c.edit + c.comment + file_notes == 0
+    let rules: Vec<&String> = extra
+        .rules
+        .iter()
+        .filter(|r| !r.trim().is_empty())
+        .collect();
+    if c.reject + c.edit + c.comment + c.ask + file_notes == 0
         && general.is_empty()
         && !has_line_comments(files)
+        && rules.is_empty()
     {
         return None;
     }
@@ -44,10 +74,41 @@ pub fn feedback(files: &[FileDiff], general: &str, source: &git::Source) -> Opti
     if !general.is_empty() {
         let _ = writeln!(s, "## General feedback\n\n{general}\n");
     }
+    if !rules.is_empty() {
+        match &extra.rules_error {
+            None => {
+                let _ = writeln!(
+                    s,
+                    "## New project rules\n\nThe reviewer added these to `{}`. Follow them \
+                     from now on, in this task and later ones:\n",
+                    extra.rules_file
+                );
+            }
+            Some(e) => {
+                let _ = writeln!(
+                    s,
+                    "## New project rules\n\nThe reviewer wants these added to `{}`, under a \
+                     \"{}\" heading, but they couldn't be written ({e}). Add them yourself, \
+                     and follow them from now on:\n",
+                    extra.rules_file,
+                    crate::rules::HEADING.trim_start_matches('#').trim()
+                );
+            }
+        }
+        for r in &rules {
+            let _ = writeln!(
+                s,
+                "- {}",
+                r.split_whitespace().collect::<Vec<_>>().join(" ")
+            );
+        }
+        s.push('\n');
+    }
     let sections: &[(&str, Decision)] = if read_only {
         &[
             ("Rejected", Decision::Reject),
             ("Comments", Decision::Comment),
+            (QUESTIONS, Decision::Ask),
         ]
     } else {
         &[
@@ -57,13 +118,27 @@ pub fn feedback(files: &[FileDiff], general: &str, source: &git::Source) -> Opti
                 "Comments (kept changes are still unstaged; adjust as asked)",
                 Decision::Comment,
             ),
+            (QUESTIONS, Decision::Ask),
         ]
     };
     for &(title, want) in sections {
         section(&mut s, files, title, want, read_only);
     }
+    if !extra.failed_checks.is_empty() {
+        s.push_str(
+            "## Checks that failed\n\nThe reviewer's checks ran on your version, before the \
+             decisions above were applied:\n\n",
+        );
+        for (cmd, out) in &extra.failed_checks {
+            let body = format!("{}\n", out.trim_end());
+            let fe = fence(&body);
+            let _ = writeln!(s, "`{cmd}` failed:\n{fe}\n{body}{fe}\n");
+        }
+    }
     Some(s)
 }
+
+const QUESTIONS: &str = "Questions (answer them in your reply; don't change the code for these unless the answer shows it's wrong)";
 
 /// The title, what the reviewer's decisions did, and the counts.
 fn intro(c: &Counts, source: &git::Source) -> String {
@@ -76,8 +151,12 @@ fn intro(c: &Counts, source: &git::Source) -> String {
         );
         let _ = writeln!(
             s,
-            "Summary: {} approved, {} rejected, {} commented, {} not reviewed.\n",
-            c.approve, c.reject, c.comment, c.pending
+            "Summary: {} approved, {} rejected, {} commented, {}{} not reviewed.\n",
+            c.approve,
+            c.reject,
+            c.comment,
+            asked(c),
+            c.pending
         );
     } else {
         s.push_str("# Code review of your changes\n\n");
@@ -89,11 +168,25 @@ fn intro(c: &Counts, source: &git::Source) -> String {
         );
         let _ = writeln!(
             s,
-            "Summary: {} approved, {} rejected, {} edited by reviewer, {} commented, {} not reviewed yet.\n",
-            c.approve, c.reject, c.edit, c.comment, c.pending
+            "Summary: {} approved, {} rejected, {} edited by reviewer, {} commented, {}{} not reviewed yet.\n",
+            c.approve,
+            c.reject,
+            c.edit,
+            c.comment,
+            asked(c),
+            c.pending
         );
     }
     s
+}
+
+/// "2 asked about, " when there are questions; nothing otherwise.
+fn asked(c: &Counts) -> String {
+    if c.ask > 0 {
+        format!("{} asked about, ", c.ask)
+    } else {
+        String::new()
+    }
 }
 
 /// The hunks of `f` that go in the `want` section, with their indices. Line comments
@@ -241,6 +334,7 @@ fn hunk_entry(
     let label = match want {
         Decision::Reject => "Why it was rejected",
         Decision::Edit => "Reviewer's note",
+        Decision::Ask => "Question",
         _ => "Comment",
     };
     if !note.is_empty() {
@@ -402,5 +496,27 @@ mod tests {
         assert_eq!(w, include_str!("../testdata/feedback_worktree.md"));
         let r = feedback(&files, "", &git::Source::Staged).unwrap();
         assert_eq!(r, include_str!("../testdata/feedback_read_only.md"));
+    }
+
+    #[test]
+    fn failed_checks_ride_along() {
+        let mut f = file(OLD, NEW);
+        f.hunks[0].decision = Decision::Reject;
+        let extra = Extra {
+            failed_checks: vec![("cargo test".into(), "1 failed".into())],
+            ..Extra::default()
+        };
+        let m =
+            feedback_with(std::slice::from_ref(&f), "", &git::Source::Worktree, &extra).unwrap();
+        assert!(m.contains("## Checks that failed"), "{m}");
+        assert!(
+            m.contains("`cargo test` failed:\n```\n1 failed\n```"),
+            "{m}"
+        );
+        // Alone, they don't make a message.
+        f.hunks[0].decision = Decision::Approve;
+        assert!(
+            feedback_with(std::slice::from_ref(&f), "", &git::Source::Worktree, &extra).is_none()
+        );
     }
 }

@@ -122,12 +122,20 @@ impl App {
             }
             Command::LeaveLines => self.r.lines = None,
             Command::AgentMessage => {
-                if self.r.agent_message.is_some() {
-                    self.state = State::Agent(0);
+                if crate::brief::sections(&self.r).is_empty() {
+                    self.info("nothing is known about the turn behind this review");
                 } else {
-                    self.info("no message from the agent for this review");
+                    self.state = State::Agent(0);
                 }
             }
+            Command::AddRule => self.add_rule(),
+            Command::ApproveNoise => match self.r.approve_noise() {
+                0 if self.r.noise_files() == 0 => self.info("no lockfiles or generated files here"),
+                0 => self.info("the generated files are already decided"),
+                n => self.info(format!(
+                    "approved {n} hunk(s) of lockfiles and generated files"
+                )),
+            },
             Command::Note => self.edit_note(),
             Command::GeneralNote => self.open_input(Target::General),
             Command::ScrollPage { down } => self.scroll_by(if down { page } else { -page }),
@@ -172,6 +180,7 @@ impl App {
                 self.set_text(inp.target, text.trim_end().to_owned());
             }
             KeyCode::Char('o') if ctrl => return Action::EditInput,
+            KeyCode::Char('r') if ctrl => self.next_reason(),
             _ => inp.edit(k),
         }
         Action::None

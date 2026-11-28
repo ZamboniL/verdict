@@ -227,7 +227,7 @@ pub fn turn_activity(transcript: &Path, repo: &Path, from: Option<u64>) -> Activ
 /// paths; `None` when it's outside the repo. A file that's gone is placed by its
 /// directory, so it still matches when the two are spelled differently (a symlink,
 /// or Windows' `\\?\` prefix on canonical paths).
-fn repo_path(repo: &Path, path: &Path) -> Option<String> {
+pub fn repo_path(repo: &Path, path: &Path) -> Option<String> {
     let abs = std::fs::canonicalize(path)
         .ok()
         .or_else(|| {
@@ -310,7 +310,7 @@ pub fn first_prompt(transcript: &Path) -> Option<String> {
 
 /// A user entry that starts a turn: a typed prompt, not a tool result or an
 /// injected meta message.
-fn is_prompt(v: &serde_json::Value) -> bool {
+pub fn is_prompt(v: &serde_json::Value) -> bool {
     let content = &v["message"]["content"];
     v["isMeta"].as_bool() != Some(true)
         && (content.is_string()

@@ -3,8 +3,9 @@
 //! lines, notes and comments. Built fresh each frame, then scrolled and drawn.
 
 use super::App;
-use super::theme::{decision_color, fg, pal};
+use super::theme::{decision_color, fg, pal, severity_color};
 use crate::diff::{self, Decision, FileDiff, Hunk};
+use crate::risk::Flag;
 use ratatui::style::{Color, Modifier, Style};
 
 pub(super) enum RowKind {
@@ -117,6 +118,30 @@ impl App {
 
     fn file_rows(&self, rows: &mut Rows, f: &FileDiff) {
         rows.push(RowKind::FileHeader, None);
+        let fi = rows.fi;
+        if let Some(ins) = self.r.insight.get(fi) {
+            if let Some(a) = &ins.author {
+                rows.text(
+                    None,
+                    2,
+                    format!("written by sub-agent: {a}"),
+                    fg(pal::ACCENT),
+                );
+            }
+            for flag in ins.file_flags() {
+                flag_rows(rows, None, flag);
+            }
+        }
+        for i in self.r.linked.on_file(fi) {
+            let a = &self.r.prior[i];
+            rows.note(
+                None,
+                2,
+                &format!("↺ {}: ", a.kind.label()),
+                &a.note,
+                pal::VIOLET,
+            );
+        }
         if let Some(m) = f.file_mode {
             let (label, col) = if m == Decision::Reject {
                 ("Why the file is rejected: ", pal::RED)
@@ -137,6 +162,21 @@ impl App {
                 rows.gap(hi, g);
             }
             rows.push(RowKind::HunkHeader, Some(hi));
+            for i in self.r.linked.on_hunk(rows.fi, hi) {
+                let a = &self.r.prior[i];
+                rows.note(
+                    Some(hi),
+                    4,
+                    &format!("↺ {}: ", a.kind.label()),
+                    &a.note,
+                    pal::VIOLET,
+                );
+            }
+            if let Some(ins) = self.r.insight.get(rows.fi) {
+                for flag in ins.hunk_flags(hi) {
+                    flag_rows(rows, Some(hi), flag);
+                }
+            }
             self.line_rows(rows, hi, h);
             decision_rows(rows, hi, h, file_reason);
             if gaps.is_none() && hi + 1 < total {
@@ -171,6 +211,23 @@ impl App {
     }
 }
 
+/// A risk flag: its label and first line, then any list of places under it.
+fn flag_rows(rows: &mut Rows, hi: Option<usize>, flag: &Flag) {
+    let col = severity_color(flag.severity());
+    let indent = if hi.is_some() { 4 } else { 2 };
+    let mut lines = flag.detail.lines();
+    let first = lines.next().unwrap_or("");
+    let head = if first.is_empty() {
+        format!("⚠ {}", flag.kind.label())
+    } else {
+        format!("⚠ {}: {first}", flag.kind.label())
+    };
+    rows.text(hi, indent, head, fg(col));
+    for l in lines.take(4) {
+        rows.text(hi, indent + 4, l.to_owned(), fg(pal::DIM));
+    }
+}
+
 /// The reason, comment or replacement under a decided hunk.
 fn decision_rows(rows: &mut Rows, hi: usize, h: &Hunk, file_reason: bool) {
     let col = decision_color(h.decision);
@@ -178,10 +235,11 @@ fn decision_rows(rows: &mut Rows, hi: usize, h: &Hunk, file_reason: bool) {
     match h.decision {
         Decision::Reject if file_reason && h.note.trim().is_empty() => {}
         // Line comments carry it; don't nag for a hunk-wide note too.
-        Decision::Reject | Decision::Comment
+        Decision::Reject | Decision::Comment | Decision::Ask
             if !h.comments.is_empty() && h.note.trim().is_empty() => {}
         Decision::Reject => rows.note(hi, 4, "Why: ", &h.note, col),
         Decision::Comment => rows.note(hi, 4, "Comment: ", &h.note, col),
+        Decision::Ask => rows.note(hi, 4, "Question: ", &h.note, col),
         Decision::Edit => {
             let bold = fg(col).add_modifier(Modifier::BOLD);
             rows.text(hi, 4, "Replaced with:".into(), bold);

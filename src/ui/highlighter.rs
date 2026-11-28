@@ -3,15 +3,11 @@
 //! and highlights files one by one, so the review appears before highlighting ends.
 
 use crate::diff::{FileDiff, FileHl};
-use crate::highlight::Registry;
-use std::sync::OnceLock;
+pub use crate::highlight::REG;
 use std::sync::mpsc;
 
 /// Files longer than this are only partly highlighted.
 pub const MAX_HL_LINES: usize = 50_000;
-
-/// Loaded once, in the background, so the interface appears instantly.
-pub static REG: OnceLock<Registry> = OnceLock::new();
 
 pub struct HlJob {
     file: usize,
@@ -39,7 +35,7 @@ pub fn hl_jobs(files: &[FileDiff]) -> Vec<HlJob> {
 /// Highlight every job, sending results as they finish. `wake` is called after the
 /// registry loads and after each file, so the interface can redraw.
 pub fn run_highlighter(jobs: Vec<HlJob>, tx: mpsc::Sender<(usize, FileHl)>, wake: impl Fn()) {
-    let reg = REG.get_or_init(Registry::load);
+    let reg = crate::highlight::registry();
     wake();
     for j in jobs {
         let first = j.new.first().or(j.old.first()).map(String::as_str);

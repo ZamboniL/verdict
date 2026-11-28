@@ -14,7 +14,9 @@ mod hunks;
 mod load;
 
 pub use apply::apply;
+#[cfg(test)]
 pub use feedback::feedback;
+pub use feedback::{Extra, feedback_with};
 pub use hunks::{Pair, compute_hunks, cut_emph, split_pairs};
 pub use load::load;
 
@@ -68,6 +70,8 @@ pub enum Decision {
     Reject,
     Edit,
     Comment,
+    /// A question: the agent answers it and leaves the code alone.
+    Ask,
 }
 
 /// A comment on some of a hunk's lines.
@@ -240,6 +244,7 @@ pub struct Counts {
     pub reject: usize,
     pub edit: usize,
     pub comment: usize,
+    pub ask: usize,
 }
 
 pub fn counts(files: &[FileDiff]) -> Counts {
@@ -252,6 +257,7 @@ pub fn counts(files: &[FileDiff]) -> Counts {
             Decision::Reject => c.reject += 1,
             Decision::Edit => c.edit += 1,
             Decision::Comment => c.comment += 1,
+            Decision::Ask => c.ask += 1,
         }
     }
     c

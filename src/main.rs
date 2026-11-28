@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod brief;
+mod checks;
 mod commands;
+mod config;
 mod diff;
 mod draft;
+mod followup;
 mod git;
 mod handoff;
 mod highlight;
 mod langs;
 mod review;
+mod risk;
+mod rules;
 mod session;
 mod store;
 #[cfg(test)]
 mod testutil;
 mod tm;
+mod turn;
 mod ui;
 
 use commands::manual::{self, SessionArg};

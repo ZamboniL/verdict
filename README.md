@@ -30,7 +30,29 @@ verdict does one job:
 
 ## Features
 
-- Approve, reject, edit or comment on each **hunk**.
+- Approve, reject, edit or comment on each **hunk**, or **ask** about it: the
+  agent answers the question without touching the code.
+- **Did the agent check its work?** verdict reads the session's transcript and
+  shows the tests, builds and lints it ran, whether they passed, and warns when
+  files were **edited after the last passing test** or no test ran at all.
+- **Risk flags** on the usual AI mistakes: tests deleted or skipped, assertions
+  removed, errors swallowed, `unwrap`/`any`/`@ts-ignore` escape hatches, TODOs,
+  debug output, commented-out code, possible secrets, new dependencies, CI or
+  tooling config edits, large deletions, and **changed function signatures whose
+  callers in other files weren't updated**. Flagged files come first.
+- **What you asked, next to what it did**: your prompt stays in the top bar, and
+  files your prompt doesn't name are flagged.
+- **Follow-ups remember your last review**: what you rejected or commented on is
+  shown again over the hunk that answers it, and notes the agent didn't address
+  are listed.
+- **Noise folded away**: lockfiles, minified bundles, snapshots, vendored and
+  generated files are folded and sorted last; `z` approves them all.
+- **Make a comment a lasting rule**: `!` adds a note to `CLAUDE.md` under "Review
+  rules", so the agent follows it in every later session.
+- **Saved reasons** to pick from instead of typing the same ones again.
+- **Your own checks** (`checks = ["cargo test"]`) run when the review opens, with
+  failures added to the feedback.
+- **Sub-agents**: files written by a sub-agent say which one.
 - **Comment on single lines or line ranges.** The comment sits under its lines,
   and the agent gets the exact lines quoted with it.
 - Approve, reject or comment on a **whole file**. A whole-file rejection carries
@@ -243,6 +265,7 @@ of `claude`.
 | Reject (revert it, with a reason) | `r` | `Shift+R` |
 | Edit inline | `e` | — |
 | Comment (keep it, send a note) | `c` | `Shift+C` |
+| Ask (keep it, the agent answers) | `w` | — |
 | Comment on lines | `v`, then `c` | — |
 
 | Key | Does |
@@ -255,13 +278,16 @@ of `claude`.
 | `v` | line mode: pick lines to comment on |
 | `f` | show the whole file around its hunks |
 | `s` | split view: old and new side by side |
-| `t` | what the agent said (reviews opened by the hook) |
+| `t` | the turn: what you asked, what the agent ran and said, your checks |
+| `!` | make the selected note a project rule (added to `CLAUDE.md`) |
+| `z` | approve the lockfiles and generated files |
 | `Space` | fold / unfold the current file |
 | `Esc` | leave a text box |
 | `Ctrl+Enter` | submit (in the terminal: `S`, which asks first, or `Ctrl+S`) |
 
 The terminal interface adds `Enter` (write the note), `m` (general message) and
-`q` (quit). `?` lists them all. To start in the split view, set `layout = "split"`
+`q` (quit), and `Ctrl+R` in a note cycles through your saved reasons. `?` lists
+them all. To start in the split view, set `layout = "split"`
 in the `[ui]` section of `config.toml`.
 
 ### Commenting on lines
@@ -281,6 +307,46 @@ Comments you leave empty are dropped.
 Pressing an active decision again clears it. **Approve file** folds the card and
 moves on to the next undecided file. Hunks you leave undecided stay as they are,
 unstaged, and show up again in the next review.
+
+### Judging the turn, not just the diff
+
+Reviews of a Claude Code session know the turn behind the diff. The top bar shows
+what you asked and one status, and **t** opens the whole turn:
+
+- **What you asked**: the prompt that started the turn. A turn the agent spent on
+  your review feedback still shows the original request.
+- **Did the agent check its work?** Every test, build and lint command it ran
+  (its sub-agents' too), passed or failed, with the end of the last failure's
+  output. The status warns when the last check **failed**, when files were
+  **edited after the last passing check** (what you're reading was never run),
+  or when **nothing was run**.
+- **Your checks**: the `checks` you configured, run on the agent's version as the
+  review opens.
+- **Your last review**: notes the agent didn't act on, and your general message.
+- **What the agent said.**
+
+The window opens this panel by itself when there's a warning.
+
+**Risk flags** sit on the hunk or file they're about, colored by how much they
+matter (red, amber, gray), and the file list marks flagged files. They're
+pattern matching, not analysis: a pointer to look closer, never sent to the
+agent. Patterns about code only look at code: the file's own grammar, the one
+that highlights it, tells strings and comments apart (even across lines), so a
+TODO counts only in a comment and an `unwrap()` inside a string doesn't count.
+Test code gets lighter rules, and prose files are only checked for secrets. **Ordering**: flagged files come first, most severe first, and noise last
+(`order = "path"` in `[review]` keeps git's order).
+
+**Questions** (`w`) keep the hunk unstaged like a comment, and the agent is told
+to answer in its reply and leave the code alone.
+
+**Rules** (`!`) start from the selected hunk's note (or its last line comment, or
+the file's note) and can be edited before you submit, in the bar at the bottom of
+the window or in the terminal's text box (one rule per line). On submit they're
+appended to `CLAUDE.md` under `## Review rules` (`rules_file` changes the file)
+and listed in the feedback. A rule that's already there isn't added twice.
+
+All of this is set in the `[review]` section of `config.toml`; `verdict init`
+writes an example.
 
 ### What the agent receives
 
@@ -341,7 +407,9 @@ changed, with the content it left them in, to `.git/verdict/owners/<id>.json`. A
 later review matches files to sessions by that content, so a file you or another
 session changed since doesn't match. An interrupted review's draft comes back for
 the same files, so its feedback goes to the right session too. Feedback waiting
-for an open session is kept in `.git/verdict/pending/<id>.md`.
+for an open session is kept in `.git/verdict/pending/<id>.md`. What a review asked
+for is kept in the same owner record, so the session's next review can show it
+again; a new prompt of your own clears it.
 
 **Which session changed what.** Several agent sessions can work in the same repo,
 or just chat, so verdict tracks changes per session. A snapshot of content hashes
@@ -451,6 +519,10 @@ verdict init       create the config directory with an example config.toml
 - **Two sessions running shell commands in the same repo at the same time** can
   still see each other's edits. A shell command could have touched any file, so
   verdict can't attribute those edits to one session.
+- **Risk flags and the scope check are heuristics.** They miss things and flag
+  some that are fine; callers are found by searching for the function's name, in
+  files with no uncommitted changes, and not at all when another function shares
+  that name.
 - **Line comments** can only point at lines inside a hunk, not at the unchanged
   code shown by the full-file view.
 - **Symlinks and submodules** are skipped. **Binary files** can be approved or
@@ -462,8 +534,6 @@ verdict init       create the config directory with an example config.toml
 
 ## Roadmap
 
-- Optional check command, such as `cargo check`, run after applying decisions,
-  with failures added to the feedback.
 - Commit approved changes from inside verdict.
 - Integrations for other agents beyond Claude Code's hooks.
 

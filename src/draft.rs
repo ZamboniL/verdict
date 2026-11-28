@@ -32,6 +32,9 @@ struct Store {
 struct Stamped {
     saved: u64,
     text: String,
+    /// Project rules being written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -226,8 +229,9 @@ impl Drafts {
         }
         if let Some(g) = store.general.get(&d.review) {
             r.general.clone_from(&g.text);
+            r.rules.clone_from(&g.rules);
         }
-        if restored > 0 || !r.general.is_empty() {
+        if restored > 0 || !r.general.is_empty() || !r.rules.is_empty() {
             r.dirty = true;
         }
         d.last = Some(snapshot(r, 0));
@@ -290,7 +294,7 @@ impl Drafts {
                 None => store.files.remove(k),
             };
         }
-        if r.general.trim().is_empty() {
+        if r.general.trim().is_empty() && r.rules.is_empty() {
             store.general.remove(&self.review);
         } else {
             store.general.insert(
@@ -298,6 +302,7 @@ impl Drafts {
                 Stamped {
                     saved: t,
                     text: r.general.clone(),
+                    rules: r.rules.clone(),
                 },
             );
         }
@@ -324,7 +329,7 @@ impl Drafts {
 /// This review's part of the store, as text, to compare with the last save.
 fn snapshot(r: &Review, saved: u64) -> String {
     let files: Vec<Option<FileDraft>> = r.files.iter().map(|f| capture(f, saved)).collect();
-    serde_json::to_string(&(files, &r.general)).unwrap_or_default()
+    serde_json::to_string(&(files, &r.general, &r.rules)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -381,6 +386,7 @@ mod tests {
             text: "why?".into(),
         });
         r.general = "thanks".into();
+        r.rules = vec!["Never unwrap".into()];
         d.save(&r);
 
         // Reopened with the same diff: everything is back.
@@ -395,6 +401,7 @@ mod tests {
         assert_eq!(h[1].comments[0].text, "why?");
         assert_eq!(again.files[1].hunks[0].decision, Decision::Pending);
         assert_eq!(again.general, "thanks");
+        assert_eq!(again.rules, ["Never unwrap"]);
         assert!(again.dirty);
 
         // A changed file doesn't get the old decisions.

@@ -26,6 +26,29 @@ pub(super) mod pal {
     pub const BLUE: Color = Color::Rgb(0x61, 0xaf, 0xef);
     pub const AMBER: Color = Color::Rgb(0xe5, 0xc0, 0x7b);
     pub const ACCENT: Color = Color::Rgb(0x8f, 0xa8, 0xff);
+    /// Questions.
+    pub const VIOLET: Color = Color::Rgb(0xc6, 0x78, 0xdd);
+}
+
+/// The color of a risk flag.
+pub(super) fn severity_color(s: crate::risk::Severity) -> Color {
+    match s {
+        crate::risk::Severity::High => pal::RED,
+        crate::risk::Severity::Medium => pal::AMBER,
+        crate::risk::Severity::Low => pal::DIM,
+    }
+}
+
+/// The color of a line of the turn summary.
+pub(super) fn tone_color(t: crate::brief::Tone) -> Color {
+    use crate::brief::Tone;
+    match t {
+        Tone::Text => pal::TEXT,
+        Tone::Dim | Tone::Code => pal::DIM,
+        Tone::Good => pal::GREEN,
+        Tone::Warn => pal::AMBER,
+        Tone::Bad => pal::RED,
+    }
 }
 
 pub(super) fn decision_color(d: Decision) -> Color {
@@ -35,6 +58,7 @@ pub(super) fn decision_color(d: Decision) -> Color {
         Decision::Reject => pal::RED,
         Decision::Edit => pal::BLUE,
         Decision::Comment => pal::AMBER,
+        Decision::Ask => pal::VIOLET,
     }
 }
 
@@ -45,6 +69,7 @@ pub(super) fn decision_label(d: Decision) -> &'static str {
         Decision::Reject => "rejected",
         Decision::Edit => "edited",
         Decision::Comment => "commented",
+        Decision::Ask => "asked",
     }
 }
 

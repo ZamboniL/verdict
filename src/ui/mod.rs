@@ -37,6 +37,17 @@ pub enum Mode {
 
 pub struct Outcome {
     pub message: Option<String>,
+    /// What the review asked for, for the session's next review.
+    pub asked: Vec<crate::followup::Asked>,
+}
+
+impl From<crate::review::Submitted> for Outcome {
+    fn from(s: crate::review::Submitted) -> Outcome {
+        Outcome {
+            message: s.message,
+            asked: s.asked,
+        }
+    }
 }
 
 /// Whether a native window can open here.

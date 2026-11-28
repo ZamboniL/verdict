@@ -46,6 +46,8 @@ pub(super) mod pal {
     pub const BLUE: Color32 = c(0x6cb4f5);
     pub const AMBER: Color32 = c(0xe9c46a);
     pub const ACCENT: Color32 = c(0x8b9cff);
+    /// Questions, and what you asked last time.
+    pub const VIOLET: Color32 = c(0xc792ea);
     /// Text on a filled button.
     pub const ON_FILL: Color32 = c(0x0e1014);
 }
@@ -57,6 +59,28 @@ pub(super) fn decision_color(d: Decision) -> Color32 {
         Decision::Reject => pal::RED,
         Decision::Edit => pal::BLUE,
         Decision::Comment => pal::AMBER,
+        Decision::Ask => pal::VIOLET,
+    }
+}
+
+/// The color of a risk flag.
+pub(super) fn severity_color(s: crate::risk::Severity) -> Color32 {
+    match s {
+        crate::risk::Severity::High => pal::RED,
+        crate::risk::Severity::Medium => pal::AMBER,
+        crate::risk::Severity::Low => pal::DIM,
+    }
+}
+
+/// The color of a line of the turn summary.
+pub(super) fn tone_color(t: crate::brief::Tone) -> Color32 {
+    use crate::brief::Tone;
+    match t {
+        Tone::Text => pal::TEXT,
+        Tone::Dim | Tone::Code => pal::DIM,
+        Tone::Good => pal::GREEN,
+        Tone::Warn => pal::AMBER,
+        Tone::Bad => pal::RED,
     }
 }
 

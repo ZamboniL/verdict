@@ -3,7 +3,7 @@
 //! changes when it can tell whose they are.
 
 use crate::ui::{self, Choice};
-use crate::{diff, git, handoff, review, session};
+use crate::{config, diff, git, handoff, review, session, turn};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -104,14 +104,21 @@ pub fn run(
     let cfg = ui::ui_config();
     let choice = ui::choice(flag, &cfg);
     let mut review = review::Review::new(files, cfg.split, source);
+    review.cfg = config::load();
     let mode = match &picked {
         Some((id, owner, _)) => {
             review.session = Some(owner.label(id));
             review.agent_message = owner.last_reply();
+            review.turn = owner
+                .transcript
+                .as_deref()
+                .and_then(|t| turn::read(Path::new(t), &repo, owner.turn_from, owner.turn_to));
+            review.prior = owner.asked.clone();
             ui::Mode::Session
         }
         None => ui::Mode::Manual,
     };
+    review.prepare(&repo);
     let outcome = ui::run(repo.clone(), review, mode, choice, &cfg)?;
     // The review changed files: keep what's left of them as the session's.
     if let (Some((id, _, files)), Some(_)) = (&picked, &outcome) {
@@ -119,7 +126,11 @@ pub fn run(
             handoff::update(&repo, id, |o| o.track(files, &snap));
         }
     }
-    let Some(ui::Outcome { message: Some(m) }) = outcome else {
+    let Some(ui::Outcome {
+        message: Some(m),
+        asked,
+    }) = outcome
+    else {
         return Ok(());
     };
     if let Some(p) = git::git_dir(&repo) {
@@ -130,6 +141,7 @@ pub fn run(
     }
     match &picked {
         Some((id, owner, _)) => {
+            handoff::update(&repo, id, |o| o.asked = asked);
             // Doesn't return when it resumes the session in this terminal.
             let said = handoff::deliver(&repo, id, owner, &m, &cfg.terminal);
             eprintln!("verdict: {said}");

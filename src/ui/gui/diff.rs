@@ -3,16 +3,18 @@
 //! hunks (and, in the full-file view, the unchanged code between them).
 
 use super::code::{gap_ui, max_chars};
-use super::hunk::{HunkCtx, hunk_ui, pinned_hunk_header, pinned_ui};
+use super::hunk::{CardNote, HunkCtx, card_notes, hunk_ui, pinned_hunk_header, pinned_ui};
 use super::icons::{self, Icon};
-use super::theme::pal;
+use super::theme::{pal, severity_color};
 use super::widgets::{
-    Look, beside_icon, decision_button, icon_button, icon_pill, line_stats, note_box, split_path,
-    status_badge,
+    Look, beside_icon, decision_button, icon_button, icon_pill, line_stats, note_box, reason_chips,
+    split_path, status_badge,
 };
 use super::{App, Focus};
 use crate::diff::{DLine, Decision, FileDiff};
+use crate::followup::{Asked, Linked};
 use crate::review::{LineSel, Review};
+use crate::risk::{Flag, Insight};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, TextFormat,
     TextStyle, text::LayoutJob, vec2,
@@ -52,6 +54,72 @@ struct Card<'a> {
     selected: bool,
     /// Unchanged code before each hunk and after the last, in the full-file view.
     gaps: Option<&'a Vec<Vec<DLine>>>,
+    insight: Option<&'a Insight>,
+    prior: &'a [Asked],
+    linked: &'a Linked,
+    reasons: &'a [String],
+}
+
+fn flag_note(f: &Flag) -> CardNote {
+    let mut lines = f.detail.lines();
+    let first = lines.next().unwrap_or("");
+    let more = lines.next().is_some();
+    CardNote {
+        icon: Icon::Warning,
+        color: severity_color(f.severity()),
+        text: if first.is_empty() {
+            f.kind.label().to_owned()
+        } else {
+            format!("{}: {first}", f.kind.label())
+        },
+        tip: more.then(|| f.detail.clone()),
+    }
+}
+
+fn prior_note(a: &Asked) -> CardNote {
+    CardNote {
+        icon: Icon::Again,
+        color: pal::VIOLET,
+        text: format!("{}: {}", a.kind.label(), a.note),
+        tip: Some("What you said in your last review of this session".into()),
+    }
+}
+
+impl Card<'_> {
+    /// What you said last time about this hunk, then its flags.
+    fn hunk_notes(&self, hi: usize) -> Vec<CardNote> {
+        let mut v: Vec<CardNote> = self
+            .linked
+            .on_hunk(self.fi, hi)
+            .map(|i| prior_note(&self.prior[i]))
+            .collect();
+        if let Some(ins) = self.insight {
+            v.extend(ins.hunk_flags(hi).map(flag_note));
+        }
+        v
+    }
+
+    /// Who wrote the file, its own flags, and what you said about it last time.
+    fn file_notes(&self) -> Vec<CardNote> {
+        let mut v = Vec::new();
+        if let Some(ins) = self.insight {
+            if let Some(a) = &ins.author {
+                v.push(CardNote {
+                    icon: Icon::Link,
+                    color: pal::ACCENT,
+                    text: format!("Written by sub-agent: {a}"),
+                    tip: None,
+                });
+            }
+            v.extend(ins.file_flags().map(flag_note));
+        }
+        v.extend(
+            self.linked
+                .on_file(self.fi)
+                .map(|i| prior_note(&self.prior[i])),
+        );
+        v
+    }
 }
 
 impl App {
@@ -88,6 +156,10 @@ impl App {
             files,
             collapsed,
             full,
+            insight,
+            prior,
+            linked,
+            cfg,
             ..
         } = &mut self.r;
         let focus = &mut self.focus;
@@ -101,6 +173,10 @@ impl App {
                     collapsed: collapsed.contains(&fi),
                     selected: view.sel.map(|p| p.0) == Some(fi),
                     gaps: full.get(&fi),
+                    insight: insight.get(fi),
+                    prior,
+                    linked,
+                    reasons: &cfg.reasons,
                 };
                 file_card(ui, f, &card, &view, focus, &mut clicks);
                 ui.add_space(12.0);
@@ -163,8 +239,23 @@ fn file_card(
             header_bg = Some(ui.painter().add(egui::Shape::Noop));
             head = file_header(ui, f, card, view, clicks);
             header_rect = head;
+            let notes = card.file_notes();
+            if !notes.is_empty() {
+                let r = ui
+                    .scope(|ui| card_notes(ui, &notes, view.view_w))
+                    .response
+                    .rect;
+                header_rect = header_rect.union(r);
+            }
             if let Some(mode) = f.file_mode {
-                let note = file_note(ui, f, mode, focus.take_file_note(card.fi), view);
+                let note = file_note(
+                    ui,
+                    f,
+                    mode,
+                    focus.take_file_note(card.fi),
+                    view,
+                    card.reasons,
+                );
                 header_rect = header_rect.union(note);
             }
             if !card.collapsed {
@@ -264,6 +355,23 @@ fn file_header(
                     ui.label(RichText::new(&hl.lang).size(11.5).color(pal::FAINT));
                 }
                 file_state(ui, f);
+                if let Some(ins) = card.insight {
+                    if ins.noise {
+                        icon_pill(ui, None, "generated", pal::DIM).on_hover_text(
+                            "A lockfile, generated or vendored file: skim it. z approves them all",
+                        );
+                    }
+                    for (sev, n) in ins.tally() {
+                        let tip: Vec<String> = ins
+                            .flags
+                            .iter()
+                            .filter(|f| f.severity() == sev)
+                            .map(|f| f.text().lines().next().unwrap_or("").to_owned())
+                            .collect();
+                        icon_pill(ui, Some(Icon::Warning), &n.to_string(), severity_color(sev))
+                            .on_hover_text(format!("{} risk:\n{}", sev.label(), tip.join("\n")));
+                    }
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -392,6 +500,7 @@ fn file_note(
     mode: Decision,
     focus: bool,
     view: &View,
+    reasons: &[String],
 ) -> Rect {
     let (tip, hint, col) = if mode == Decision::Reject {
         (
@@ -417,7 +526,9 @@ fn file_note(
             ui.set_max_width(view.view_w - 26.0);
             ui.spacing_mut().item_spacing.y = 4.0;
             let r = beside_icon(ui, icons::decision(mode), col, tip, |ui| {
-                note_box(ui, &mut f.note, hint, col, 2)
+                let r = note_box(ui, &mut f.note, hint, col, 2);
+                reason_chips(ui, reasons, &mut f.note);
+                r
             });
             if focus {
                 r.request_focus();
@@ -475,6 +586,8 @@ fn file_hunks(
         scroll_to_cursor: false,
         focus_comment: None,
         pinned_h: file_head_h,
+        notes: Vec::new(),
+        reasons: card.reasons,
     };
     for (hi, h) in hunks.iter_mut().enumerate() {
         if let Some(g) = gaps.and_then(|g| g.get(hi)) {
@@ -496,6 +609,7 @@ fn file_hunks(
             None
         };
         let ctx = HunkCtx {
+            notes: card.hunk_notes(hi),
             selected,
             label,
             focus_note: selected && std::mem::take(&mut focus.hunk_note),

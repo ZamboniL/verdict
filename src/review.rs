@@ -4,10 +4,23 @@
 //! only draw it and turn input into these calls; an `Effect` tells them what to
 //! focus or open next.
 
+use crate::checks::Checks;
+use crate::config::ReviewConfig;
 use crate::diff::{self, DLine, Decision, FileDiff, Hunk, LineComment};
+use crate::followup::{self, Asked, Linked};
 use crate::git::Source;
+use crate::risk::{self, Insight};
+use crate::turn::TurnInfo;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+/// What submitting produced.
+pub struct Submitted {
+    /// The feedback for the agent, if there's anything to act on.
+    pub message: Option<String>,
+    /// What the review asked for, to show again in the next review of the session.
+    pub asked: Vec<Asked>,
+}
 
 /// What the interface should do after an action.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -75,16 +88,37 @@ pub struct Review {
     moved: bool,
     /// Line mode: lines picked for a comment, in the selected hunk.
     pub lines: Option<LineSel>,
+    /// What the agent's transcript says about the turn, when known.
+    pub turn: Option<TurnInfo>,
+    /// Flags, noise and authorship, one per file.
+    pub insight: Vec<Insight>,
+    /// What the reviewer asked for in the session's previous review.
+    pub prior: Vec<Asked>,
+    /// Where each of `prior` lands in this review.
+    pub linked: Linked,
+    /// Rules to add to the project's rules file on submit.
+    pub rules: Vec<String>,
+    pub cfg: ReviewConfig,
+    /// The configured checks, running or done.
+    pub checks: Checks,
 }
 
 impl Review {
     pub fn new(files: Vec<FileDiff>, split: bool, source: Source) -> Review {
-        let flat = files
-            .iter()
-            .enumerate()
-            .flat_map(|(fi, f)| (0..f.hunks.len()).map(move |hi| (fi, hi)))
-            .collect();
+        let flat = flat_of(&files);
+        let insight = vec![Insight::default(); files.len()];
+        let linked = Linked {
+            by_file: vec![Vec::new(); files.len()],
+            unaddressed: Vec::new(),
+        };
         Review {
+            insight,
+            linked,
+            turn: None,
+            prior: Vec::new(),
+            rules: Vec::new(),
+            cfg: ReviewConfig::default(),
+            checks: Checks::default(),
             files,
             source,
             flat,
@@ -99,6 +133,137 @@ impl Review {
             moved: true,
             lines: None,
         }
+    }
+
+    // ---- analysis ---------------------------------------------------------
+
+    /// Look the diff over before it's shown: flag what deserves attention, note who
+    /// wrote each file, put the riskiest files first and the noise last (folded),
+    /// and place the previous review's feedback over the hunks that answer it.
+    /// Set `turn`, `prior` and `cfg` first.
+    pub fn prepare(&mut self, repo: &Path) {
+        let search = (self.source == Source::Worktree).then_some(repo);
+        let prompt = self.turn.as_ref().and_then(|t| t.prompt.as_deref());
+        self.insight = risk::analyze(search, &self.files, &self.cfg, prompt);
+        if let Some(t) = &self.turn {
+            for (f, ins) in self.files.iter().zip(&mut self.insight) {
+                ins.author = t.subagent_authors(&f.path);
+            }
+        }
+        let mut order: Vec<usize> = (0..self.files.len()).collect();
+        if self.cfg.risk_order {
+            order.sort_by_key(|&i| {
+                let ins = &self.insight[i];
+                (ins.noise, std::cmp::Reverse(ins.max()))
+            });
+        }
+        let mut files: Vec<Option<FileDiff>> = std::mem::take(&mut self.files)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut insight: Vec<Option<Insight>> = std::mem::take(&mut self.insight)
+            .into_iter()
+            .map(Some)
+            .collect();
+        for &i in &order {
+            self.files.push(files[i].take().expect("each index once"));
+            self.insight
+                .push(insight[i].take().expect("each index once"));
+        }
+        self.flat = flat_of(&self.files);
+        self.sel = 0;
+        self.moved = true;
+        self.collapsed = (0..self.files.len())
+            .filter(|&i| self.insight[i].noise)
+            .collect();
+        self.full.clear();
+        self.linked = followup::link(&self.prior, &self.files);
+        // Noise sorts last, so the first file is noise only when all of them are:
+        // keep that one open.
+        self.collapsed.remove(&0);
+    }
+
+    /// Run the configured checks in the background, for a review of the working tree.
+    pub fn start_checks(&mut self, repo: &Path, wake: impl Fn() + Send + 'static) {
+        if self.source == Source::Worktree && self.checks.list.is_empty() {
+            self.checks = Checks::start(repo, &self.cfg.checks, wake);
+        }
+    }
+
+    /// Take in check results that arrived. Returns whether any did.
+    pub fn poll(&mut self) -> bool {
+        self.checks.poll()
+    }
+
+    /// Files that are noise (lockfiles, generated code).
+    pub fn noise_files(&self) -> usize {
+        self.insight.iter().filter(|i| i.noise).count()
+    }
+
+    /// Approve every undecided hunk of the noise files and fold them.
+    pub fn approve_noise(&mut self) -> usize {
+        let mut n = 0;
+        for (fi, f) in self.files.iter_mut().enumerate() {
+            if !self.insight.get(fi).is_some_and(|i| i.noise) {
+                continue;
+            }
+            for h in &mut f.hunks {
+                if h.decision == Decision::Pending {
+                    h.decision = Decision::Approve;
+                    n += 1;
+                }
+            }
+            self.collapsed.insert(fi);
+        }
+        if n > 0 {
+            self.dirty = true;
+            if self
+                .sel_pair()
+                .is_some_and(|(fi, hi)| self.files[fi].hunks[hi].decision != Decision::Pending)
+            {
+                self.next_pending();
+            }
+        }
+        n
+    }
+
+    // ---- rules ------------------------------------------------------------
+
+    /// Start a project rule from the selected hunk's note, else its last line
+    /// comment, else its file's note (empty when there's none). Returns its index.
+    pub fn add_rule(&mut self) -> usize {
+        let text = self
+            .sel_pair()
+            .map(|(fi, hi)| {
+                let f = &self.files[fi];
+                let h = &f.hunks[hi];
+                let note = h.note.trim();
+                if !note.is_empty() {
+                    return note.to_owned();
+                }
+                if let Some(c) = h.written_comments().last() {
+                    return c.text.trim().to_owned();
+                }
+                f.file_note().unwrap_or("").to_owned()
+            })
+            .unwrap_or_default();
+        self.rules.push(text);
+        self.dirty = true;
+        self.rules.len() - 1
+    }
+
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn remove_rule(&mut self, i: usize) {
+        if i < self.rules.len() {
+            self.rules.remove(i);
+            self.dirty = true;
+        }
+    }
+
+    /// Drop rules left empty.
+    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
+    pub fn tidy_rules(&mut self) {
+        self.rules.retain(|r| !r.trim().is_empty());
     }
 
     // ---- selection --------------------------------------------------------
@@ -222,7 +387,7 @@ impl Review {
         };
         self.dirty = true;
         match h.decision {
-            Decision::Reject | Decision::Comment => Effect::HunkNote(fi, hi),
+            Decision::Reject | Decision::Comment | Decision::Ask => Effect::HunkNote(fi, hi),
             Decision::Edit => Effect::EditHunk(fi, hi),
             Decision::Approve => {
                 self.next_pending();
@@ -542,20 +707,66 @@ impl Review {
     /// Submitting would send the agent something to act on.
     pub fn will_send(&self) -> bool {
         let c = self.counts();
-        c.reject + c.edit + c.comment > 0
+        c.reject + c.edit + c.comment + c.ask > 0
             || !self.general.trim().is_empty()
+            || self.rules.iter().any(|r| !r.trim().is_empty())
             || self.files.iter().any(|f| f.file_note().is_some())
             || diff::has_line_comments(&self.files)
     }
 
-    /// Apply every decision to the index and working tree (unless the review is read
-    /// only); return the feedback.
-    pub fn submit(&self, repo: &Path) -> Result<Option<String>, String> {
+    /// Apply every decision to the index and working tree (unless the review is
+    /// read only), add the rules to the project's rules file, and return the
+    /// feedback.
+    ///
+    /// Rules go last: the rules file may be in the review itself, and applying a
+    /// decision on it writes the whole file, which would drop rules added before.
+    /// If they can't be written then, the decisions stand and the agent is asked to
+    /// add the rules itself.
+    pub fn submit(&self, repo: &Path) -> Result<Submitted, String> {
+        let rules: Vec<String> = self
+            .rules
+            .iter()
+            .filter(|r| !r.trim().is_empty())
+            .cloned()
+            .collect();
         if !self.source.read_only() {
             diff::apply(repo, &self.files)?;
         }
-        Ok(diff::feedback(&self.files, &self.general, &self.source))
+        let rules_error = if rules.is_empty() {
+            None
+        } else {
+            crate::rules::append(repo, &self.cfg.rules_file, &rules).err()
+        };
+        let failed_checks = self
+            .checks
+            .failed()
+            .map(|c| match &c.state {
+                crate::checks::State::Done { output, .. } => (c.command.clone(), output.clone()),
+                crate::checks::State::Running => (c.command.clone(), String::new()),
+            })
+            .collect();
+        let extra = diff::Extra {
+            rules: &rules,
+            rules_file: &self.cfg.rules_file,
+            rules_error,
+            failed_checks,
+        };
+        // Failed checks alone don't send the agent back to work (the reviewer saw
+        // them and approved): they only ride along with feedback that does.
+        Ok(Submitted {
+            message: diff::feedback_with(&self.files, &self.general, &self.source, &extra),
+            asked: followup::collect(&self.files, &self.general),
+        })
     }
+}
+
+/// (file index, hunk index) for every hunk, in display order.
+fn flat_of(files: &[FileDiff]) -> Vec<(usize, usize)> {
+    files
+        .iter()
+        .enumerate()
+        .flat_map(|(fi, f)| (0..f.hunks.len()).map(move |hi| (fi, hi)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -721,7 +932,11 @@ mod tests {
         r.set_decision(Reject);
         r.files[0].hunks[0].note = "no".into();
         // Submitting doesn't touch git (this path isn't a repo at all).
-        let m = r.submit(Path::new("/nonexistent")).unwrap().unwrap();
+        let m = r
+            .submit(Path::new("/nonexistent"))
+            .unwrap()
+            .message
+            .unwrap();
         assert!(m.starts_with("# Code review of staged changes"), "{m}");
         assert!(m.contains("Nothing was changed in git"));
         assert!(!m.contains("reverted"));
@@ -802,5 +1017,92 @@ mod tests {
         r.files[1].binary = false;
         r.files[1].hunks[0].lines = vec![DLine::new(diff::Kind::Ctx, None, None, "x".into())];
         assert_eq!(r.toggle_lines(), Effect::NoLines);
+    }
+
+    #[test]
+    fn prepare_puts_risk_first_and_folds_noise() {
+        let mut r = Review::new(
+            vec![
+                file("Cargo.lock", "a\n", "b\n"),
+                file("plain.txt", "x\n", "y\n"),
+                file("t.rs", "x\n", "x\n#[ignore]\n"),
+            ],
+            false,
+            Source::Staged,
+        );
+        r.prepare(Path::new("/nonexistent"));
+        let paths: Vec<&str> = r.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["t.rs", "plain.txt", "Cargo.lock"]);
+        assert!(r.insight[2].noise && r.collapsed.contains(&2));
+        assert_eq!(r.sel_pair(), Some((0, 0)));
+        // z approves only the noise, and leaves the selection where work is.
+        assert_eq!(r.approve_noise(), 1);
+        assert_eq!(decisions(&r), [Pending, Pending, Approve]);
+        assert_eq!(r.sel_pair(), Some((0, 0)));
+    }
+
+    #[test]
+    fn rules_from_notes_are_written_and_sent() {
+        let dir = crate::testutil::repo("rules");
+        let mut r = Review::new(vec![file("a.txt", "x\n", "y\n")], false, Source::Staged);
+        r.set_decision(Reject);
+        r.files[0].hunks[0].note = "never use y".into();
+        assert_eq!(r.add_rule(), 0);
+        assert_eq!(r.rules, ["never use y"]);
+        r.cfg.rules_file = "AGENTS.md".into();
+        let s = r.submit(&dir).unwrap();
+        let m = s.message.unwrap();
+        assert!(m.contains("## New project rules"), "{m}");
+        assert!(m.contains("`AGENTS.md`"), "{m}");
+        let written = std::fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+        assert_eq!(written, "## Review rules\n\n- never use y\n");
+        assert_eq!(s.asked[0].kind, crate::followup::AskKind::Reject);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn questions_go_to_the_agent() {
+        let mut r = review();
+        r.source = Source::Staged;
+        assert_eq!(r.set_decision(Ask), Effect::HunkNote(0, 0));
+        r.files[0].hunks[0].note = "why capital B?".into();
+        assert!(r.will_send());
+        let m = r
+            .submit(Path::new("/nonexistent"))
+            .unwrap()
+            .message
+            .unwrap();
+        assert!(m.contains("## Questions (answer them"), "{m}");
+        assert!(m.contains("**Question:** why capital B?"), "{m}");
+        assert!(m.contains("1 asked about"), "{m}");
+    }
+
+    /// The rules file in the review itself, with a hunk rejected: applying the
+    /// rejection rewrites the file, and the rules must survive it.
+    #[test]
+    fn rules_survive_a_decision_on_the_rules_file() {
+        let dir = crate::testutil::repo("rules-in-review");
+        std::fs::write(dir.join("CLAUDE.md"), "# P\n").unwrap();
+        crate::testutil::git(&dir, &["add", "."]);
+        crate::testutil::git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("CLAUDE.md"), "# P\nagent note\n").unwrap();
+        let files = diff::load(&dir, &Source::Worktree, None).unwrap();
+        let mut r = Review::new(files, false, Source::Worktree);
+        r.set_decision(Reject);
+        r.files[0].hunks[0].note = "don't edit CLAUDE.md".into();
+        r.rules = vec!["Never edit CLAUDE.md".into()];
+        let m = r.submit(&dir).unwrap().message.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+            "# P\n\n## Review rules\n\n- Never edit CLAUDE.md\n"
+        );
+        assert!(m.contains("The reviewer added these"), "{m}");
+
+        // A rules file that can't be written: the agent is asked to add them.
+        r.cfg.rules_file = "no/such/dir/RULES.md".into();
+        r.files[0].hunks[0].decision = Pending;
+        let m = r.submit(&dir).unwrap().message.unwrap();
+        assert!(m.contains("Add them yourself"), "{m}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

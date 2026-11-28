@@ -21,6 +21,43 @@ use std::path::{Path, PathBuf};
 /// VS Code's default dark theme.
 pub const DEFAULT_THEME: &str = "dark-plus";
 
+/// Loaded once, and shared: by the background highlighter, and by the risk
+/// analysis, which asks the grammars where strings and comments are.
+pub static REG: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+
+/// The shared registry, loading it if no one has yet.
+pub fn registry() -> &'static Registry {
+    REG.get_or_init(Registry::load)
+}
+
+/// A theme no one sees: it paints comments, strings and the rest each in a color
+/// of its own, so highlighting with it tells which parts of a line are which. It
+/// uses the grammars' standard scopes, so it works for every language they cover.
+/// Code embedded in a string (an interpolation) is code again.
+const PROBE_THEME: &str = r##"{
+  "name": "verdict-probe",
+  "type": "dark",
+  "colors": { "editor.foreground": "#010101", "editor.background": "#000000" },
+  "tokenColors": [
+    { "scope": ["comment"], "settings": { "foreground": "#020202" } },
+    { "scope": ["string", "constant.character", "constant.other.symbol"],
+      "settings": { "foreground": "#030303" } },
+    { "scope": ["meta.embedded", "meta.template.expression", "meta.interpolation",
+                "source.embedded", "punctuation.section.embedded",
+                "punctuation.definition.template-expression"],
+      "settings": { "foreground": "#010101" } }
+  ]
+}"##;
+const PROBE_NAME: &str = "verdict-probe";
+
+/// What part of a line a piece of text is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TokKind {
+    Code,
+    Comment,
+    Str,
+}
+
 #[derive(Clone, Debug)]
 pub struct Span {
     pub rgb: [u8; 3],
@@ -83,6 +120,22 @@ layout = "unified"
 # Inside tmux: "popup" (over the agent), "split" (a pane next to the agent, so you
 # can read what it said while reviewing) or "window" (a new tmux window).
 # tmux = "popup"
+
+[review]
+# Riskiest files first ("risk"), or in git's order ("path").
+# order = "risk"
+# Lockfiles, minified and generated files are folded and sorted last. Add your own
+# globs (repo-relative, "**" crosses directories); noise_defaults = false keeps
+# only yours.
+# noise = ["docs/api/**"]
+# noise_defaults = true
+# Quick picks for a reason or comment (Ctrl+R in the terminal, chips in the window).
+# reasons = ["Needs a test", "Too clever: simplify it", "Out of scope for this task"]
+# Commands run when a review of your working tree opens. Failures are shown and
+# go in the feedback you send.
+# checks = ["cargo test"]
+# Where rules made with `!` are added, under a "Review rules" heading.
+# rules_file = "CLAUDE.md"
 
 [highlight]
 # Any builtin theme (`verdict themes` lists them) or the name of a theme you drop
@@ -333,6 +386,10 @@ impl Registry {
             }
         }
 
+        if let Err(e) = r.hl.add_theme_from_bytes(PROBE_THEME.as_bytes()) {
+            warnings.push(format!("internal probe theme: {e}"));
+        }
+
         for n in r.hl.get_grammar_names() {
             if n.name.starts_with(USER_PREFIX) {
                 continue;
@@ -498,20 +555,48 @@ impl Registry {
         self.resolve(langs::from_first_line(line)?)
     }
 
+    /// Split `lines` into code, comments and strings, from the top, stopping after
+    /// `upto` lines (or before a line too long to highlight). Each line is its
+    /// pieces in order. Empty when the language can't be highlighted.
+    pub fn classify(
+        &self,
+        lang: &str,
+        lines: &[String],
+        upto: usize,
+    ) -> Vec<Vec<(TokKind, String)>> {
+        let Some((text, n)) = source_text(lines, upto) else {
+            return Vec::new();
+        };
+        let opts = HighlightOptions::new(lang, ThemeVariant::Single(PROBE_NAME));
+        let Ok(hl) = self.hl.highlight(&text, &opts) else {
+            return Vec::new();
+        };
+        hl.tokens
+            .into_iter()
+            .take(n)
+            .map(|toks| {
+                toks.into_iter()
+                    .filter_map(|t| {
+                        let ThemeVariant::Single(st) = t.style else {
+                            return None;
+                        };
+                        let kind = match st.foreground.as_hex().to_ascii_lowercase().as_str() {
+                            h if h.starts_with("#020202") => TokKind::Comment,
+                            h if h.starts_with("#030303") => TokKind::Str,
+                            _ => TokKind::Code,
+                        };
+                        Some((kind, t.text.trim_end_matches('\n').to_owned()))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     /// Highlight `lines` (each ending in '\n') from the top, stopping after `upto` lines.
     pub fn highlight(&self, lang: &str, lines: &[String], upto: usize) -> Vec<Line> {
-        let n = upto.min(lines.len());
-        // Minified/generated files: stop rather than stall.
-        let n = lines[..n].iter().position(|l| l.len() > 5000).unwrap_or(n);
-        if n == 0 {
+        let Some((text, n)) = source_text(lines, upto) else {
             return Vec::new();
-        }
-        // giallo breaks lines at a lone '\r' too; blank those to keep our numbering.
-        let mut text = String::new();
-        for l in &lines[..n] {
-            text.push_str(&l.trim_end_matches(['\n', '\r']).replace('\r', " "));
-            text.push('\n');
-        }
+        };
         let opts = HighlightOptions::new(lang, ThemeVariant::Single(&self.theme_name));
         let Ok(hl) = self.hl.highlight(&text, &opts) else {
             return Vec::new();
@@ -565,6 +650,24 @@ fn hex_rgb(h: &str) -> [u8; 3] {
         c(2).unwrap_or(0xd4),
         c(4).unwrap_or(0xd4),
     ]
+}
+
+/// `lines` up to `upto` as one text for giallo, and how many lines it holds.
+/// `None` when there's nothing to highlight.
+fn source_text(lines: &[String], upto: usize) -> Option<(String, usize)> {
+    let n = upto.min(lines.len());
+    // Minified/generated files: stop rather than stall.
+    let n = lines[..n].iter().position(|l| l.len() > 5000).unwrap_or(n);
+    if n == 0 {
+        return None;
+    }
+    // giallo breaks lines at a lone '\r' too; blank those to keep our numbering.
+    let mut text = String::new();
+    for l in &lines[..n] {
+        text.push_str(&l.trim_end_matches(['\n', '\r']).replace('\r', " "));
+        text.push('\n');
+    }
+    Some((text, n))
 }
 
 /// Glob with `*` (no '/'), `**` (anything), `?`.
@@ -751,5 +854,58 @@ mod tests {
         assert!(g("docker/**/*.env", "docker/x.env"));
         assert!(g("src/?.rs", "src/a.rs"));
         assert!(!g("src/*.rs", "src/a/b.rs"));
+    }
+
+    /// Comments and strings, told apart by each language's own grammar.
+    #[test]
+    fn classifies_code_comments_and_strings() {
+        let dir = crate::testutil::temp_dir("classify");
+        let reg = Registry::load_from(&dir);
+        // (kind, text) pieces of each line, joined by kind.
+        let parts = |lang: &str, src: &str| -> Vec<(String, String, String)> {
+            let lines: Vec<String> = src.split_inclusive('\n').map(String::from).collect();
+            reg.classify(lang, &lines, lines.len())
+                .into_iter()
+                .map(|toks| {
+                    let pick = |k: TokKind| -> String {
+                        toks.iter()
+                            .filter(|t| t.0 == k)
+                            .map(|t| t.1.as_str())
+                            .collect()
+                    };
+                    (
+                        pick(TokKind::Code),
+                        pick(TokKind::Comment),
+                        pick(TokKind::Str),
+                    )
+                })
+                .collect()
+        };
+        let rs = parts(
+            "rust",
+            "/// see #[ignore]\nlet re = r#\"\\.unwrap\\(\\)\"#; // TODO: x\nx.unwrap();\n",
+        );
+        assert_eq!(rs[0].0.trim(), "");
+        assert!(rs[0].1.contains("#[ignore]"), "{rs:?}");
+        assert!(
+            rs[1].2.contains("unwrap") && !rs[1].0.contains("unwrap"),
+            "{rs:?}"
+        );
+        assert!(rs[1].1.contains("TODO"), "{rs:?}");
+        assert!(rs[2].0.contains(".unwrap()"), "{rs:?}");
+
+        let ts = parts("typescript", "const m = `log ${console.log(x)} done`;\n");
+        assert!(ts[0].0.contains("console.log"), "{ts:?}");
+        assert!(
+            ts[0].2.contains("log ") && !ts[0].2.contains("console"),
+            "{ts:?}"
+        );
+
+        let py = parts("python", "x = 'pass'  # noqa\n");
+        assert!(
+            py[0].1.contains("noqa") && py[0].2.contains("pass"),
+            "{py:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

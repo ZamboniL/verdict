@@ -48,6 +48,15 @@ pub struct Owner {
     /// "-" for a deletion).
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// What the session's last review asked for, shown again in its next review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<crate::followup::Asked>,
+    /// Where in the transcript the turn that made the changes starts and ends, in
+    /// bytes, so a review by hand later reads that turn and not a later one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_from: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_to: Option<u64>,
 }
 
 impl Owner {

@@ -36,6 +36,15 @@ enum Target {
     Line(usize, usize, usize),
     File(usize),
     General,
+    /// Every project rule, one per line.
+    Rules,
+}
+
+impl Target {
+    /// A note a saved reason can fill.
+    fn takes_reason(self) -> bool {
+        matches!(self, Target::Hunk(..) | Target::Line(..) | Target::File(_))
+    }
 }
 
 /// A one-line text box in the bottom bar.
@@ -43,6 +52,8 @@ struct Input {
     target: Target,
     buf: Vec<char>,
     cur: usize,
+    /// The saved reason last put in with Ctrl+R.
+    reason: Option<usize>,
 }
 
 enum State {
@@ -86,6 +97,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
     let (tx, rx) = mpsc::channel();
     let jobs = hl_jobs(&review.files);
     let (drafts, restored) = Drafts::open(&repo, &mut review);
+    review.start_checks(&repo, || {});
     std::thread::spawn(move || run_highlighter(jobs, tx, || {}));
     let mut app = App {
         repo,
@@ -118,6 +130,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 f.hl = Some(hl);
             }
         }
+        app.r.poll();
         app.drafts.save(&app.r);
         tty.term.draw(|f| app.draw(f)).map_err(io)?;
         if !event::poll(Duration::from_millis(100)).map_err(io)? {
@@ -173,6 +186,7 @@ impl App {
             Target::Line(fi, hi, ci) => self.r.files[fi].hunks[hi].comments[ci].text.clone(),
             Target::File(fi) => self.r.files[fi].note.clone(),
             Target::General => self.r.general.clone(),
+            Target::Rules => self.r.rules.join("\n"),
         }
     }
 
@@ -186,24 +200,59 @@ impl App {
             }
             Target::File(fi) => self.r.files[fi].note = s,
             Target::General => self.r.general = s,
+            Target::Rules => {
+                self.r.rules = s.lines().map(|l| l.trim().to_owned()).collect();
+                self.r.tidy_rules();
+            }
         }
     }
 
-    /// Leave a text box without saving. A new line comment left empty goes away.
+    /// Leave a text box without saving. A new line comment left empty goes away,
+    /// and so does an empty rule.
     fn cancel_input(&mut self) {
-        if let State::Input(Input {
-            target: Target::Line(fi, hi, ci),
-            ..
-        }) = std::mem::replace(&mut self.state, State::Normal)
-        {
-            self.r.drop_if_empty(fi, hi, ci);
+        match std::mem::replace(&mut self.state, State::Normal) {
+            State::Input(Input {
+                target: Target::Line(fi, hi, ci),
+                ..
+            }) => self.r.drop_if_empty(fi, hi, ci),
+            State::Input(Input {
+                target: Target::Rules,
+                ..
+            }) => self.r.tidy_rules(),
+            _ => {}
         }
     }
 
     fn open_input(&mut self, target: Target) {
         let buf: Vec<char> = self.text_of(target).chars().collect();
         let cur = buf.len();
-        self.state = State::Input(Input { target, buf, cur });
+        self.state = State::Input(Input {
+            target,
+            buf,
+            cur,
+            reason: None,
+        });
+    }
+
+    /// Ctrl+R in a note: put the next saved reason in place of the text.
+    fn next_reason(&mut self) {
+        let n = self.r.cfg.reasons.len();
+        let State::Input(inp) = &mut self.state else {
+            return;
+        };
+        if n == 0 || !inp.target.takes_reason() {
+            return;
+        }
+        let i = inp.reason.map_or(0, |i| (i + 1) % n);
+        inp.reason = Some(i);
+        inp.buf = self.r.cfg.reasons[i].chars().collect();
+        inp.cur = inp.buf.len();
+    }
+
+    /// `!`: a new rule from the selected note, then every rule to edit.
+    fn add_rule(&mut self) {
+        self.r.add_rule();
+        self.open_input(Target::Rules);
     }
 
     /// Turn what the review asks for next into a text box, an editor or a message.
@@ -259,19 +308,19 @@ impl App {
             return;
         };
         match self.r.files[fi].hunks[hi].decision {
-            Decision::Reject | Decision::Comment | Decision::Edit => {
+            Decision::Reject | Decision::Comment | Decision::Edit | Decision::Ask => {
                 self.open_input(Target::Hunk(fi, hi));
             }
             _ if self.r.files[fi].file_mode.is_some() => self.open_input(Target::File(fi)),
-            _ => self.info("press r to reject or c to comment first"),
+            _ => self.info("press r to reject, c to comment or w to ask first"),
         }
     }
 
     fn submit(&mut self) {
         match self.r.submit(&self.repo) {
-            Ok(message) => {
+            Ok(s) => {
                 self.drafts.discard();
-                self.result = Some(Outcome { message });
+                self.result = Some(Outcome::from(s));
                 self.quit = true;
             }
             Err(e) => self.error(format!("could not apply: {e}")),
