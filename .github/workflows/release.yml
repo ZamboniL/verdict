@@ -46,10 +46,12 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME isn't v<semver>"
             exit 1
           fi
-          perl -0pi -e 's/^version = "[^"]*"/version = "'"$version"'"/m' Cargo.toml
-          perl -0pi -e 's/(name = "verdict"\nversion = )"[^"]*"/$1"'"$version"'"/' Cargo.lock
+          # \r? because Windows checks these files out with CRLF line endings.
+          # Each die stops the build if its pattern matched nothing.
+          perl -0pi -e 's/^version = "[^"]*"/version = "'"$version"'"/m or die "no version in Cargo.toml\n"' Cargo.toml
+          perl -0pi -e 's/(name = "verdict"\r?\nversion = )"[^"]*"/$1"'"$version"'"/ or die "no verdict entry in Cargo.lock\n"' Cargo.lock
           grep -m1 '^version' Cargo.toml
-          grep -A1 '^name = "verdict"$' Cargo.lock
+          grep -A1 '^name = "verdict"' Cargo.lock
 
       # rustup comes preinstalled on GitHub's runners.
       - name: Install Rust
