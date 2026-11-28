@@ -62,8 +62,14 @@ verdict does one job:
 
 ## Install
 
-verdict needs `git`, a Rust toolchain (1.85+, edition 2024) and a C compiler. The
-C compiler builds Oniguruma, the regex engine VS Code grammars are written for.
+Prebuilt binaries for Linux (x86_64, arm64), macOS (Intel, Apple silicon) and
+Windows (x86_64) are on the
+[releases page](https://github.com/ZamboniL/verdict/releases). Unpack the archive
+and put `verdict` (`verdict.exe` on Windows) somewhere on your `PATH`.
+
+To build from source, verdict needs `git`, a Rust toolchain (1.85+, edition
+2024) and a C compiler. The C compiler builds Oniguruma, the regex engine VS
+Code grammars are written for.
 
 ```sh
 git clone https://github.com/ZamboniL/verdict
@@ -86,7 +92,9 @@ This installs the `verdict` binary into `~/.cargo/bin`.
   verdict warns and uses Wayland. `VERDICT_GUI_BACKEND=wayland` or `x11`
   overrides the choice.
 - **macOS:** expected to work, but not tested yet.
-- **Native Windows:** not supported yet. Use WSL2.
+- **Windows:** runs natively. The window is the default interface, the terminal
+  UI works in the console, and config lives in `%APPDATA%\verdict`. WSL2 works
+  too, as above.
 
 The window draws its own title bar, the same on every system: drag the top bar
 to move it, double-click it to maximize, and resize from the edges. On macOS
@@ -457,7 +465,6 @@ verdict init       create the config directory with an example config.toml
 - Optional check command, such as `cargo check`, run after applying decisions,
   with failures added to the feedback.
 - Commit approved changes from inside verdict.
-- Native macOS and Windows builds.
 - Integrations for other agents beyond Claude Code's hooks.
 
 ## Contributing
