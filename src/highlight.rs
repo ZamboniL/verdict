@@ -31,16 +31,24 @@ pub struct Span {
 
 pub type Line = Vec<Span>;
 
+/// `$XDG_CONFIG_HOME/verdict`, else `~/.config/verdict`, or `%APPDATA%\verdict` on
+/// Windows.
 pub fn config_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home().join(".config"));
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let base = var("XDG_CONFIG_HOME").unwrap_or_else(|| {
+        if cfg!(windows) {
+            var("APPDATA").unwrap_or_else(|| PathBuf::from("."))
+        } else {
+            var("HOME")
+                .unwrap_or_else(|| PathBuf::from("/"))
+                .join(".config")
+        }
+    });
     base.join("verdict")
-}
-
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 #[derive(Deserialize, Default)]

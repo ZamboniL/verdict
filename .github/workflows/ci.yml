@@ -50,6 +50,22 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  # Catches Unix-only code, and git behaving differently there: Git for Windows
+  # converts line endings by default, and command lines are capped at 32K.
+  windows:
+    name: clippy, test (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2.9.3
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked
+
   # Every action must have an entry in .github/workflows/actions.lock, pinned to a
   # commit that still matches its tag. Run `gh actions-lock` to update it.
   lockfile:

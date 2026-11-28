@@ -159,6 +159,7 @@ enum New<'a> {
 }
 
 /// The mode of a file not yet in git, from its permissions on disk.
+#[cfg(unix)]
 fn disk_mode(meta: Option<&std::fs::Metadata>) -> Mode {
     use std::os::unix::fs::PermissionsExt;
     if meta.is_some_and(|m| m.permissions().mode() & 0o111 != 0) {
@@ -166,6 +167,13 @@ fn disk_mode(meta: Option<&std::fs::Metadata>) -> Mode {
     } else {
         Mode::Regular
     }
+}
+
+/// Files have no executable bit here, so a new file is a regular one, as git
+/// records it with `core.fileMode` off.
+#[cfg(not(unix))]
+fn disk_mode(_: Option<&std::fs::Metadata>) -> Mode {
+    Mode::Regular
 }
 
 /// Deleted files paired with added files of mostly the same content (half their

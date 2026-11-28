@@ -44,7 +44,7 @@ fn has_display() -> bool {
     if !cfg!(feature = "gui") {
         return false;
     }
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         return true;
     }
     let has = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());

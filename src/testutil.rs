@@ -21,6 +21,9 @@ pub fn temp_dir(name: &str) -> PathBuf {
 pub fn repo(name: &str) -> PathBuf {
     let dir = temp_dir(name);
     git(&dir, &["init", "-q", "-b", "main"]);
+    // Git for Windows turns on line-ending conversion system-wide; tests that want
+    // it set it themselves.
+    git(&dir, &["config", "core.autocrlf", "false"]);
     dir
 }
 

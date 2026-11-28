@@ -70,9 +70,7 @@ impl FsOp<'_> {
                 }
                 std::fs::write(&full, bytes).map_err(git::Error::io(path))?;
                 if *exec {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&full, std::fs::Permissions::from_mode(0o755))
-                        .map_err(git::Error::io(path))?;
+                    make_executable(&full).map_err(git::Error::io(path))?;
                 }
                 Ok(())
             }
@@ -81,6 +79,18 @@ impl FsOp<'_> {
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
+/// Files have no executable bit here; the index keeps the file's mode.
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// What submitting does to one file.

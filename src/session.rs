@@ -199,14 +199,11 @@ pub fn turn_activity(transcript: &Path, repo: &Path, from: Option<u64>) -> Activ
                         let p = input["file_path"]
                             .as_str()
                             .or(input["notebook_path"].as_str());
-                        match p.map(Path::new) {
-                            Some(p) => {
-                                let abs =
-                                    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                                if let Ok(rel) = abs.strip_prefix(&repo) {
-                                    paths.insert(rel.to_string_lossy().into_owned());
-                                }
+                        match p.map(|p| repo_path(&repo, Path::new(p))) {
+                            Some(Some(rel)) => {
+                                paths.insert(rel);
                             }
+                            Some(None) => {}
                             None => opaque = true,
                         }
                     }
@@ -224,6 +221,26 @@ pub fn turn_activity(transcript: &Path, repo: &Path, from: Option<u64>) -> Activ
     } else {
         Activity::Paths(paths)
     }
+}
+
+/// `path` relative to `repo` (canonical), with `/` between its parts as git writes
+/// paths; `None` when it's outside the repo. A file that's gone is placed by its
+/// directory, so it still matches when the two are spelled differently (a symlink,
+/// or Windows' `\\?\` prefix on canonical paths).
+fn repo_path(repo: &Path, path: &Path) -> Option<String> {
+    let abs = std::fs::canonicalize(path)
+        .ok()
+        .or_else(|| {
+            Some(
+                std::fs::canonicalize(path.parent()?)
+                    .ok()?
+                    .join(path.file_name()?),
+            )
+        })
+        .unwrap_or_else(|| path.to_path_buf());
+    let rel = abs.strip_prefix(repo).ok()?;
+    let parts: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+    Some(parts.join("/"))
 }
 
 /// The agent's final reply this turn: its text after the last tool call. `None` if
@@ -308,7 +325,9 @@ mod tests {
     use super::*;
     use crate::testutil::{self, git};
 
-    /// Paths `--stdin-paths` can't take one per line still get their own hash.
+    /// Paths `--stdin-paths` can't take one per line still get their own hash. Such
+    /// names can't exist on Windows.
+    #[cfg(unix)]
     #[test]
     fn snapshot_hashes_odd_paths() {
         let dir = testutil::repo("odd");
@@ -375,7 +394,9 @@ mod tests {
                 r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{name}","input":{input}}}]}}}}"#
             )
         };
-        let a = repo.join("src/a.rs").display().to_string();
+        // As it appears inside a JSON string: Windows paths have backslashes.
+        let a = repo.join("src").join("a.rs").display().to_string();
+        let a = a.replace('\\', "\\\\");
         let write = |lines: &[String]| std::fs::write(&f, lines.join("\n")).unwrap();
 
         // Earlier turn edited a file; this turn only chatted.

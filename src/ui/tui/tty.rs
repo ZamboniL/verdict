@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Owning the terminal: raw mode and the alternate screen on /dev/tty, and
-//! handing it to $EDITOR for a while.
+//! Owning the terminal: raw mode and the alternate screen on the terminal itself
+//! (/dev/tty, or the Windows console), and handing it to $EDITOR for a while.
 
 use crossterm::event::{
     DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
@@ -14,9 +14,22 @@ use std::io::IsTerminal;
 
 pub(super) type Term = Terminal<CrosstermBackend<File>>;
 
+/// The terminal itself, even when stdin or stdout are redirected: its input side,
+/// or its output side when `write`.
+fn terminal_file(write: bool) -> std::io::Result<File> {
+    let path = match (cfg!(windows), write) {
+        (false, _) => "/dev/tty",
+        (true, false) => "CONIN$",
+        (true, true) => "CONOUT$",
+    };
+    File::options().read(true).write(write).open(path)
+}
+
 pub(super) struct Tty {
     pub term: Term,
     kbd: bool,
+    /// The console's code page before we switched it to UTF-8 (Windows), to put back.
+    codepage: Option<u32>,
 }
 
 impl Tty {
@@ -24,6 +37,7 @@ impl Tty {
         let mut t = Tty {
             term: Self::new_term().map_err(|e| format!("no terminal available: {e}"))?,
             kbd: false,
+            codepage: None,
         };
         t.enter()
             .map_err(|e| format!("could not set up the terminal: {e}"))?;
@@ -31,11 +45,11 @@ impl Tty {
     }
 
     fn new_term() -> std::io::Result<Term> {
-        let out = File::options().read(true).write(true).open("/dev/tty")?;
-        Terminal::new(CrosstermBackend::new(out))
+        Terminal::new(CrosstermBackend::new(terminal_file(true)?))
     }
 
     pub fn enter(&mut self) -> std::io::Result<()> {
+        self.codepage = console::use_utf8();
         terminal::enable_raw_mode()?;
         execute!(
             self.term.backend_mut(),
@@ -70,6 +84,9 @@ impl Tty {
             cursor::Show
         );
         let _ = terminal::disable_raw_mode();
+        if let Some(cp) = self.codepage.take() {
+            console::restore(cp);
+        }
     }
 }
 
@@ -83,7 +100,7 @@ impl Drop for Tty {
 pub(super) fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if let Ok(mut tty) = File::options().write(true).open("/dev/tty") {
+        if let Ok(mut tty) = terminal_file(true) {
             let _ = execute!(
                 tty,
                 DisableMouseCapture,
@@ -96,7 +113,8 @@ pub(super) fn install_panic_hook() {
     }));
 }
 
-/// Edit `text` in $VISUAL / $EDITOR (default vi). An error if the editor failed.
+/// Edit `text` in $VISUAL / $EDITOR (default vi, or notepad on Windows). An error if
+/// the editor failed.
 pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String, String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
@@ -112,19 +130,13 @@ pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String,
         .iter()
         .filter_map(|k| std::env::var(k).ok())
         .find(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "vi".into());
+        .unwrap_or_else(|| if cfg!(windows) { "notepad" } else { "vi" }.into());
     tty.leave();
-    let tty_io = |w: bool| File::options().read(!w).write(w).open("/dev/tty");
     let status = (|| {
-        // Through sh, so EDITOR may carry arguments ("code --wait"), as git allows.
-        std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("{editor} \"$1\""))
-            .arg("sh")
-            .arg(&path)
-            .stdin(tty_io(false)?)
-            .stdout(tty_io(true)?)
-            .stderr(tty_io(true)?)
+        editor_command(&editor, &path)
+            .stdin(terminal_file(false)?)
+            .stdout(terminal_file(true)?)
+            .stderr(terminal_file(true)?)
             .status()
     })();
     let _ = tty.enter();
@@ -135,4 +147,63 @@ pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String,
         Ok(s) => Err(format!("{editor} exited with {s}")),
         Err(e) => Err(format!("could not run {editor}: {e}")),
     }
+}
+
+/// `editor` on `path`, through the shell so the editor may carry arguments
+/// ("code --wait"), as git allows.
+#[cfg(not(windows))]
+fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command {
+    let mut c = std::process::Command::new("sh");
+    c.arg("-c")
+        .arg(format!("{editor} \"$1\""))
+        .arg("sh")
+        .arg(path);
+    c
+}
+
+/// `editor` on `path`, through cmd so the editor may carry arguments. The temp
+/// file's path is ours and quoted; the editor comes from the reviewer's own setting.
+#[cfg(windows)]
+fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = std::process::Command::new("cmd");
+    c.arg("/C")
+        .raw_arg(format!("{editor} \"{}\"", path.display()));
+    c
+}
+
+/// The Windows console shows the bytes it's sent in its code page (437, 1252, ...),
+/// and ours are UTF-8: box-drawing characters would come out as mojibake and push
+/// the rest of the row out of place.
+#[cfg(windows)]
+mod console {
+    const UTF8: u32 = 65001;
+
+    unsafe extern "system" {
+        fn GetConsoleOutputCP() -> u32;
+        fn SetConsoleOutputCP(code_page: u32) -> i32;
+    }
+
+    /// Switch the console to UTF-8; the code page it had, to restore, if it changed.
+    pub fn use_utf8() -> Option<u32> {
+        // SAFETY: plain Win32 calls with no pointers; they fail harmlessly when
+        // there's no console.
+        let old = unsafe { GetConsoleOutputCP() };
+        (old != 0 && old != UTF8 && unsafe { SetConsoleOutputCP(UTF8) } != 0).then_some(old)
+    }
+
+    pub fn restore(code_page: u32) {
+        // SAFETY: as above.
+        unsafe { SetConsoleOutputCP(code_page) };
+    }
+}
+
+/// Terminals elsewhere take UTF-8 as it is.
+#[cfg(not(windows))]
+mod console {
+    pub fn use_utf8() -> Option<u32> {
+        None
+    }
+
+    pub fn restore(_: u32) {}
 }

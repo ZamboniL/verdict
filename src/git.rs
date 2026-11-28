@@ -163,12 +163,36 @@ pub struct Item {
     pub oid: String,
 }
 
+/// `paths` in runs short enough to pass on one command line. Windows caps a whole
+/// command line at 32K characters; Linux allows far more, but the same budget is
+/// plenty there.
+fn arg_chunks<'a>(paths: &'a [&'a str]) -> impl Iterator<Item = &'a [&'a str]> {
+    const BUDGET: usize = 24_000;
+    let mut rest = paths;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut len = 0;
+        let n = rest
+            .iter()
+            .take_while(|p| {
+                len += p.len() + 3; // a space, and quotes if the path needs them
+                len <= BUDGET
+            })
+            .count()
+            .max(1);
+        let (chunk, tail) = rest.split_at(n);
+        rest = tail;
+        Some(chunk)
+    })
+}
+
 /// The entries for `paths` in `rev` ("" is the index), in a few git calls however
 /// many paths there are. Paths that aren't there are left out.
 pub fn items(repo: &Path, rev: &str, paths: &[&str]) -> Result<HashMap<String, Item>> {
     let mut found = HashMap::new();
-    // Pathspecs go on the command line, so keep each call well under its limit.
-    for chunk in paths.chunks(500) {
+    for chunk in arg_chunks(paths) {
         let mut args = vec!["--literal-pathspecs"];
         if rev.is_empty() {
             args.extend(["ls-files", "--stage", "-z", "--"]);
