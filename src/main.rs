@@ -39,6 +39,10 @@ USAGE:
   verdict RANGE [PATH]
                      Review a commit range, feedback only: A..B, A.. (to HEAD), or
                      A...B (from where B branched off A), e.g. HEAD~3.. or main...feature
+  verdict setup      Connect verdict to Claude Code: add its hooks to
+                     ~/.claude/settings.json (--project: this repo's) and install
+                     the skill that teaches the agent `verdict note`
+  verdict skill      Print that skill (instructions for agents)
   verdict hook       Claude Code hook entry point (reads hook JSON on stdin)
                      for UserPromptSubmit, Stop and SessionEnd
   verdict note PATH[:LINE[-END]] SUMMARY [--why TEXT]
@@ -89,6 +93,8 @@ fn main() -> ExitCode {
     match raw.first().map(String::as_str) {
         Some("note") => return notes_cmd::note(&raw[1..]),
         Some("notes") => return notes_cmd::notes(&raw[1..]),
+        Some("setup") => return commands::setup::setup(&raw[1..]),
+        Some("skill") => return commands::setup::skill(&raw[1..]),
         _ => {}
     }
     let mut opts = manual::Opts::default();
