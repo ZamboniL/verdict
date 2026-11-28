@@ -160,6 +160,7 @@ impl<'a> Hook<'a> {
         let cfg = ui::ui_config();
         let choice = ui::choice(flag, &cfg);
         let mut review = review::Review::new(files, cfg.split, git::Source::Worktree);
+        review.auto_split = cfg.auto_split;
         // What the agent said, so the reviewer can read it first.
         review.agent_message = v["last_assistant_message"]
             .as_str()

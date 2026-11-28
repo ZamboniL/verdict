@@ -29,6 +29,8 @@ pub struct UiConfig {
     pub terminal: Vec<String>,
     /// Start in the side-by-side view (`layout = "split"`).
     pub split: bool,
+    /// Side by side when there's room, unified otherwise (`layout = "auto"`).
+    pub auto_split: bool,
     /// Where the hook opens the terminal interface inside tmux.
     pub tmux: TmuxPlace,
 }
@@ -71,6 +73,7 @@ pub fn ui_config() -> UiConfig {
             .and_then(Choice::parse),
         terminal,
         split: ui.get("layout").and_then(|m| m.as_str()) == Some("split"),
+        auto_split: ui.get("layout").and_then(|m| m.as_str()) == Some("auto"),
         tmux: match ui.get("tmux").and_then(|m| m.as_str()) {
             Some("split") => TmuxPlace::Split,
             Some("window") => TmuxPlace::Window,

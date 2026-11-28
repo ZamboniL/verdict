@@ -164,6 +164,8 @@ impl Card<'_> {
 
 impl App {
     pub(super) fn diff_view(&mut self, ui: &mut egui::Ui) {
+        // Room for two columns of about 90 characters of code.
+        self.r.fit_layout(ui.available_width() >= 1400.0);
         if self.r.files.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(

@@ -116,6 +116,8 @@ pub struct Review {
     pub auto_reload: bool,
     /// The pull request this review is posted to on submit (`verdict pr --post`).
     pub github: Option<crate::github::Target>,
+    /// Pick split or unified by the view's width (`layout = "auto"`).
+    pub auto_split: bool,
 }
 
 impl Review {
@@ -140,6 +142,7 @@ impl Review {
             watch: None,
             auto_reload: false,
             github: None,
+            auto_split: false,
             files,
             source,
             flat,
@@ -342,6 +345,7 @@ impl Review {
         new.dirty = self.dirty;
         new.watch = self.watch.take();
         new.auto_reload = self.auto_reload;
+        new.auto_split = self.auto_split;
         // Same folds and selection, by path.
         let path_of = |r: &Review, fi: usize| r.files.get(fi).map(|f| f.path.clone());
         let folded: HashSet<String> = self
@@ -840,7 +844,17 @@ impl Review {
 
     pub fn toggle_split(&mut self) {
         self.split = !self.split;
+        self.auto_split = false;
         self.moved = true;
+    }
+
+    /// With `layout = "auto"`, use the split view when the view is `wide` enough,
+    /// until the reviewer picks a view with `s`.
+    pub fn fit_layout(&mut self, wide: bool) {
+        if self.auto_split && self.split != wide {
+            self.split = wide;
+            self.moved = true;
+        }
     }
 
     // ---- outcome ----------------------------------------------------------

@@ -187,6 +187,7 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
     let cfg = ui::ui_config();
     let choice = ui::choice(flag, &cfg);
     let mut review = review::Review::new(files, cfg.split, source);
+    review.auto_split = cfg.auto_split;
     review.cfg = config::load();
     review.extra_notes = extra_notes;
     if post {

@@ -16,6 +16,8 @@ use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
 
 impl App {
     pub(super) fn draw(&mut self, f: &mut Frame) {
+        // Room for two columns of code next to the file list.
+        self.r.fit_layout(f.area().width >= 170);
         let area = f.area();
         let asked = brief::prompt_line(&self.r, area.width.saturating_sub(12) as usize);
         let [top, mid, bottom] = Layout::vertical([
