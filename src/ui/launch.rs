@@ -158,6 +158,7 @@ fn parse_result(text: &str) -> Result<Option<Outcome>, String> {
     Ok(Some(Outcome {
         message: v["message"].as_str().map(String::from),
         asked: serde_json::from_value(v["asked"].clone()).unwrap_or_default(),
+        github: None,
     }))
 }
 

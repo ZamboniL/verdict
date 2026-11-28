@@ -26,6 +26,8 @@ pub struct Opts {
     pub base: Option<String>,
     /// Follow the diff while the review is open (`--watch`).
     pub watch: bool,
+    /// Post the review to the pull request (`verdict pr N --post`).
+    pub post: bool,
 }
 
 /// Which session a review by hand sends its feedback to.
@@ -97,7 +99,11 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         pathspec,
         base,
         watch,
+        post,
     } = opts;
+    if post && !matches!(input, Input::Pr(_)) {
+        return Err("--post only works with verdict pr".into());
+    }
     let extra_notes = match agent_context.as_deref() {
         None => crate::notes::NoteFile::default(),
         Some(p) => {
@@ -123,8 +129,10 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         return Err("usage: verdict [--staged | RANGE] [PATH]   (see verdict --help)".into());
     }
     let path = Path::new(paths.first().map_or(".", |p| p.as_str()));
+    let mut github = None;
     let (repo, source, files, picked) = match sources::resolve(&input, path, base.as_deref())? {
         Some(r) => {
+            github = r.github;
             if let SessionArg::Id(_) = sess {
                 return Err("--session only works for uncommitted changes".into());
             }
@@ -181,6 +189,11 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
     let mut review = review::Review::new(files, cfg.split, source);
     review.cfg = config::load();
     review.extra_notes = extra_notes;
+    if post {
+        review.github = Some(github.ok_or(
+            "can't tell which GitHub repository the pull request is in; use OWNER/REPO#N",
+        )?);
+    }
     if watch::watchable(&review.source) {
         review.watch = Some(follow);
         review.auto_reload = watch;
@@ -199,6 +212,7 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         None => ui::Mode::Manual,
     };
     review.prepare(&repo);
+    let review_target = review.github.clone();
     let outcome = ui::run(repo.clone(), review, mode, choice, &cfg)?;
     // The review changed files: keep what's left of them as the session's.
     if let (Some((id, _, files)), Some(_)) = (&picked, &outcome) {
@@ -206,9 +220,28 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
             handoff::update(&repo, id, |o| o.track(files, &snap));
         }
     }
+    if let Some(Some(gh)) = outcome.as_ref().map(|o| o.github.as_ref()) {
+        let t = review_target.as_ref().expect("set with --post");
+        match crate::github::post(t, gh) {
+            Ok(url) => eprintln!("verdict: review posted to {}#{} {url}", t.slug, t.number),
+            Err(e) => {
+                eprintln!("verdict: {e}");
+                // Keep the review, so the work isn't lost and can be posted again.
+                let dir = git::git_dir(&repo).unwrap_or_else(|| repo.clone());
+                match crate::github::save_unposted(&dir, t, gh) {
+                    Ok((file, cmd)) => eprintln!(
+                        "verdict: the review is saved in {}; to post it again:\n  {cmd}",
+                        file.display()
+                    ),
+                    Err(e) => eprintln!("verdict: could not save the review: {e}"),
+                }
+            }
+        }
+    }
     let Some(ui::Outcome {
         message: Some(m),
         asked,
+        ..
     }) = outcome
     else {
         return Ok(());

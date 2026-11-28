@@ -87,6 +87,8 @@ pub struct Outcome {
     pub message: Option<String>,
     /// What the review asked for, for the session's next review.
     pub asked: Vec<crate::followup::Asked>,
+    /// The review to post to a pull request.
+    pub github: Option<serde_json::Value>,
 }
 
 impl From<crate::review::Submitted> for Outcome {
@@ -94,6 +96,7 @@ impl From<crate::review::Submitted> for Outcome {
         Outcome {
             message: s.message,
             asked: s.asked,
+            github: s.github,
         }
     }
 }

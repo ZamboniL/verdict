@@ -39,6 +39,8 @@ pub struct Resolved {
     pub repo: PathBuf,
     pub source: Source,
     pub files: Option<Vec<FileDiff>>,
+    /// The pull request, for posting the review to it.
+    pub github: Option<crate::github::Target>,
 }
 
 /// Run a program and return its stdout, or why it failed.
@@ -244,7 +246,11 @@ fn gh_base(repo: &Path, pr: &PrRef) -> Option<String> {
 /// `refs/merge-requests/N/head` (GitLab), so it needs no token for a public
 /// repository and no `gh`. The base is `base` if given, else what `gh` says, else
 /// the remote's default branch.
-pub fn pr(repo: &Path, spec: &str, base: Option<&str>) -> Result<Source, String> {
+pub fn pr(
+    repo: &Path,
+    spec: &str,
+    base: Option<&str>,
+) -> Result<(Source, Option<crate::github::Target>), String> {
     let r = parse_pr(spec)?;
     let all = remotes(repo);
     // The remote for this repository: the one whose URL names it, else origin.
@@ -297,11 +303,25 @@ pub fn pr(repo: &Path, spec: &str, base: Option<&str>) -> Result<Source, String>
         Some(s) => format!("pull request {s}#{}", r.number),
         None => format!("pull request #{}", r.number),
     };
-    Ok(Source::Range {
-        old: String::from_utf8_lossy(&mb).trim().to_owned(),
-        new: head,
-        label,
-    })
+    // Where a review would be posted: the slug given, or the remote's.
+    let slug = r.slug.clone().or_else(|| {
+        all.iter()
+            .find(|(n, _)| *n == remote)
+            .and_then(|(_, u)| slug_of(u))
+    });
+    let github = slug.filter(|_| !gitlab).map(|slug| crate::github::Target {
+        slug,
+        number: r.number,
+        commit: head.clone(),
+    });
+    Ok((
+        Source::Range {
+            old: String::from_utf8_lossy(&mb).trim().to_owned(),
+            new: head,
+            label,
+        },
+        github,
+    ))
 }
 
 /// The remote's default branch name: from `refs/remotes/R/HEAD`, else main or
@@ -352,15 +372,17 @@ pub fn resolve(input: &Input, path: &Path, base: Option<&str>) -> Result<Option<
                 repo,
                 source,
                 files: None,
+                github: None,
             }
         }
         Input::Pr(spec) => {
             let repo = need_repo()?;
-            let source = pr(&repo, spec, base)?;
+            let (source, github) = pr(&repo, spec, base)?;
             Resolved {
                 repo,
                 source,
                 files: None,
+                github,
             }
         }
         Input::Patch(file) => {
@@ -380,6 +402,7 @@ pub fn resolve(input: &Input, path: &Path, base: Option<&str>) -> Result<Option<
                 source: Source::Patch {
                     label: format!("{name} (difftool)"),
                 },
+                github: None,
             }
         }
         Input::Jj(rev) => {
@@ -395,6 +418,7 @@ pub fn resolve(input: &Input, path: &Path, base: Option<&str>) -> Result<Option<
                 })?),
                 repo,
                 source: Source::Patch { label },
+                github: None,
             }
         }
     }))
@@ -411,6 +435,7 @@ fn patch_text(path: &Path, text: &str, label: String) -> Result<Resolved, String
         repo,
         source: Source::Patch { label },
         files: Some(files),
+        github: None,
     })
 }
 
@@ -672,7 +697,9 @@ mod tests {
         git(&up, &["checkout", "-q", "main"]);
         let me = testutil::temp_dir("pr-me");
         git(&me, &["clone", "-q", up.to_str().unwrap(), "."]);
-        let s = pr(&me, "1", Some("main")).unwrap();
+        let (s, target) = pr(&me, "1", Some("main")).unwrap();
+        // A local path isn't a GitHub repository: nowhere to post a review.
+        assert_eq!(target, None);
         let files = diff::load(&me, &s, None).unwrap();
         assert_eq!(files[0].new, ["feature\n"]);
         assert_eq!(s.describe(), "pull request #1");

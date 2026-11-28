@@ -21,6 +21,8 @@ pub struct Submitted {
     pub message: Option<String>,
     /// What the review asked for, to show again in the next review of the session.
     pub asked: Vec<Asked>,
+    /// The review to post to the pull request, when it goes to one.
+    pub github: Option<serde_json::Value>,
 }
 
 /// What the interface should do after an action.
@@ -112,6 +114,8 @@ pub struct Review {
     pub watch: Option<crate::watch::Watch>,
     /// Reload when the diff changes; without it a reload only happens on request.
     pub auto_reload: bool,
+    /// The pull request this review is posted to on submit (`verdict pr --post`).
+    pub github: Option<crate::github::Target>,
 }
 
 impl Review {
@@ -135,6 +139,7 @@ impl Review {
             live: None,
             watch: None,
             auto_reload: false,
+            github: None,
             files,
             source,
             flat,
@@ -909,6 +914,10 @@ impl Review {
         Ok(Submitted {
             message: diff::feedback_with(&self.files, &self.general, &self.source, &extra),
             asked: followup::collect(&self.files, &self.general),
+            github: self
+                .github
+                .as_ref()
+                .and_then(|t| crate::github::review(&self.files, &self.general, t)),
         })
     }
 }

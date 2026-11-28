@@ -7,6 +7,7 @@ mod diff;
 mod draft;
 mod followup;
 mod git;
+mod github;
 mod handoff;
 mod highlight;
 mod langs;
@@ -46,10 +47,13 @@ USAGE:
                      the skill that teaches the agent `verdict note`
   verdict skill      Print that skill (instructions for agents)
   verdict show [REV] Review one commit against its parent (default HEAD), feedback only
-  verdict pr N|OWNER/REPO#N|URL [--base BRANCH]
+  verdict stash [N]  Review a stash entry (default the latest), feedback only
+  verdict pr N|OWNER/REPO#N|URL [--base BRANCH] [--post]
                      Review a GitHub pull request (or GitLab merge request): fetches
                      its head with plain git, no token or gh needed, and diffs it
-                     from where it left its base. Feedback only
+                     from where it left its base. Feedback only, or with --post
+                     posted to the pull request as a review (with gh): line
+                     comments, and changes requested when you rejected something
   verdict patch [FILE|-]
                      Review a patch file, or one piped in. Feedback only
   verdict pager      Git's pager: `git config --global core.pager \"verdict pager\"`
@@ -147,6 +151,8 @@ fn main() -> ExitCode {
                 Ok(p) => opts.agent_context = Some(p),
                 Err(c) => return c,
             }
+        } else if a == "--post" {
+            opts.post = true;
         } else if a == "--watch" || a == "-w" {
             opts.watch = true;
         } else if a == "--base" {
@@ -184,11 +190,16 @@ fn main() -> ExitCode {
             }
         }
         Some("init") => info::init(),
-        Some(cmd @ ("show" | "patch" | "jj" | "pr" | "difftool" | "pager")) => {
+        Some(cmd @ ("show" | "stash" | "patch" | "jj" | "pr" | "difftool" | "pager")) => {
             let rest = &args[1..];
             let one = rest.first().cloned();
             opts.input = match cmd {
                 "show" => Input::Show(one.unwrap_or_else(|| "HEAD".into())),
+                "stash" => Input::Show(match one {
+                    Some(n) if n.chars().all(|c| c.is_ascii_digit()) => format!("stash@{{{n}}}"),
+                    Some(r) => r,
+                    None => "stash@{0}".into(),
+                }),
                 "patch" => Input::Patch(one),
                 "jj" => Input::Jj(one),
                 "pr" => match one {
