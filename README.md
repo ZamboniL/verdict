@@ -17,7 +17,7 @@ next instruction. It runs as a native window or in your terminal.
 Download the archive for your system from the
 [releases page](https://github.com/ZamboniL/verdict/releases), unpack it, and put
 `verdict` on your `PATH`. To build it from source instead, see
-[Install](https://zambonil.github.io/verdict/docs/install.html#build-from-source).
+[Install](https://zambonil.github.io/verdict/docs/install/#build-from-source).
 
 Then connect it to Claude Code:
 
@@ -30,20 +30,20 @@ hand.
 
 ## Documentation
 
-The [verdict book](https://zambonil.github.io/verdict/docs/) has everything
+The [documentation](https://zambonil.github.io/verdict/docs/) has everything
 else:
 
-- [Install](https://zambonil.github.io/verdict/docs/install.html), including
+- [Install](https://zambonil.github.io/verdict/docs/install/), including
   platform notes for Linux, WSL2, macOS and Windows
-- [Your first review](https://zambonil.github.io/verdict/docs/quick-start.html)
-- [Set up Claude Code](https://zambonil.github.io/verdict/docs/claude-code.html)
-- [Reviewing a change](https://zambonil.github.io/verdict/docs/reviewing.html)
-  and the [keys](https://zambonil.github.io/verdict/docs/keys.html)
-- [Configuration](https://zambonil.github.io/verdict/docs/configuration.html)
-- [Command line](https://zambonil.github.io/verdict/docs/cli.html)
-- [Troubleshooting](https://zambonil.github.io/verdict/docs/troubleshooting.html)
+- [Your first review](https://zambonil.github.io/verdict/docs/quick-start/)
+- [Set up Claude Code](https://zambonil.github.io/verdict/docs/claude-code/)
+- [Reviewing a change](https://zambonil.github.io/verdict/docs/reviewing/)
+  and the [keys](https://zambonil.github.io/verdict/docs/keys/)
+- [Configuration](https://zambonil.github.io/verdict/docs/configuration/)
+- [Command line](https://zambonil.github.io/verdict/docs/cli/)
+- [Troubleshooting](https://zambonil.github.io/verdict/docs/troubleshooting/)
 
-The book's source is in [`docs/src`](docs/src).
+The docs' source is in [`site/src/content/docs`](site/src/content/docs), part of the Astro site in [`site/`](site).
 
 ## Contributing
 

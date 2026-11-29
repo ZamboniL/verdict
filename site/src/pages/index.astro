@@ -1,0 +1,400 @@
+---
+import { Image } from 'astro:assets';
+import Site from '../layouts/Site.astro';
+import CopyCommand from '../components/CopyCommand.astro';
+import agentNotes from '../content/docs/images/agent-notes.png';
+import turn from '../content/docs/images/turn.png';
+import split from '../content/docs/images/split.png';
+import tuiDemo from '../content/docs/images/tui-demo.svg';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const docs = (page = '') => `${base}/docs/${page ? `${page}/` : ''}`;
+const repo = 'https://github.com/ZamboniL/verdict';
+
+const flags = [
+	{ name: 'possible secret', sev: 'high' },
+	{ name: 'test removed', sev: 'high' },
+	{ name: 'assertions removed', sev: 'high' },
+	{ name: 'error swallowed', sev: 'high' },
+	{ name: 'dependencies changed', sev: 'medium' },
+	{ name: 'callers not updated', sev: 'medium' },
+	{ name: 'not named in your prompt', sev: 'medium' },
+	{ name: 'debug output', sev: 'low' },
+	{ name: 'TODO left', sev: 'low' },
+];
+
+const sources = [
+	['verdict', 'uncommitted changes'],
+	['verdict --staged', "what's staged"],
+	['verdict main...feature', 'a branch'],
+	['verdict show HEAD~2', 'one commit'],
+	['verdict stash', 'a stash entry'],
+	['verdict pr 123 --post', 'review a PR, post it back'],
+	['verdict patch fix.diff', 'any patch'],
+	['verdict jj @-', 'a Jujutsu revision'],
+];
+
+const feedback = `<span class="c-head"># Code review of your changes</span>
+
+Summary: 1 approved, 1 rejected, 0 edited by reviewer,
+0 commented, 1 asked about, 0 not reviewed yet.
+
+<span class="c-head">## Rejected (reverted in the working tree)</span>
+
+<span class="c-head">### \`src/limiter.rs\` (1 of 2 hunks)</span>
+
+<span class="c-dim">\`\`\`diff</span>
+     pub fn try_acquire(&amp;mut self) -&gt; bool {
+<span class="c-add">+        println!("acquire: {} tokens left", self.tokens);</span>
+         self.refill();
+<span class="c-dim">\`\`\`</span>
+
+<b>**Why it was rejected:**</b> Remove the debug println,
+use the tracing crate if you need logs here.
+
+<span class="c-head">## Questions</span>
+
+<b>**Question:**</b> Why milliseconds rather than the
+Duration itself?`;
+
+const compare = [
+	['Decisions change git', 'stage, revert, edit', 'notes only', '—'],
+	['Feedback reaches the agent by itself', 'hooks, resume, queue', 'agent polls a session', '—'],
+	['Agent notes on hunks', "live, Hunk's format too", 'live', '—'],
+	["Checks on the agent's work", 'tests, risk flags, scope', '—', '—'],
+	['Memory across rounds', 'follow-ups, rules', '—', '—'],
+	['Pull requests', 'review and post back', 'view', '—'],
+	['Git pager, difftool, jj', 'yes', 'yes, plus Sapling', 'pager'],
+	['Native window', 'yes', 'terminal + browser', 'terminal'],
+];
+---
+
+<Site
+	title="verdict: review AI-written code, hunk by hunk"
+	description="verdict opens when your coding agent finishes a turn. Approve, reject, edit or ask about each hunk. Decisions are real git operations, and your review becomes the agent's next instruction."
+>
+	<!-- Hero -->
+	<section class="hero">
+		<div class="hero-grid" aria-hidden="true"></div>
+		<div class="hero-glow" aria-hidden="true"></div>
+		<div class="wrap hero-in">
+			<a class="pill" href={repo}>
+				<span class="pill-dot"></span>
+				Open source · one Rust binary · Linux, macOS, Windows
+				<span class="pill-arrow">→</span>
+			</a>
+			<h1>
+				Review the agent's work{' '}
+				<span class="grad">hunk by hunk.</span>
+			</h1>
+			<p class="lede">
+				verdict opens when your coding agent finishes a turn. Approve, reject, edit or ask about each
+				hunk. Your decisions are real git operations, and your review goes back to the session that
+				wrote the code as its next instruction.
+			</p>
+			<div class="cta">
+				<a class="btn btn-solid" href={docs('install')}>Get started <span aria-hidden="true">→</span></a>
+				<a class="btn btn-ghost" href={docs()}>Read the docs</a>
+			</div>
+			<CopyCommand
+				lines={['cargo install --git https://github.com/ZamboniL/verdict', 'verdict setup']}
+				comments={['', '# hooks + agent skill for Claude Code']}
+			/>
+			<p class="hero-note">
+				Or grab a <a href={`${repo}/releases`}>prebuilt binary</a> for Linux, macOS or Windows.
+			</p>
+		</div>
+		<div class="wrap">
+			<figure class="window hero-shot">
+				<div class="window-bar">
+					<span></span><span></span><span></span>
+					<p>verdict · ratelimit</p>
+				</div>
+				<Image
+					src={agentNotes}
+					alt="verdict reviewing a change: the agent's notes over its hunks, a debug println rejected with a reason"
+					loading="eager"
+					widths={[640, 1280]}
+					sizes="(max-width: 1100px) 100vw, 1100px"
+				/>
+			</figure>
+		</div>
+	</section>
+
+	<!-- Works with -->
+	<section class="strip">
+		<div class="wrap strip-in">
+			<p>Works with</p>
+			<ul>
+				<li>Claude Code</li>
+				<li>git</li>
+				<li>GitHub pull requests</li>
+				<li>Jujutsu</li>
+				<li>any agent, by copy and paste</li>
+			</ul>
+		</div>
+	</section>
+
+	<!-- The loop -->
+	<section class="section">
+		<div class="wrap">
+			<div class="section-head">
+				<p class="kicker">The loop</p>
+				<h2>Your verdict becomes the next prompt.</h2>
+				<p>
+					With the Claude Code hooks set up, nobody has to copy anything. The agent stops, you
+					review, and it picks up from what you said.
+				</p>
+			</div>
+			<ol class="loop">
+				<li>
+					<span class="step">01</span>
+					<h3>The agent works</h3>
+					<p>It explains as it goes. Notes show up in an open review within a second.</p>
+					<pre class="mini"><code><span class="c-dim">$</span> verdict note src/limiter.rs:30-33 \
+    <span class="c-str">"Refill by elapsed time"</span></code></pre>
+				</li>
+				<li>
+					<span class="step">02</span>
+					<h3>It stops, verdict opens</h3>
+					<p>
+						Only the files that session changed, next to your prompt and the tests it ran after its
+						last edit.
+					</p>
+					<div class="mini mini-files">
+						<div><span class="m">M</span>Cargo.toml <span class="tag tag-amber">dependency</span></div>
+						<div><span class="m">M</span>src/limiter.rs <span class="tag tag-red">debug output</span></div>
+					</div>
+				</li>
+				<li>
+					<span class="step">03</span>
+					<h3>You decide</h3>
+					<p>
+						Approve stages. Reject reverts. Edit applies your version. Nothing touches disk until
+						you submit.
+					</p>
+					<div class="mini mini-keys">
+						<span class="k k-green">✓ approve</span>
+						<span class="k k-red">✕ reject</span>
+						<span class="k k-blue">✎ edit</span>
+						<span class="k k-violet">? ask</span>
+						<span class="k k-amber">✉ comment</span>
+					</div>
+				</li>
+				<li>
+					<span class="step">04</span>
+					<h3>The agent continues</h3>
+					<p>
+						Your review is its next instruction. Next round, your words show over the hunk that
+						answers them.
+					</p>
+					<pre class="mini"><code><span class="c-head"># Code review of your changes</span>
+Summary: 1 approved, 1 rejected,
+1 asked about…</code></pre>
+				</li>
+			</ol>
+		</div>
+	</section>
+
+	<!-- Feedback -->
+	<section class="section section-split">
+		<div class="wrap split">
+			<div class="split-text">
+				<p class="kicker">What the agent receives</p>
+				<h2>The code and your words, together.</h2>
+				<p>
+					When you submit, verdict writes one Markdown message for the agent. Every rejection,
+					question and comment comes with the hunk it was about, so the agent never has to guess
+					which line you meant.
+				</p>
+				<p>
+					Approved hunks are already staged. Rejected ones are already reverted. If you only
+					approved, there's no message, and the agent finishes its turn.
+				</p>
+				<a class="more" href={docs('feedback')}>See the full message format →</a>
+			</div>
+			<div class="code-card">
+				<div class="code-card-bar"><span>.git/verdict-feedback.md</span></div>
+				<pre><code set:html={feedback} /></pre>
+			</div>
+		</div>
+	</section>
+
+	<!-- Bento -->
+	<section class="section">
+		<div class="wrap">
+			<div class="section-head">
+				<p class="kicker">Built for judging</p>
+				<h2>Reading a diff is easy. Trusting it is the work.</h2>
+				<p>
+					verdict puts the agent's own account of its change next to checks it can't talk its way
+					around.
+				</p>
+			</div>
+
+			<div class="bento">
+				<article class="card card-wide">
+					<div class="card-text">
+						<h3>Did it check its work?</h3>
+						<p>
+							verdict reads the session's transcript. It shows your prompt, every test, build and
+							lint the agent ran, and a warning when it edited files after the last passing run.
+						</p>
+						<div class="status-list">
+							<span class="status status-green">test passed</span>
+							<span class="status status-amber">edited after last test</span>
+							<span class="status status-red">no tests or builds run</span>
+						</div>
+						<a class="more" href={docs('turn')}>Judging the turn →</a>
+					</div>
+					<div class="card-media">
+						<Image src={turn} alt="The turn panel, with the agent's summary of its change" widths={[640, 1280]} sizes="(max-width: 900px) 100vw, 640px" />
+					</div>
+				</article>
+
+				<article class="card">
+					<h3>Risk flags on the usual mistakes</h3>
+					<p>Patterns from per-language packs point you at code worth a second look. They never go to the agent.</p>
+					<ul class="flags">
+						{flags.map((f) => <li class={`flag flag-${f.sev}`}>{f.name}</li>)}
+					</ul>
+					<a class="more" href={docs('risk-flags')}>All the flags →</a>
+				</article>
+
+				<article class="card">
+					<h3>Decisions are git</h3>
+					<p>
+						The index is the approved state. No database, and an unsubmitted review survives a crash.
+					</p>
+					<pre class="mini mini-term"><code><span class="c-dim">$</span> git diff --cached
+<span class="c-dim"># everything you approved</span>
+<span class="c-dim">$</span> git diff
+<span class="c-dim"># everything still in review</span></code></pre>
+					<a class="more" href={docs('how-it-works')}>Reviews and the git index →</a>
+				</article>
+
+				<article class="card">
+					<h3>Memory across rounds</h3>
+					<p>
+						Earlier feedback reappears over the hunk that answers it, ignored notes are listed, and a
+						comment can become a lasting rule in <code>CLAUDE.md</code>.
+					</p>
+					<a class="more" href={docs('sessions')}>Sessions and turns →</a>
+				</article>
+
+				<article class="card">
+					<h3>Watch mode</h3>
+					<p>
+						<code>verdict --watch</code> follows the agent while it works. New hunks arrive, and your decisions on
+						unchanged ones stay put.
+					</p>
+					<a class="more" href={docs('watch')}>Watch mode →</a>
+				</article>
+
+				<article class="card">
+					<h3>Agent notes</h3>
+					<p>
+						The agent's rationale and confidence sit over its hunks. Reading a note costs less than
+						reverse-engineering intent.
+					</p>
+					<a class="more" href={docs('agent-notes')}>Agent notes →</a>
+				</article>
+
+				<article class="card">
+					<h3>Your own checks</h3>
+					<p>
+						Set <code>checks</code> in the config and verdict runs those commands on the agent's version while
+						you review. Failures go in the feedback if you send any.
+					</p>
+					<a class="more" href={`${docs('configuration')}#checks`}>The checks option →</a>
+				</article>
+
+				<article class="card card-wide card-reverse">
+					<div class="card-text">
+						<h3>A window or your terminal</h3>
+						<p>
+							The same review, with the same keys, in a native window or a terminal UI that works
+							over SSH and in tmux. Syntax highlighting uses VS Code grammars and themes, and split
+							view puts old and new side by side.
+						</p>
+						<a class="more" href={docs('reviewing')}>Reviewing a change →</a>
+					</div>
+					<div class="card-media card-media-stack">
+						<Image src={split} alt="verdict's window in split view, old and new side by side" widths={[640, 1280]} sizes="(max-width: 900px) 100vw, 640px" />
+						<img src={tuiDemo.src} alt="verdict's terminal interface reviewing a change" loading="lazy" class="tui" />
+					</div>
+				</article>
+			</div>
+		</div>
+	</section>
+
+	<!-- Sources -->
+	<section class="section section-split">
+		<div class="wrap split">
+			<div class="split-text">
+				<p class="kicker">Diffs from anywhere</p>
+				<h2>Any diff, not just the agent's.</h2>
+				<p>
+					Staged changes, branches, commits, stashes, patches and Jujutsu revisions all open in the
+					same review, with the same checks. Review a pull request and post it straight back to
+					GitHub, or make verdict your git pager.
+				</p>
+				<a class="more" href={docs('sources')}>Commits, ranges and stashes →</a>
+			</div>
+			<div class="code-card term">
+				<div class="code-card-bar"><span>zsh</span></div>
+				<pre><code>{sources.map(([cmd, note]) => (
+					<span class="row"><span class="c-dim">$ </span>{cmd}<span class="c-dim pad"># {note}</span>{'\n'}</span>
+				))}<span class="row"><span class="c-dim">$ </span>git config core.pager <span class="c-str">"verdict pager"</span></span></code></pre>
+			</div>
+		</div>
+	</section>
+
+	<!-- Compare -->
+	<section class="section">
+		<div class="wrap">
+			<div class="section-head">
+				<p class="kicker">Compared</p>
+				<h2>A viewer, or a review loop?</h2>
+				<p>Diff viewers make a change easier to read. verdict makes reading it count.</p>
+			</div>
+			<div class="table-wrap">
+				<table class="compare">
+					<thead>
+						<tr><th></th><th class="us">verdict</th><th>Hunk</th><th>delta / difftastic</th></tr>
+					</thead>
+					<tbody>
+						{compare.map(([row, us, hunk, delta]) => (
+							<tr>
+								<td>{row}</td>
+								<td class="us yes">{us}</td>
+								<td class={hunk === '—' || hunk === 'notes only' || hunk === 'agent polls a session' ? 'no' : 'yes'}>{hunk}</td>
+								<td class={delta === '—' ? 'no' : 'yes'}>{delta}</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			</div>
+			<a class="more center" href={docs('other-tools')}>verdict with other tools →</a>
+		</div>
+	</section>
+
+	<!-- Final CTA -->
+	<section class="final">
+		<div class="hero-grid" aria-hidden="true"></div>
+		<div class="wrap final-in">
+			<h2>Two commands to a closed loop.</h2>
+			<p>
+				Works standalone with any agent too: the feedback prints, ready to paste.
+			</p>
+			<CopyCommand
+				lines={['cargo install --git https://github.com/ZamboniL/verdict', 'verdict setup']}
+				comments={['', '']}
+			/>
+			<div class="cta">
+				<a class="btn btn-solid" href={docs('quick-start')}>Your first review <span aria-hidden="true">→</span></a>
+				<a class="btn btn-ghost" href={`${repo}/releases`}>Download a binary</a>
+			</div>
+		</div>
+	</section>
+</Site>

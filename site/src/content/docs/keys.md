@@ -1,0 +1,85 @@
+---
+title: "Keys"
+slug: docs/keys
+---
+
+The window and the terminal share their keys. Keys that only work in one of them
+say so in the last column. Every action in the window also has a button, and `?`
+in the terminal shows the key list. On macOS, `Cmd` works in place of `Ctrl`.
+
+## Moving
+
+| Key | Does | Where |
+|---|---|---|
+| `j` / `k`, `↓` / `↑` | next / previous hunk | |
+| `]` / `[`, `Tab` / `Shift+Tab` | next / previous file | |
+| `g` / `G`, `Home` / `End` | first / last hunk | |
+| `n` | next undecided hunk | |
+| `}` / `{` | next / previous hunk with an agent note | |
+| `h` / `l`, `←` / `→` | scroll sideways | terminal |
+| `0` | scroll back to the start of the lines | terminal |
+| `Ctrl+D` / `Ctrl+U`, `PageDown` / `PageUp` | scroll half a page | terminal |
+
+## Deciding
+
+| Key | Does | Where |
+|---|---|---|
+| `a` | approve the hunk (stage it) | |
+| `r` | reject the hunk (revert it) and give a reason | |
+| `e` | edit the hunk | |
+| `c` | comment on the hunk | |
+| `w` | ask about the hunk: the agent answers, and the code stays | |
+| `x` | clear the hunk's decision | |
+| `A` / `R` / `C` | approve / reject / comment on the whole file | |
+| `z` | approve the undecided hunks of lockfiles and generated files | |
+| `Ctrl+A` | approve every undecided hunk | |
+| `!` | turn the hunk's reason, comment or question into a project rule | |
+| `Enter`, `i` | write or change the reason, comment or question on the hunk or file | terminal |
+| `m` | write the general message to the agent | terminal |
+
+Pressing the key of a hunk's current decision clears it.
+
+## Commenting on lines
+
+| Key | Does | Where |
+|---|---|---|
+| `v` | start or leave line mode | |
+| click a line number | start line mode on that line | |
+| Shift+click a line number | pick a range of lines | |
+| `j` / `k`, `↓` / `↑` | move to the next / previous line, across hunks | in line mode |
+| `J` / `K` | extend the picked lines down / up | in line mode |
+| `c`, `i`, `Enter` | comment on the picked lines | in line mode |
+| `Esc` | leave line mode | in line mode |
+
+## Views
+
+| Key | Does | Where |
+|---|---|---|
+| `f` | show the whole file, including unchanged lines between hunks | |
+| `s` | switch between the unified and split views | |
+| `Space` | fold or unfold the file | |
+| `t` | open the turn panel: your prompt, the agent's checks and its last message | |
+| `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks | |
+| `?` | show the keys | terminal |
+
+## Submitting and leaving
+
+| Key | Does | Where |
+|---|---|---|
+| `Ctrl+Enter`, `Ctrl+S` | submit | |
+| `S` | submit, after a confirmation | terminal |
+| `q`, `Ctrl+C` | leave without applying anything (asks first if you've decided anything) | terminal |
+
+## In a text box
+
+| Key | Does | Where |
+|---|---|---|
+| `Esc` | leave the text box | window |
+| `Enter` | save the text | terminal |
+| `Esc` | cancel | terminal |
+| `Alt+Enter`, `Shift+Enter`, `Ctrl+J` | start a new line | terminal |
+| `Ctrl+R` | put the next saved reason in the box | terminal |
+| `Ctrl+O` | move the text to your editor | terminal |
+| `Ctrl+A` / `Ctrl+E` | go to the start / end | terminal |
+| `Ctrl+U` / `Ctrl+K` | delete to the start / end | terminal |
+| `Ctrl+W` | delete the word before the cursor | terminal |

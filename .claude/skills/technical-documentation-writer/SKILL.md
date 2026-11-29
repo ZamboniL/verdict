@@ -1,12 +1,16 @@
 ---
 name: technical-documentation-writer
-description: Style guide and checklist for writing verdict's documentation. Use every time you create or edit anything under docs/ (the mdBook in docs/src/), README.md or CONTRIBUTING.md, including small edits that keep the docs in step with a code change (a new flag, key, config option, command, language pack or feedback-message change).
+description: Style guide and checklist for writing verdict's documentation. Use every time you create or edit anything under site/src/content/docs/ (the Starlight docs in the Astro site), the landing page in site/src/pages/, README.md or CONTRIBUTING.md, including small edits that keep the docs in step with a code change (a new flag, key, config option, command, language pack or feedback-message change).
 ---
 
 # Technical documentation writer
 
-verdict's docs are an mdBook in `docs/src/` (the table of contents is
-`docs/src/SUMMARY.md`), plus `README.md` and `CONTRIBUTING.md`. Read this before
+verdict's docs are Markdown pages in `site/src/content/docs/`, built by
+Starlight as part of the Astro site in `site/` (the sidebar is in
+`site/astro.config.mjs`), plus `README.md` and `CONTRIBUTING.md`. Each page's
+title lives in its frontmatter, not in a `#` heading, next to
+`slug: docs/<file name>`, which serves the page under `/docs/`. Link between pages by file
+name (`[Keys](keys.md)`); the build turns those links into site URLs. Read this before
 writing any of them.
 
 **Don't copy the style of the existing pages.** Many of them were written by an
@@ -98,9 +102,10 @@ a colleague explaining the tool at their desk.
   "Line comments: precision feedback".
 - **Keep code fences tagged** (`sh`, `toml`, `json`). Leave the output untagged
   or tag it `text`.
-- **Update `SUMMARY.md`** when you add, rename or remove a page.
+- **Update the sidebar in `site/astro.config.mjs`** when you add, rename or
+  remove a page.
 - **When you change a flag, key, option, command, language pack or the feedback
-  message,** update the README, the matching `docs/src/` page and the `--help`
+  message,** update the README, the matching `site/src/content/docs/` page and the `--help`
   text in the same change (CLAUDE.md requires this).
 
 ## DON'T (common AI pitfalls)
@@ -215,6 +220,6 @@ The notes above only show the shape.)
    em-dashes in prose.
 3. Check every command, flag, key and path against the code or `--help`.
 4. Make sure each fact lives on one page and is linked from the others.
-5. If you added or renamed a page, update `SUMMARY.md`.
-6. If the book changed, run `mdbook build docs` if `mdbook` is installed, and
-   fix any broken links it reports.
+5. If you added or renamed a page, update the sidebar in `site/astro.config.mjs`.
+6. If the docs changed, run `pnpm build` in `site/` (after `pnpm install`), and
+   fix any broken links or anchors it reports.

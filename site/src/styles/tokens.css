@@ -1,0 +1,58 @@
+/* Colors and type shared by the landing page and the docs. The docs map these
+   onto Starlight's variables in docs.css. `data-theme` is set by the same inline
+   script Starlight uses, so both halves of the site follow one theme choice. */
+:root {
+	--font-sans: 'Geist Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--font-mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+	--bg: #0a0a0a;
+	--bg-raised: #111111;
+	--bg-card: #141414;
+	--bg-hover: #1c1c1c;
+	--line: #262626;
+	--line-strong: #3a3a3a;
+	--fg: #ededed;
+	--fg-dim: #a1a1a1;
+	--fg-faint: #6e6e6e;
+
+	--accent: #8b9cff;
+	--accent-strong: #aab6ff;
+	--accent-soft: rgb(139 156 255 / 0.14);
+	--green: #4cc38a;
+	--green-soft: rgb(76 195 138 / 0.14);
+	--red: #f16a6a;
+	--red-soft: rgb(241 106 106 / 0.14);
+	--amber: #f0b443;
+	--amber-soft: rgb(240 180 67 / 0.14);
+	--teal: #4fd1c5;
+
+	--radius: 12px;
+	--shadow: 0 0 0 1px var(--line), 0 24px 60px -24px rgb(0 0 0 / 0.6);
+	color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+	--bg: #ffffff;
+	--bg-raised: #fafafa;
+	--bg-card: #ffffff;
+	--bg-hover: #f4f4f5;
+	--line: #e8e8e8;
+	--line-strong: #d4d4d4;
+	--fg: #171717;
+	--fg-dim: #5e5e5e;
+	--fg-faint: #8f8f8f;
+
+	--accent: #4f5fd6;
+	--accent-strong: #3a48b8;
+	--accent-soft: rgb(79 95 214 / 0.1);
+	--green: #18864f;
+	--green-soft: rgb(24 134 79 / 0.1);
+	--red: #c9373f;
+	--red-soft: rgb(201 55 63 / 0.09);
+	--amber: #a86b00;
+	--amber-soft: rgb(168 107 0 / 0.1);
+	--teal: #0f7f75;
+
+	--shadow: 0 0 0 1px var(--line), 0 24px 60px -28px rgb(0 0 0 / 0.18);
+	color-scheme: light;
+}

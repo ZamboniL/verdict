@@ -18,7 +18,7 @@ describes how the code is laid out and the rules that keep it that way.
   fails, fix it or say so; don't end the turn on a stale binary silently.
 - **Keep the docs in step with the code.** A change to a flag, key, config option,
   command, language pack or the feedback message also updates the README, the
-  matching page in `docs/src/`, and the `--help` text.
+  matching page in `site/src/content/docs/`, and the `--help` text.
 
 ## Checks
 

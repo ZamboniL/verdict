@@ -3,7 +3,7 @@
 Bug reports, fixes, docs and new features are all welcome. This file is for
 contributors: how to report a problem, how the code is laid out, the rules that
 keep it that way, and what a pull request needs. How to use verdict is in the
-[book](https://zambonil.github.io/verdict/docs/).
+[docs](https://zambonil.github.io/verdict/docs/).
 
 ## Reporting a bug
 
@@ -68,7 +68,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/store.rs` | where verdict keeps its state (`.git/verdict`), written atomically |
 | `src/config.rs` | the `[review]` table of `config.toml` |
 | `src/risk.rs` | the risk flags, and the checks that hold for any file (secrets, TODO markers, paths, deletions, callers) |
-| `src/packs/` | the language packs, one TOML file per language. `mod.rs` reads them, and each must be listed in its `BUILTIN`. The format is in [docs/src/language-packs.md](docs/src/language-packs.md). |
+| `src/packs/` | the language packs, one TOML file per language. `mod.rs` reads them, and each must be listed in its `BUILTIN`. The format is in [language-packs.md](site/src/content/docs/language-packs.md). |
 | `src/highlight.rs` | the language and theme registry, and user grammars, themes and extensions |
 | `src/langs.rs` | which file gets which grammar, beyond what giallo knows |
 | `src/tm.rs` | reading TextMate grammars and VS Code themes |
@@ -85,7 +85,7 @@ when it isn't the `verdict` on your `PATH`.
   in one interface needs a good reason, written in the pull request.
 - Keys are the same in both interfaces. The bindings and their help live in
   `ui/keys.rs`, and both interfaces build their help from it. A new or changed
-  key goes there, in [docs/src/keys.md](docs/src/keys.md), and in the terminal's
+  key goes there, in [keys.md](site/src/content/docs/keys.md), and in the terminal's
   hint bar (`ui/tui/draw.rs`).
 - Git goes through `git.rs`, which calls the `git` CLI. Don't add libgit2 or
   another git library.
@@ -142,7 +142,7 @@ Also:
   short recording.
 - Keep the docs in step. A change to a flag, key, config option, command,
   language pack or the feedback message also updates the matching page in
-  `docs/src/`, and the `--help` text in `src/main.rs` or the command's own file.
+  `site/src/content/docs/`, and the `--help` text in `src/main.rs` or the command's own file.
   Follow the style guide in
   [`.claude/skills/technical-documentation-writer/SKILL.md`](.claude/skills/technical-documentation-writer/SKILL.md).
 
@@ -180,16 +180,28 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ## Docs and site
 
-The documentation is an mdBook in `docs/`, and `docs/src/SUMMARY.md` lists its
-pages. `site/` is the landing page, in plain HTML and CSS. To preview both:
+The website is an [Astro](https://astro.build) app in `site/`. The landing page
+is `site/src/pages/index.astro`, and the documentation is a
+[Starlight](https://starlight.astro.build) section under `/docs/`. Each doc page
+is a Markdown file in `site/src/content/docs/`, with its title in the
+frontmatter. Each page also sets `slug: docs/<file name>` (`slug: docs` for
+`index.md`), which puts it under `/docs/` so the landing page can keep the site
+root. The sidebar is listed in `site/astro.config.mjs`. Doc pages link
+to each other by file name (`[Keys](keys.md#deciding)`), the way they
+read on GitHub, and the build turns those links into site URLs. Images go in
+`site/src/content/docs/images/`.
+
+You need Node.js 22.23 or later and pnpm. To preview the site with live reload:
 
 ```sh
-cargo install mdbook
-mdbook build docs        # writes site/docs
-xdg-open site/index.html # or open, on macOS
+cd site
+pnpm install
+pnpm dev                 # http://localhost:4321/verdict/
 ```
 
-The pages workflow publishes `site/` when `docs/` or `site/` change.
+`pnpm build` writes the static site to `site/dist/` and fails on a broken
+internal link or anchor. The pages workflow builds and publishes the site when
+`site/` changes.
 
 ## Releasing
 
@@ -242,7 +254,7 @@ What happens:
 
 | Step | Does |
 |---|---|
-| `a`, `j`, `]`, ... | presses that key (see [Keys](docs/src/keys.md)) |
+| `a`, `j`, `]`, ... | presses that key (see [Keys](site/src/content/docs/keys.md)) |
 | `A`, `R`, `C` | one uppercase letter presses it with Shift |
 | `Space`, `Escape`, `Enter`, `Tab`, `Down`, ... | presses a named key, as egui names it |
 | `"some text"` | types the text into the focused text box |
@@ -324,4 +336,4 @@ VERDICT_KEYS='A r "Remove the debug println, use the tracing crate if you need l
   verdict --gui .
 ```
 
-The `ratelimit` repository is also the example used throughout the book.
+The `ratelimit` repository is also the example used throughout the docs.
