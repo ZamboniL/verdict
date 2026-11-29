@@ -22,6 +22,7 @@ use std::time::{Duration, SystemTime};
 /// path -> blob sha of the working-tree content, or "-" if the file is deleted.
 pub type Snapshot = BTreeMap<String, String>;
 
+/// The content hash of every changed file in `repo`, as the hooks record it.
 pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
     let entries = git::changed(repo)?;
     let mut snap = Snapshot::new();
@@ -116,6 +117,7 @@ pub fn end_turn(repo: &Path, session: &str) {
     }
 }
 
+/// The turn `session` is in, as its last prompt started it, if verdict recorded one.
 pub fn load(repo: &Path, session: &str) -> Option<Turn> {
     let text = std::fs::read_to_string(file(repo, session)?).ok()?;
     serde_json::from_str(&text)
@@ -124,6 +126,7 @@ pub fn load(repo: &Path, session: &str) -> Option<Turn> {
         .or_else(|| serde_json::from_str(&text).ok().map(Turn::closed))
 }
 
+/// Record the turn `session` is in. Failures are ignored: a hook must never fail.
 pub fn save(repo: &Path, session: &str, turn: &Turn) {
     let (Some(d), Some(f)) = (dir(repo), file(repo, session)) else {
         return;

@@ -7,8 +7,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// The result of a git operation.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Why a git operation failed.
 #[derive(Debug)]
 pub enum Error {
     /// git couldn't be started: not installed, or not on PATH.
@@ -87,6 +89,7 @@ fn check(args: &[&str], out: std::process::Output) -> Result<Vec<u8>> {
     }
 }
 
+/// Run `git ARGS` in `repo` and return its stdout, or an error with its stderr.
 pub fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = git(repo).args(args).output().map_err(Error::Spawn)?;
     check(args, out)
@@ -146,6 +149,7 @@ impl Mode {
         })
     }
 
+    /// The mode as git writes it: `100644`, `100755`.
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Regular => "100644",
@@ -259,12 +263,14 @@ pub fn blobs(repo: &Path, oids: &[&str]) -> Result<Vec<Vec<u8>>> {
     Ok(blobs)
 }
 
+/// The root of the repository that holds `dir`, or `None` outside one.
 pub fn toplevel(dir: &Path) -> Option<PathBuf> {
     let out = run(dir, &["rev-parse", "--show-toplevel"]).ok()?;
     let s = String::from_utf8(out).ok()?;
     Some(PathBuf::from(s.trim_end_matches(['\n', '\r'])))
 }
 
+/// How a file changed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
     Modified,
@@ -276,6 +282,7 @@ pub enum Status {
 }
 
 impl Status {
+    /// One letter for the file list: `M`, `D`, ...
     pub fn letter(self) -> &'static str {
         match self {
             Status::Modified => "M",
@@ -286,6 +293,7 @@ impl Status {
     }
 }
 
+/// A changed file and how it changed.
 pub struct Entry {
     pub path: String,
     pub status: Status,
@@ -444,6 +452,7 @@ pub fn git_dir(repo: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf8(out).ok()?.trim()))
 }
 
+/// The content the index holds for `path`.
 #[cfg(test)]
 pub fn index_blob(repo: &Path, path: &str) -> Result<Vec<u8>> {
     run(repo, &["cat-file", "blob", &format!(":{path}")])

@@ -83,6 +83,7 @@ pub(super) fn card_notes(ui: &mut egui::Ui, notes: &[CardNote], view_w: f32) {
 }
 
 impl HunkCtx<'_> {
+    /// Whether line `li` of the hunk is picked in line mode.
     pub fn is_picked(&self, li: usize) -> bool {
         self.picked.is_some_and(|(a, b)| (a..=b).contains(&li))
     }

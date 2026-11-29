@@ -1,52 +1,97 @@
-# Quick start
+# Your first review
 
-Run verdict in any git repository with uncommitted changes:
+This walk-through reviews a small change by hand, without any agent connected. It
+uses a repository where someone added a dependency, a debug `println!` and a new
+refill rule to a rate limiter. Any repository with unstaged changes works the same
+way.
 
-```sh
-verdict
-```
+1. Check what's changed:
 
-The review opens in a window when there's a display, in the terminal otherwise
-(`--gui` and `--tui` pick one).
+   ```sh
+   git status --short
+   ```
 
-1. Move between hunks with `j` / `k` and between files with `]` / `[`.
-2. Decide each hunk: `a` approve, `r` reject (type a reason), `e` edit, `c`
-   comment, `w` ask a question. `A`, `R` and `C` act on the whole file.
-3. Submit with **Ctrl+Enter** (**S** or **Ctrl+S** in the terminal).
+   ```text
+    M Cargo.toml
+    M src/limiter.rs
+   ```
 
-On submit:
+   verdict reviews the changes git hasn't staged yet, so both files show up. New
+   files that git doesn't track yet show up too.
 
-- approved hunks are staged,
-- rejected hunks are reverted in your working tree,
-- edited hunks get your version,
-- undecided hunks stay as they are, unstaged.
+2. Start the review:
 
-The feedback message prints to stdout and is saved to `.git/verdict-feedback.md`,
-so you can paste it into any agent: Claude Code, Codex, Aider, Cursor or anything
-else. With the [Claude Code hooks](claude-code.md), it goes back to the agent by
-itself.
+   ```sh
+   verdict
+   ```
 
-## Other things to review
+   verdict opens a window when there's a display, and the terminal interface
+   otherwise. Add `--gui` or `--tui` to pick one. Each changed file is a card, and
+   each card lists its hunks, numbered `1/2`, `2/2`, and so on. `Cargo.toml` comes
+   first because it carries a risk flag: `dependencies changed: tracing = "0.1"`.
 
-```sh
-verdict --staged          # what's staged
-verdict HEAD~3..          # the last three commits
-verdict show              # the last commit
-verdict pr 123            # a GitHub pull request
-git diff | verdict patch  # any patch
-verdict --watch           # follow the agent while it works
-```
+   ![verdict in the terminal](images/tui-demo.svg)
 
-These are covered in [Diffs from anywhere](sources.md).
+3. Move around. `j` and `k` go to the next and previous hunk, and `]` and `[` go
+   to the next and previous file.
 
-## In the terminal
+4. Approve the dependency. With `Cargo.toml` selected, press `A` to approve the
+   whole file. The card folds, and verdict moves on to the next file.
 
-```sh
-verdict --tui
-```
+5. Reject the debug output. On the hunk that adds `println!`, press `r`, type a
+   reason, and press `Enter`:
 
-![verdict in the terminal](images/tui-demo.svg)
+   ```text
+   Remove the debug println, use the tracing crate if you need logs here.
+   ```
 
-The terminal interface draws on `/dev/tty`, so `verdict --tui > review.md` still
-works. Notes are typed in the bottom bar; **Ctrl+O** opens one in `$EDITOR`, and
-**e** edits a hunk in `$EDITOR`. Press **?** for every key.
+   The hunk is now marked `rejected`, with your reason under it.
+
+6. Ask about the refill rule. On the next hunk, press `w`, type a question, and
+   press `Enter`. A question keeps the code as it is, and the agent is asked to
+   answer it.
+
+7. Submit. In the window, press `Ctrl+Enter` or click **Submit**. In the
+   terminal, press `Ctrl+S` to submit at once, or `S` to be asked first.
+
+8. Look at what happened in git:
+
+   ```sh
+   git status --short
+   ```
+
+   ```text
+   M  Cargo.toml
+    M src/limiter.rs
+   ```
+
+   `Cargo.toml` is staged, because you approved it. The `println!` line is gone
+   from `src/limiter.rs`, because you rejected it. The refill rule is still there,
+   unstaged, waiting for the agent's answer.
+
+9. Read the feedback. verdict printed it when it closed, and saved a copy in
+   `.git/verdict-feedback.md`. It starts like this:
+
+   ```text
+   # Code review of your changes
+
+   The reviewer went through your diff hunk by hunk. Approved hunks are now staged in the git index: keep them as they are. Rejected hunks have been reverted in the working tree. Hunks the reviewer edited already contain their version, which is staged. Address everything below.
+
+   Summary: 1 approved, 1 rejected, 0 edited by reviewer, 0 commented, 1 asked about, 0 not reviewed yet.
+   ```
+
+   Paste it into whichever agent made the change. [What the agent
+   receives](feedback.md) shows the whole message.
+
+If verdict closes before you submit, nothing changes in git, and your decisions
+come back the next time you open the same review. To throw them away instead,
+click the skip button in the window, or press `q` in the terminal and answer `y`.
+
+## Next
+
+- [Set up Claude Code](claude-code.md), so verdict opens when the agent stops and
+  sends the feedback for you.
+- [Reviewing a change](reviewing.md) covers edits, line comments, views and
+  project rules.
+- [Commits, ranges and stashes](sources.md) shows how to review things other than
+  your working tree.

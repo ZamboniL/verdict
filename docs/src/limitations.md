@@ -1,24 +1,57 @@
 # Limitations
 
-- **Two sessions running shell commands in the same repo at the same time** can
-  still see each other's edits. A shell command could have touched any file, so
-  verdict can't attribute those edits to one session.
-- **Risk flags and the scope check are heuristics.** They miss things and flag
-  some that are fine; callers are found by searching for the function's name, in
-  files with no uncommitted changes, and not at all when another function shares
-  that name.
-- **Line comments** can only point at lines inside a hunk, not at the unchanged
-  code shown by the full-file view.
-- **Symlinks and submodules** are skipped. **Binary files** can be approved or
-  rejected as a whole, but not edited.
-- **Rejecting part of a change can leave code that doesn't build.** For example,
-  rejecting the hunk that removes a field while keeping the hunks that stop using
-  it. The agent gets the rejection and usually fixes it, but verdict doesn't
-  check.
-- **Pull request reviews are snapshots.** `verdict pr` fetches the head when it
-  starts; run it again for new commits. Posting with `--post` needs the GitHub
-  CLI, and a comment on a line GitHub's diff doesn't show is refused by GitHub.
-- **Patches without the old files** (outside a repository, or a repository that
-  doesn't have the blobs) show blank lines between hunks in the full-file view,
-  and highlighting starts at each hunk.
-- **Pager mode** sees only what git prints: no untracked files.
+These are the rough edges we know about. Most of them are also mentioned on the
+page of the feature they affect.
+
+## Sessions that run shell commands
+
+When two Claude Code sessions work in the same repository at the same time, and
+one of them runs shell commands, verdict can't tell which session changed a file:
+a shell command could have touched anything. The review of that session's turn
+then shows every file that changed during the turn, including the other session's
+edits. Sessions that only use file-editing tools don't have this problem. See
+[Which files a turn changed](sessions.md#which-files-a-turn-changed).
+
+## Risk flags are patterns
+
+[Risk flags](risk-flags.md), including the scope check, come from patterns. They
+miss things, and they flag some code that's fine. The callers check searches for a
+function's name in files without uncommitted changes, so it misses calls made
+another way, and skips a function entirely when another function has the same
+name.
+
+## Partial rejections
+
+Rejecting part of a change can leave code that doesn't build. For example, you
+might reject the hunk that removes a field and approve the hunks that stop using
+it. The agent gets the rejection and can fix it, but verdict doesn't check that
+the result builds.
+
+## What you can comment on
+
+Line comments can only point at lines inside a hunk, not at the unchanged lines
+the full-file view shows between hunks. Binary files can be approved or rejected
+as a whole, but not edited or commented on line by line. Symlinks and submodules
+aren't reviewed at all.
+
+## Pull requests
+
+`verdict pr` fetches the head once, when it starts. Run it again to see new
+commits. `--post` only works for GitHub and needs the GitHub CLI.
+
+## Diffs without the old files
+
+A patch reviewed outside a repository, or in one that doesn't have the patch's old
+blobs, has no whole files. The full-file view shows blank lines between hunks, and
+highlighting starts fresh at each hunk.
+
+## git's pager
+
+As git's pager, verdict only sees what git prints, so untracked files aren't in
+the review.
+
+## Agents
+
+The Claude Code hooks are verdict's only agent integration. With other agents, you
+run verdict and pass the feedback on yourself. See [Other coding
+agents](other-tools.md#other-coding-agents).

@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
+/// How much a flag matters, which sets its color.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub enum Severity {
     Low,
@@ -30,6 +31,7 @@ pub enum Severity {
 }
 
 impl Severity {
+    /// The severity as a word: `low`, `medium`, `high`.
     pub fn label(self) -> &'static str {
         match self {
             Severity::Low => "low",
@@ -61,6 +63,7 @@ pub enum FlagKind {
 }
 
 impl FlagKind {
+    /// How much a flag of this kind matters.
     pub fn severity(self) -> Severity {
         use FlagKind::*;
         match self {
@@ -72,6 +75,7 @@ impl FlagKind {
         }
     }
 
+    /// What the review shows for a flag of this kind.
     pub fn label(self) -> &'static str {
         use FlagKind::*;
         match self {
@@ -106,6 +110,7 @@ pub struct Flag {
 }
 
 impl Flag {
+    /// How much this flag matters.
     pub fn severity(&self) -> Severity {
         self.kind.severity()
     }
@@ -132,14 +137,17 @@ pub struct Insight {
 }
 
 impl Insight {
+    /// The highest severity among the file's flags, if it has any.
     pub fn max(&self) -> Option<Severity> {
         self.flags.iter().map(Flag::severity).max()
     }
 
+    /// The flags about the whole file.
     pub fn file_flags(&self) -> impl Iterator<Item = &Flag> {
         self.flags.iter().filter(|f| f.hunk.is_none())
     }
 
+    /// The flags on hunk `hi`.
     pub fn hunk_flags(&self, hi: usize) -> impl Iterator<Item = &Flag> {
         self.flags.iter().filter(move |f| f.hunk == Some(hi))
     }

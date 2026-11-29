@@ -55,11 +55,13 @@ impl Patterns {
             .map(Patterns)
     }
 
+    /// Whether there are no patterns.
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Whether any of the patterns matches `s`.
     pub fn hit(&self, s: &str) -> bool {
         self.0.iter().any(|r| r.is_match(s).unwrap_or(false))
     }

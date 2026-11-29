@@ -1,114 +1,122 @@
 # Contributing to verdict
 
-Thanks for helping. Bug reports, fixes, docs and new features are all welcome.
-This guide covers how to report problems, how the code is organized, what a pull
-request needs before it's merged, and the development tools that verdict's users
-never need.
+Bug reports, fixes, docs and new features are all welcome. This file is for
+contributors: how to report a problem, how the code is laid out, the rules that
+keep it that way, and what a pull request needs. How to use verdict is in the
+[book](https://zambonil.github.io/verdict/docs/).
 
 ## Reporting a bug
 
-Open a GitHub issue that includes:
+Open a GitHub issue with:
 
-- **What you ran and what happened.** Say what you expected instead.
-- **Your setup.** The verdict version or commit, your OS (and whether it's WSL2),
-  X11 or Wayland, and which interface you used (`--gui` or `--tui`).
-- **How verdict started.** Standalone (`verdict`, `--staged`, a range) or from the
-  Claude Code hook. For hook problems, include your `hooks` section of
-  `settings.json`.
-- **For highlighting problems:** the file's language (`verdict lang FILE`) and any
-  warnings `verdict langs` prints for it. If it's a grammar from an extension,
-  say which one.
-- **A small repo that shows the problem**, if you can make one. A diff that breaks
-  verdict is often enough on its own.
+- what you ran, what happened, and what you expected instead;
+- the verdict version or commit, your OS (and whether it's WSL2), X11 or Wayland,
+  and which interface you used (`--gui` or `--tui`);
+- how verdict started: by hand (`verdict`, `--staged`, a range) or from the Claude
+  Code hook. For hook problems, include the `hooks` section of your
+  `settings.json`;
+- for highlighting problems, the file's language (`verdict lang FILE`), any
+  warnings `verdict langs` prints for it, and the extension the grammar came from;
+- a small repository that shows the problem, if you can make one. A diff that
+  breaks verdict is often enough on its own.
 
 ## Before you start on a change
 
-- **Small fixes** (bugs, typos, docs) can go straight to a pull request.
-- **Bigger changes** (new features, new config options, new key bindings,
-  changes to the feedback message format) should start as an issue, so we can
-  agree on the approach before you write it. The [Roadmap](README.md#roadmap)
-  lists what's already planned.
+Small fixes (bugs, typos, docs) can go straight to a pull request. For bigger
+changes, such as a new feature, config option or key binding, or a change to the
+feedback message, we'd rather you open an issue first, so we can agree on the
+approach before you write it.
 
 ## Setting up
 
-You'll need `git`, Rust 1.95 or newer (edition 2024) and a C compiler (for
-Oniguruma). The window on Linux also needs `libxkbcommon-x11-0` for X11.
+You need `git`, Rust 1.95 or newer (edition 2024) and a C compiler, which builds
+the zstd library the highlighter uses. On Linux, the window's X11 path also needs
+`libxkbcommon-x11-0` and `libxcb-xkb1`.
 
 ```sh
 git clone https://github.com/ZamboniL/verdict
 cd verdict
 cargo build
-cargo run -- .         # review this checkout's own uncommitted changes
+cargo run -- .         # review this checkout's own unstaged changes
 cargo run -- --tui .   # the same, in the terminal
 ```
 
-To try the Claude Code hook with your local build, run `cargo install --path .`
-and set up the hooks as described in the README.
+To try the Claude Code hooks with your build, run `cargo install --path .` and
+then `verdict setup`. `setup` writes the full path of the binary into the hooks
+when it isn't the `verdict` on your `PATH`.
 
 ## How the code is organized
 
-| File | What it does |
+| Path | What it does |
 |---|---|
-| `src/main.rs` | argument parsing, dispatch to a command |
-| `src/commands/` | each way of running verdict: `manual.rs` (a review by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`), `info.rs` (`langs`, `themes`, `lang`, `init`) |
-| `src/git.rs` | thin wrapper over the `git` CLI (no libgit2) |
+| `src/main.rs` | argument parsing, the `--help` text, dispatch to a command |
+| `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `pack.rs` (`pack`), `info.rs` (`langs`, `themes`, `lang`, `init`) |
+| `src/git.rs` | a thin wrapper over the `git` CLI |
 | `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), applying decisions (`apply.rs`), the feedback message (`feedback.rs`) |
-| `src/session.rs` | per-session turn snapshots, transcript analysis |
-| `src/handoff.rs` | sending feedback to a session whose turn is over |
+| `src/review.rs` | review state shared by both interfaces: decisions, selection, folds, line mode, submitting |
+| `src/draft.rs` | saving unsubmitted reviews and restoring them |
+| `src/session.rs` | per-session turn snapshots, and what a session's transcript says it touched |
+| `src/turn.rs` | reading a Claude Code transcript: the prompt, the commands the agent ran and whether they passed, sub-agents |
+| `src/brief.rs` | the turn panel's sections, shared by both interfaces |
+| `src/handoff.rs` | which session owns which changes, and sending feedback to a session whose turn is over |
+| `src/followup.rs` | carrying the last review's feedback to the next review of the same session |
+| `src/checks.rs` | running the reviewer's `checks` in the background |
+| `src/rules.rs` | adding project rules to `CLAUDE.md` |
 | `src/notes.rs` | the agent's notes: the file format, placing notes on hunks, picking up new ones live |
 | `src/watch.rs` | watch mode: noticing that the diff under review changed |
 | `src/github.rs` | turning a review into a GitHub pull request review |
-| `src/review.rs` | review state shared by both interfaces: decisions, selection, folds, line mode |
-| `src/draft.rs` | saving unsubmitted reviews and restoring them |
 | `src/store.rs` | where verdict keeps its state (`.git/verdict`), written atomically |
-| `src/ui/` | choosing and starting the interface (`config.rs`, `launch.rs`), the shared keymap (`keys.rs`), the background highlighter |
-| `src/ui/gui/` | the egui review window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows |
-| `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `input.rs` handles keys |
-| `src/risk.rs` | the risk flags: what holds for any file (secrets, TODO markers, paths, deletions, callers) |
-| `src/packs/` | language packs: one TOML file per language with its tests, assertions, escape hatches, debug calls, how its signatures are written, its tools' test, lint, build and install commands, what its failed runs print, its manifests (with which tables or keys hold dependencies), the lockfiles and generated files to skim, its test files and tool configs, what reads as commented-out code, function names too common to search callers of, and the words of its folder layout that name nothing (`general.toml` holds what belongs to no language); `mod.rs` reads them, and each must be listed in its `BUILTIN` |
-| `src/highlight.rs` | language and theme registry, user extensions, caching |
-| `src/tm.rs` | TextMate grammar and VS Code theme conversion |
+| `src/config.rs` | the `[review]` table of `config.toml` |
+| `src/risk.rs` | the risk flags, and the checks that hold for any file (secrets, TODO markers, paths, deletions, callers) |
+| `src/packs/` | the language packs, one TOML file per language. `mod.rs` reads them, and each must be listed in its `BUILTIN`. The format is in [docs/src/language-packs.md](docs/src/language-packs.md). |
+| `src/highlight.rs` | the language and theme registry, and user grammars, themes and extensions |
+| `src/langs.rs` | which file gets which grammar, beyond what giallo knows |
+| `src/tm.rs` | reading TextMate grammars and VS Code themes |
+| `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap and help (`keys.rs`), the background highlighter |
+| `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the bars and panels, `capture.rs` the scripted screenshots |
+| `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
+| `tests/` | `packs.rs` runs the language pack cases in `tests/packs/` against the built binary, and `workflows.rs` checks the actions lockfile |
 
-Some rules that keep it this way:
+## Rules that keep it this way
 
-- **Review behavior belongs in `review.rs`, not in an interface.** The window
-  and the terminal UI are two views of the same review. A new action or decision
-  rule goes in `review.rs` and is then wired into both `ui/gui/` and `ui/tui/`.
-  A feature that only works in one interface needs a good reason, written in the
-  pull request.
-- **Keys are the same in both interfaces.** Bindings and their help live in
-  `ui/keys.rs`; both interfaces' help is built from it. A new or changed key goes
-  there, in the README's key tables, and in the terminal's hint bar.
-- **Git goes through `git.rs`,** which calls the `git` CLI. Don't add libgit2 or
-  other git libraries.
-- **Nothing on disk changes until submit.** Staging and reverting happen only
-  when the review is submitted, and reviews of `--staged` changes or commit
-  ranges never change git at all. Keep it that way.
-- **Both features have to build alone.** `gui` and `tui` are Cargo features, and
-  people build without the window (`--no-default-features --features tui`).
-  Put interface-specific code behind the matching `#[cfg(feature = ...)]`.
+- Review behavior belongs in `review.rs`. The window and the terminal are two
+  views of the same review, so a new action or decision rule goes in `review.rs`
+  and is then wired into both `ui/gui/` and `ui/tui/`. A feature that only works
+  in one interface needs a good reason, written in the pull request.
+- Keys are the same in both interfaces. The bindings and their help live in
+  `ui/keys.rs`, and both interfaces build their help from it. A new or changed
+  key goes there, in [docs/src/keys.md](docs/src/keys.md), and in the terminal's
+  hint bar (`ui/tui/draw.rs`).
+- Git goes through `git.rs`, which calls the `git` CLI. Don't add libgit2 or
+  another git library.
+- Nothing on disk changes until submit. Staging and reverting happen only when a
+  review is submitted, and feedback-only reviews never change git. Keep it that
+  way.
+- Both interfaces have to build alone. `gui` and `tui` are Cargo features, and
+  people build without the window (`--no-default-features --features tui`). Put
+  interface-specific code behind the matching `#[cfg(feature = ...)]`.
 
 ## Tests
 
-Unit tests live in a `#[cfg(test)]` module at the bottom of each file. The
-`diff/` and `session.rs` tests build real git repositories in a temp
-directory, so they exercise actual `git` behavior. Follow that pattern for
-anything that touches git, with the helpers in `src/testutil.rs`: `repo` makes a
-repository, `git` runs a command in it, and `temp_dir` makes a scratch directory.
+Unit tests live in a `#[cfg(test)]` module at the bottom of each file. Tests that
+touch git build real repositories in a temporary directory, with the helpers in
+`src/testutil.rs`: `repo` makes a repository, `git` runs a command in it, and
+`temp_dir` makes a scratch directory. Follow that pattern for anything that
+touches git.
 
 Add tests when you change how diffs are parsed, how decisions are applied, the
-feedback message, session tracking, or grammar conversion. A bug fix should come
+feedback message, session tracking or grammar conversion. A bug fix should come
 with a test that fails without it.
 
-Each language pack in `src/packs/` has a file of cases in `tests/packs/`, named
-after it: a change to one file and exactly the flags it should raise (the format
-is in `tests/packs/README.md`). `cargo test` runs them all and fails if a pack has
-no case file. When you add or change a pattern, add a case that it should flag and
-one that looks alike but shouldn't.
+Each language pack has a file of cases in `tests/packs/`, named after it. A case
+is a change to one file and exactly the flags it should raise. The format is in
+[`tests/packs/README.md`](tests/packs/README.md). `cargo test` runs every case as
+its own test and fails if a pack has no case file. When you add or change a
+pattern, add a case it should flag and a similar one it shouldn't.
 
 ## Before you open a pull request
 
-Run all of these. Each must pass with **no warnings**:
+Run what CI runs. Each must pass with no warnings:
 
 ```sh
 cargo fmt --check
@@ -119,18 +127,42 @@ cargo test
 ```
 
 The code is formatted with `rustfmt` and linted with `clippy`, both with their
-default settings. Run `cargo fmt` to fix formatting. Clippy checks each feature
-set separately because code behind `#[cfg(feature = ...)]` is only linted when
-that feature is on. If you think a clippy lint is wrong for a specific piece of
-code, silence it there with `#[allow(clippy::...)]` and add a comment saying why.
+default settings. `cargo fmt` fixes formatting. Clippy runs once per feature set,
+because code behind `#[cfg(feature = ...)]` is only linted when that feature is
+on. If a clippy lint is wrong for a specific piece of code, silence it there with
+`#[allow(clippy::...)]` and a comment saying why.
 
-CI runs the same checks on every pull request
-([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs these on Linux,
+and runs clippy and the tests on macOS and Windows too.
 
-The actions the workflows use are locked to exact commits in
-`.github/workflows/actions.lock`, and CI fails if it's out of date. Dependabot
-bumps the actions and updates the lockfile with them. If you add or change a
-`uses:` line yourself, regenerate it with the
+Also:
+
+- UI changes need a picture. For the window, use the [scripted
+  screenshots](#scripted-screenshots). For the terminal, add a screenshot or a
+  short recording.
+- Keep the docs in step. A change to a flag, key, config option, command,
+  language pack or the feedback message also updates the matching page in
+  `docs/src/`, and the `--help` text in `src/main.rs` or the command's own file.
+  Follow the style guide in
+  [`.claude/skills/technical-documentation-writer/SKILL.md`](.claude/skills/technical-documentation-writer/SKILL.md).
+
+## Commits and pull requests
+
+- Keep each pull request to one concern. A fix and an unrelated refactor are two
+  pull requests.
+- Write commit summaries in the imperative, like the existing history: "Add
+  full-file view", "Share review logic between interfaces".
+- In the description, say what changed and why, and how you tested it.
+
+Code written with an AI agent is fine, as long as you've reviewed it yourself.
+
+## GitHub Actions
+
+The actions the workflows use are pinned to exact commits in
+`.github/workflows/actions.lock`. CI checks the lockfile with
+`gh actions-lock --verify`, and `cargo test` checks that every `uses:` line has an
+entry. Dependabot updates the actions and the lockfile together. If you add or
+change a `uses:` line yourself, regenerate the lockfile with the
 [`gh actions-lock`](https://github.com/github/gh-actions-lock) extension:
 
 ```sh
@@ -139,61 +171,41 @@ gh actions-lock
 ```
 
 The commit that first ran `rustfmt` over everything is listed in
-`.git-blame-ignore-revs`. GitHub's blame view skips it automatically. For local
-`git blame`, run once:
+`.git-blame-ignore-revs`. GitHub's blame view skips it. To skip it in a local
+`git blame` too, run once:
 
 ```sh
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 ```
 
-Also:
+## Docs and site
 
-- **UI changes need a picture.** For the window, use the
-  [scripted screenshots](#scripted-screenshots) below. For the terminal, add a
-  screenshot or a short recording.
-- **Update the README** if you changed something users see: a flag, a key,
-  a config option, the feedback message, or a limitation.
+The documentation is an mdBook in `docs/`, and `docs/src/SUMMARY.md` lists its
+pages. `site/` is the landing page, in plain HTML and CSS. To preview both:
 
-## Commits and pull requests
+```sh
+cargo install mdbook
+mdbook build docs        # writes site/docs
+xdg-open site/index.html # or open, on macOS
+```
 
-- Keep each pull request to one concern. A fix and an unrelated refactor are
-  two pull requests.
-- Write commit summaries in the imperative, like the existing history: "Add
-  full-file view", "Share review logic between interfaces".
-- In the description, say what changed and why, and how you tested it.
-
-Code written with an AI agent is fine, as long as you've reviewed it yourself.
-verdict is a good tool for that.
+The pages workflow publishes `site/` when `docs/` or `site/` change.
 
 ## Releasing
 
-For maintainers: tag a commit on `main` and push the tag:
+For maintainers: tag a commit on `main` and push the tag.
 
 ```sh
 git tag v0.2.0
 git push origin v0.2.0
 ```
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) builds
-`verdict` for Linux (x86_64, aarch64) and macOS (Apple Silicon, Intel). It
-publishes a GitHub release with a `.tar.gz` and a SHA-256 checksum for each,
-plus generated release notes. The version comes from the tag: the workflow
-writes it into `Cargo.toml` for the build, so there's no version bump to commit.
-
-## Docs and site
-
-The documentation is an mdBook in `docs/` (`docs/src/SUMMARY.md` lists the
-pages), and `site/` is the landing page, plain HTML and CSS. A change to
-behavior, a key or an option updates the matching docs page as well as the
-README. To preview both:
-
-```sh
-cargo install mdbook
-mdbook build docs        # writes site/docs
-open site/index.html     # or xdg-open
-```
-
-Screenshots in `docs/src/images` are taken with the scripted capture below.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds `verdict`
+for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows (x86_64). It
+publishes a GitHub release with a `.tar.gz` for each (a `.zip` on Windows), a
+SHA-256 checksum for each archive, and generated release notes. The version comes
+from the tag: the workflow writes it into `Cargo.toml` and `Cargo.lock` for the
+build, so there's no version bump to commit.
 
 ## License
 
@@ -205,9 +217,8 @@ contribution, you agree that it's licensed under the same terms.
 ## Scripted screenshots
 
 The window can drive itself and save a screenshot. That gives you a picture of a
-UI change without clicking through it by hand. It also gives a coding agent
-working on verdict a way to see the window it's changing, since an agent can't
-look at a screen.
+UI change without clicking through it, and it gives a coding agent working on
+verdict a way to see the window it's changing.
 
 ```sh
 VERDICT_SCREENSHOT=/tmp/shot.png \
@@ -215,54 +226,44 @@ VERDICT_KEYS='A r "Remove the debug println" Escape j' \
   cargo run -- --gui path/to/repo
 ```
 
-### What happens
+What happens:
 
-1. The window opens on the repo's changes as usual.
-2. verdict waits until every file is syntax highlighted, so the picture doesn't
-   show half-colored code. If highlighting hasn't finished after about 600 frames,
-   it goes on anyway.
+1. The window opens on the repository's changes as usual.
+2. verdict waits until every file is highlighted, so the picture doesn't show
+   half-colored code. After 600 frames it goes on anyway.
 3. It presses the keys in `VERDICT_KEYS`, one per frame. They go through the same
-   keyboard handling as real key presses, so a script behaves exactly like you
-   typing them.
-4. It waits a few more frames for focus and scrolling to settle, saves the window
-   as a PNG and prints `verdict: screenshot saved to ...` on stderr.
-5. It closes **without submitting**. Nothing is staged, reverted or printed on
-   stdout, so you can safely point it at a repo you care about.
+   keyboard handling as real key presses.
+4. It waits a few frames for focus and scrolling to settle, saves the window as a
+   PNG, and prints `verdict: screenshot saved to ...` on stderr.
+5. It closes without submitting. Nothing is staged, reverted or printed on stdout,
+   so you can point it at a repository you care about.
 
-### `VERDICT_KEYS`
-
-A space-separated list of steps:
+`VERDICT_KEYS` is a space-separated list of steps:
 
 | Step | Does |
 |---|---|
-| `a`, `j`, `]`, ... | presses that key, as listed in the README's key table |
-| `A`, `R`, `C` | presses Shift+A, Shift+R, Shift+C (one uppercase letter means Shift) |
-| `Space`, `Escape`, `Enter`, `Tab`, `Down`, `Up`, `Home`, `End` | named keys |
+| `a`, `j`, `]`, ... | presses that key (see [Keys](docs/src/keys.md)) |
+| `A`, `R`, `C` | one uppercase letter presses it with Shift |
+| `Space`, `Escape`, `Enter`, `Tab`, `Down`, ... | presses a named key, as egui names it |
 | `"some text"` | types the text into the focused text box |
 
 Text goes wherever the focus is. Rejecting (`r`) or commenting (`c`) focuses the
-note box, so put the reason right after it, then `Escape` to leave the box before
-the next shortcut. For example `r "Use tracing instead" Escape j` rejects the
-current hunk with a reason and moves to the next one.
-
-Ctrl isn't available, so a script can't submit (Ctrl+Enter). An unknown key name
-or an unclosed quote stops verdict before the window opens, with exit code 2.
-
+text box, so put the reason right after it, then `Escape` to leave the box before
+the next key. Ctrl isn't available, so a script can't submit. An unknown key name
+or an unclosed quote stops verdict before the window opens, with exit status 2.
 Leave `VERDICT_KEYS` unset to capture the review as it first opens.
 
-### Limits
-
-- **Window only.** The terminal interface has no screenshot mode. Use a terminal
-  recorder for it, like the one behind `docs/tui-demo.svg`.
-- **It needs a display.** On Linux that's X11 or Wayland (WSLg works). On a
-  headless machine there's no window to capture.
-- **The size is the window's.** The window opens at 1280×860 logical pixels.
-  With display scaling, the PNG is larger by the scale factor.
+The screenshot mode only exists in the window. It needs a display (X11, Wayland or
+WSLg on Linux). The window opens at 1280×860 logical pixels, so with display
+scaling, the PNG is larger by the scale factor. For the terminal, use a terminal
+recorder, like the one behind `docs/tui-demo.svg`.
 
 ### Regenerating `docs/screenshot.png`
 
-The README screenshot is a small two-file change in a repo named `ratelimit`.
-These commands rebuild it from scratch:
+The README screenshot is a small two-file change in a repository named
+`ratelimit`. Run these commands from the root of the verdict checkout, with the
+`verdict` you want to picture on your `PATH` (for example after
+`cargo install --path .`). They write to `$OLDPWD/docs`.
 
 ```sh
 D=$(mktemp -d)/ratelimit && mkdir -p "$D/src" && cd "$D" && git init -q
@@ -323,6 +324,4 @@ VERDICT_KEYS='A r "Remove the debug println, use the tracing crate if you need l
   verdict --gui .
 ```
 
-Run it from the root of the verdict checkout (it writes to `$OLDPWD/docs`), with
-the `verdict` you want to picture on your `PATH`, for example after
-`cargo install --path .`.
+The `ratelimit` repository is also the example used throughout the book.

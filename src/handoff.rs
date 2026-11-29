@@ -111,6 +111,7 @@ fn forget_old(dir: &Path) {
     }
 }
 
+/// The record of session `id`, if verdict has one.
 pub fn load(repo: &Path, id: &str) -> Option<Owner> {
     let text = std::fs::read_to_string(path(repo, "owners", id, "json")?).ok()?;
     serde_json::from_str(&text).ok()

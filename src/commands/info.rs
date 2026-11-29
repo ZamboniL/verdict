@@ -14,6 +14,8 @@ fn print_warnings(reg: &highlight::Registry) {
     }
 }
 
+/// `verdict langs`: the config directory, every language with its aliases, and
+/// grammar warnings.
 pub fn langs() -> ExitCode {
     let reg = highlight::Registry::load();
     println!("Config dir: {}\n", highlight::config_dir().display());
@@ -34,6 +36,7 @@ pub fn langs() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `verdict themes`: every syntax theme, with `*` on the active one.
 pub fn themes() -> ExitCode {
     let reg = highlight::Registry::load();
     for (name, user) in &reg.themes {
@@ -44,6 +47,7 @@ pub fn themes() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `verdict lang FILE`: the language `file` is highlighted as.
 pub fn lang(file: &str) -> ExitCode {
     let reg = highlight::Registry::load();
     let first = std::fs::read_to_string(file)
@@ -71,6 +75,8 @@ pub fn lang(file: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `verdict init`: create the config directory and its folders, and an example
+/// `config.toml` unless there's one already.
 pub fn init() -> ExitCode {
     let dir = highlight::config_dir();
     for sub in ["grammars", "themes", "extensions"] {

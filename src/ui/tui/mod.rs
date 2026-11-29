@@ -93,6 +93,7 @@ struct App {
     drafts: Drafts,
 }
 
+/// Show `review` in the terminal until it's submitted (`Some`) or quit (`None`).
 pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
     let (tx, rx) = mpsc::channel();
     let jobs = hl_jobs(&review.files);

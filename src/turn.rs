@@ -24,6 +24,7 @@ pub enum CmdKind {
 }
 
 impl CmdKind {
+    /// The kind as a word: `test`, `build`, ...
     pub fn label(self) -> &'static str {
         match self {
             CmdKind::Test => "test",
@@ -129,6 +130,7 @@ pub struct TurnInfo {
 }
 
 impl TurnInfo {
+    /// How well the checks the agent ran back up its edits this turn.
     pub fn verify(&self) -> Verify {
         if self.edits.is_empty() {
             return Verify::NoEdits;

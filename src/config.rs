@@ -22,6 +22,7 @@ pub const DEFAULT_REASONS: &[&str] = &[
     "Handle the error instead of ignoring it",
 ];
 
+/// The `[review]` table, with defaults for what it leaves out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReviewConfig {
     /// Extra noise globs, matched against repo-relative paths.

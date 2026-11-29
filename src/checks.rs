@@ -8,12 +8,14 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Instant;
 
+/// Where a check is: still running, or done with its result and output.
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
     Running,
     Done { ok: bool, output: String, secs: f32 },
 }
 
+/// One of the reviewer's `checks` and its state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Check {
     pub command: String,
@@ -21,6 +23,7 @@ pub struct Check {
 }
 
 impl Check {
+    /// Whether the check finished and failed.
     pub fn failed(&self) -> bool {
         matches!(self.state, State::Done { ok: false, .. })
     }
@@ -78,10 +81,12 @@ impl Checks {
         any
     }
 
+    /// Whether any check is still running.
     pub fn running(&self) -> bool {
         self.list.iter().any(|c| c.state == State::Running)
     }
 
+    /// The checks that finished and failed.
     pub fn failed(&self) -> impl Iterator<Item = &Check> {
         self.list.iter().filter(|c| c.failed())
     }

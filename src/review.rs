@@ -61,6 +61,7 @@ impl LineSel {
         (self.anchor.min(self.cursor), self.anchor.max(self.cursor))
     }
 
+    /// Whether line `li` of hunk `hi` of file `fi` is picked.
     #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn contains(&self, fi: usize, hi: usize, li: usize) -> bool {
         let (a, b) = self.range();
@@ -68,6 +69,8 @@ impl LineSel {
     }
 }
 
+/// The state of one review, shared by both interfaces: the files and decisions,
+/// the selection, folds, views and line mode.
 pub struct Review {
     pub files: Vec<FileDiff>,
     /// What's being reviewed. Read-only sources only produce feedback.
@@ -121,6 +124,7 @@ pub struct Review {
 }
 
 impl Review {
+    /// A review of `files`, starting in the split view when `split`.
     pub fn new(files: Vec<FileDiff>, split: bool, source: Source) -> Review {
         let flat = flat_of(&files);
         let insight = vec![Insight::default(); files.len()];
@@ -309,6 +313,7 @@ impl Review {
         self.rules.len() - 1
     }
 
+    /// Drop project rule `i` from the ones to add on submit.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn remove_rule(&mut self, i: usize) {
         if i < self.rules.len() {
@@ -421,14 +426,17 @@ impl Review {
 
     // ---- selection --------------------------------------------------------
 
+    /// The selected hunk, as (file index, hunk index).
     pub fn sel_pair(&self) -> Option<(usize, usize)> {
         self.flat.get(self.sel).copied()
     }
 
+    /// The index of the selected hunk's file.
     pub fn cur_file(&self) -> Option<usize> {
         self.sel_pair().map(|p| p.0)
     }
 
+    /// The selected hunk.
     #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn sel_hunk(&self) -> Option<&Hunk> {
         let (fi, hi) = self.sel_pair()?;
@@ -471,34 +479,41 @@ impl Review {
         }
     }
 
+    /// Select the first hunk of file `fi`.
     pub fn select_file(&mut self, fi: usize) {
         if let Some(i) = self.flat.iter().position(|p| p.0 == fi) {
             self.select(i);
         }
     }
 
+    /// Select the next hunk.
     pub fn next(&mut self) {
         self.select(self.sel + 1);
     }
 
+    /// Select the previous hunk.
     pub fn prev(&mut self) {
         self.select(self.sel.saturating_sub(1));
     }
 
+    /// Select the first hunk.
     pub fn first(&mut self) {
         self.select(0);
     }
 
+    /// Select the last hunk.
     pub fn last(&mut self) {
         self.select(usize::MAX);
     }
 
+    /// Select the first hunk of the next file.
     pub fn next_file(&mut self) {
         if let Some(fi) = self.cur_file() {
             self.select_file((fi + 1).min(self.files.len() - 1));
         }
     }
 
+    /// Select the first hunk of the previous file.
     pub fn prev_file(&mut self) {
         if let Some(fi) = self.cur_file() {
             self.select_file(fi.saturating_sub(1));
@@ -629,6 +644,7 @@ impl Review {
         }
     }
 
+    /// Approve every hunk that has no decision yet (`Ctrl+A`).
     pub fn approve_all_pending(&mut self) {
         for h in self.files.iter_mut().flat_map(|f| &mut f.hunks) {
             if h.decision == Decision::Pending {
@@ -820,6 +836,7 @@ impl Review {
 
     // ---- view -------------------------------------------------------------
 
+    /// Fold or unfold file `fi`.
     pub fn toggle_fold(&mut self, fi: usize) {
         if !self.collapsed.remove(&fi) {
             self.collapsed.insert(fi);
@@ -827,6 +844,7 @@ impl Review {
         self.moved = true;
     }
 
+    /// Show or hide the whole of file `fi` around its hunks (`f`).
     pub fn toggle_full(&mut self, fi: usize) -> Effect {
         if self.full.remove(&fi).is_none() {
             match self.files.get(fi) {
@@ -842,6 +860,7 @@ impl Review {
         Effect::None
     }
 
+    /// Switch between the unified and the split view (`s`).
     pub fn toggle_split(&mut self) {
         self.split = !self.split;
         self.auto_split = false;
@@ -859,10 +878,12 @@ impl Review {
 
     // ---- outcome ----------------------------------------------------------
 
+    /// How many hunks have each decision.
     pub fn counts(&self) -> diff::Counts {
         diff::counts(&self.files)
     }
 
+    /// How many lines were added and removed.
     pub fn line_stats(&self) -> diff::LineStats {
         diff::line_stats(&self.files)
     }

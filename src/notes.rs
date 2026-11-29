@@ -49,6 +49,7 @@ impl Default for NoteFile {
     }
 }
 
+/// The agent's notes on one file.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct FileNotes {
     /// Repo-relative, `/`-separated. For a rename, either side's path.
@@ -60,6 +61,7 @@ pub struct FileNotes {
     pub annotations: Vec<Note>,
 }
 
+/// One note: its headline, what it's anchored to, and who wrote it.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {
@@ -248,6 +250,7 @@ impl NoteFile {
         }
     }
 
+    /// Whether the file holds no summary and no notes.
     pub fn is_empty(&self) -> bool {
         self.summary.trim().is_empty() && self.files.is_empty()
     }
@@ -378,6 +381,7 @@ pub struct Placed {
 }
 
 impl Placed {
+    /// The notes placed on hunk `hi` of file `fi`.
     pub fn on_hunk(&self, fi: usize, hi: usize) -> impl Iterator<Item = &Note> {
         self.by_file
             .get(fi)
@@ -387,6 +391,7 @@ impl Placed {
             .map(|(_, n)| n)
     }
 
+    /// The notes on file `fi` as a whole.
     pub fn on_file(&self, fi: usize) -> impl Iterator<Item = &Note> {
         self.by_file
             .get(fi)
@@ -396,6 +401,7 @@ impl Placed {
             .map(|(_, n)| n)
     }
 
+    /// The agent's summary of file `fi`, if it wrote one.
     pub fn summary_of(&self, fi: usize) -> Option<&str> {
         self.file_summary
             .get(fi)
@@ -492,6 +498,7 @@ pub struct Live {
 }
 
 impl Live {
+    /// Follow the notes file of `repo`, adding `extra` (from `--agent-context`).
     pub fn new(repo: &Path, extra: NoteFile) -> Live {
         Live {
             repo: repo.to_path_buf(),

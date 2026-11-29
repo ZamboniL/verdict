@@ -26,8 +26,10 @@ use crate::git::{Mode, Status};
 use std::ops::Range;
 use std::path::Path;
 
+/// Lines of unchanged code shown around each hunk.
 pub const CONTEXT: usize = 3;
 
+/// What a diff line is: context, removed or added.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Ctx,
@@ -35,6 +37,7 @@ pub enum Kind {
     Add,
 }
 
+/// One line of a hunk, with its line numbers in the old and new versions.
 pub struct DLine {
     pub kind: Kind,
     pub old_no: Option<usize>,
@@ -47,6 +50,7 @@ pub struct DLine {
 }
 
 impl DLine {
+    /// A line with no word-level highlights.
     pub fn new(kind: Kind, old_no: Option<usize>, new_no: Option<usize>, text: String) -> DLine {
         DLine {
             kind,
@@ -64,6 +68,7 @@ impl DLine {
     }
 }
 
+/// What the reviewer decided about a hunk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Decision {
@@ -85,6 +90,8 @@ pub struct LineComment {
     pub text: String,
 }
 
+/// One hunk: a changed span, its lines with context, and the reviewer's decision
+/// and notes on it.
 pub struct Hunk {
     /// Changed span in old/new line indices (context excluded).
     pub old: Range<usize>,
@@ -142,6 +149,7 @@ impl Hunk {
     }
 }
 
+/// One file of the diff under review, its hunks, and the reviewer's decisions on it.
 pub struct FileDiff {
     pub path: String,
     /// Where the file was before it was renamed (`status` is `Renamed`).
@@ -164,6 +172,7 @@ pub struct FileDiff {
     pub note: String,
 }
 
+/// A file's syntax highlighting, for both versions.
 pub struct FileHl {
     pub lang: String,
     /// Highlighted lines of the index version / working-tree version, from line 1.
@@ -218,6 +227,7 @@ impl FileDiff {
         line_stats(std::slice::from_ref(self))
     }
 
+    /// The file's extension, or `""`.
     pub fn ext(&self) -> &str {
         Path::new(&self.path)
             .extension()
@@ -226,6 +236,7 @@ impl FileDiff {
     }
 }
 
+/// `s` as lines, each keeping its line ending.
 pub fn split_lines(s: &str) -> Vec<String> {
     s.split_inclusive('\n').map(String::from).collect()
 }
@@ -238,6 +249,7 @@ pub(super) fn is_binary(b: &[u8]) -> bool {
     b[..b.len().min(8000)].contains(&0) || std::str::from_utf8(b).is_err()
 }
 
+/// How many hunks have each decision.
 #[derive(Default)]
 pub struct Counts {
     pub total: usize,
@@ -249,6 +261,7 @@ pub struct Counts {
     pub ask: usize,
 }
 
+/// How many hunks of `files` have each decision.
 pub fn counts(files: &[FileDiff]) -> Counts {
     let mut c = Counts::default();
     for h in files.iter().flat_map(|f| &f.hunks) {

@@ -1,9 +1,11 @@
 # Notes file format
 
-Agent notes are stored in `.git/verdict/notes.json`, and `verdict note --stdin`
-and `--agent-context FILE` read the same format. It's
-[Hunk](https://hunk.dev)'s agent-context sidecar format, so a file written for
-Hunk works with verdict unchanged.
+[Agent notes](agent-notes.md) are stored in `.git/verdict/notes.json`, and
+`verdict note --stdin` and `--agent-context FILE` read the same JSON format. It's
+the agent-context format of the Hunk review tool, so a file written for Hunk works
+with verdict unchanged.
+
+## The notes file
 
 ```json
 {
@@ -34,27 +36,33 @@ Hunk works with verdict unchanged.
 |---|---|---|
 | `version` | no | `1` |
 | `summary` | no | the whole change, shown in the turn panel |
-| `files[].path` | yes | repo-relative, `/`-separated; for a rename, either side's path |
+| `files[].path` | yes | the file, relative to the repository root, with `/` separators. For a renamed file, either path works. |
 | `files[].summary` | no | the file, shown at the top of its card |
 | `annotations[].summary` | yes | the note's headline |
-| `annotations[].newRange` | no | `[first, last]` lines of the new version, 1-based, inclusive |
-| `annotations[].oldRange` | no | the same, of the old version |
-| `annotations[].hunk` | no | a hunk number, 1-based, as numbered in the review (verdict's addition) |
-| `annotations[].rationale` | no | why, shown after the headline |
-| `annotations[].author` | no | shown as the note's label (default "Agent") |
+| `annotations[].newRange` | no | `[first, last]` lines of the new version, starting at 1, both included |
+| `annotations[].oldRange` | no | the same, for the old version |
+| `annotations[].hunk` | no | a hunk number, starting at 1, as numbered in the review. Hunk's format doesn't have this field. |
+| `annotations[].rationale` | no | the reasoning, shown under the headline |
+| `annotations[].author` | no | the note's label. Without it, the note shows as `Agent`. |
 | `annotations[].confidence` | no | `low`, `medium` or `high` |
 
-Other fields (Hunk's `id`, `tags`, `source`, `createdAt`, `markup`) are accepted
-and ignored. A note with a range goes to the hunk that shows those lines, or the
-nearest one; a note with neither a range nor a hunk goes on its file.
+A note with a range goes on the hunk that shows those lines, or the nearest one. A
+note with neither a range nor a hunk goes on its file. Other fields, such as Hunk's
+`id`, `tags`, `source`, `createdAt` and `markup`, are accepted and ignored. A bare
+JSON array of `files` entries works too.
 
-A summary that's empty, a missing path, or a range whose end comes before its start
-is rejected, and the whole batch with it.
+verdict refuses the whole input, and saves none of it, if a file entry has no
+path, a note has an empty summary, or a range starts at 0 or ends before it
+starts:
 
-## Hunk's live-comment batch
+```text
+verdict note: a file entry has no path
+```
 
-`verdict note --stdin` also reads the batch Hunk's `hunk session comment apply`
-takes:
+## The live-comment batch
+
+`verdict note --stdin` and `--agent-context` also read the batch format of Hunk's
+live comments:
 
 ```json
 { "comments": [
@@ -63,5 +71,13 @@ takes:
 ] }
 ```
 
-Each item needs `filePath` and `summary`, and may have one of `newLine`,
-`oldLine` or `hunk` (`hunkNumber`), plus `rationale` and `author`.
+Each item needs `filePath` and `summary`. It can have one of `newLine`, `oldLine`
+or `hunk` (`hunkNumber` works too), plus `rationale` and `author`.
+
+```sh
+echo '{"comments":[{"filePath":"src/limiter.rs","newLine":20,"summary":"batch"}]}' | verdict note --stdin
+```
+
+```text
+verdict: added 1 note(s)
+```

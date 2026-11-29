@@ -7,24 +7,37 @@ use ratatui::style::{Color, Style};
 
 pub(super) mod pal {
     use ratatui::style::Color;
+    /// Top bar, file list, bottom bar.
     pub const PANEL: Color = Color::Rgb(0x1a, 0x1d, 0x23);
+    /// A file's header row.
     pub const FILE: Color = Color::Rgb(0x22, 0x26, 0x2e);
+    /// The selected row.
     pub const SEL: Color = Color::Rgb(0x2e, 0x3a, 0x5c);
+    /// Body text.
     pub const TEXT: Color = Color::Rgb(0xd4, 0xd7, 0xdd);
+    /// Secondary text.
     pub const DIM: Color = Color::Rgb(0x7a, 0x80, 0x8c);
+    /// Background of an added line.
     pub const ADD_BG: Color = Color::Rgb(0x1d, 0x33, 0x26);
+    /// Background of a removed line.
     pub const DEL_BG: Color = Color::Rgb(0x3a, 0x20, 0x24);
     /// The words that changed inside an added / removed line.
     pub const ADD_EMPH: Color = Color::Rgb(0x2c, 0x5c, 0x3c);
+    /// The words that changed inside a removed line.
     pub const DEL_EMPH: Color = Color::Rgb(0x6e, 0x2e, 0x37);
     /// Lines picked for a comment.
     pub const PICKED: Color = Color::Rgb(0x34, 0x40, 0x6b);
     /// The empty side of a split row.
     pub const EMPTY: Color = Color::Rgb(0x1c, 0x1e, 0x24);
+    /// Approved hunks, added files, good news.
     pub const GREEN: Color = Color::Rgb(0x5f, 0xc2, 0x7e);
+    /// Rejected hunks, deleted files, high-severity flags.
     pub const RED: Color = Color::Rgb(0xe0, 0x6c, 0x75);
+    /// Edits and renames.
     pub const BLUE: Color = Color::Rgb(0x61, 0xaf, 0xef);
+    /// Comments, modified files, medium-severity flags and warnings.
     pub const AMBER: Color = Color::Rgb(0xe5, 0xc0, 0x7b);
+    /// Selection and focus.
     pub const ACCENT: Color = Color::Rgb(0x8f, 0xa8, 0xff);
     /// Questions.
     pub const VIOLET: Color = Color::Rgb(0xc6, 0x78, 0xdd);

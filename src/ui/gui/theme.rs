@@ -14,6 +14,7 @@ pub(super) mod pal {
     pub const BG: Color32 = c(0x0e1014);
     /// Top bar, sidebar, bottom bar.
     pub const PANEL: Color32 = c(0x14161b);
+    /// A file card.
     pub const CARD: Color32 = c(0x181b21);
     /// A file card's header strip.
     pub const HEADER: Color32 = c(0x1d2027);
@@ -27,24 +28,39 @@ pub(super) mod pal {
     pub const GAP: Color32 = c(0x131519);
     /// The empty side of a split row.
     pub const EMPTY: Color32 = c(0x121418);
+    /// Card and panel borders.
     pub const BORDER: Color32 = c(0x2a2f39);
+    /// The border of the selected card.
     pub const BORDER_HI: Color32 = c(0x3b4252);
     /// Dividers inside a card.
     pub const SOFT: Color32 = c(0x23272f);
+    /// Body text.
     pub const TEXT: Color32 = c(0xe2e5ea);
+    /// Secondary text.
     pub const DIM: Color32 = c(0x8d939e);
+    /// Hints and placeholders.
     pub const FAINT: Color32 = c(0x5d636e);
+    /// Background of an added line.
     pub const ADD_BG: Color32 = c(0x15271c);
+    /// Line numbers of an added line.
     pub const ADD_GUTTER: Color32 = c(0x1b3424);
+    /// Background of a removed line.
     pub const DEL_BG: Color32 = c(0x2b171b);
+    /// Line numbers of a removed line.
     pub const DEL_GUTTER: Color32 = c(0x3b1e24);
     /// The words that changed inside an added / removed line.
     pub const ADD_EMPH: Color32 = c(0x23533a);
+    /// The words that changed inside a removed line.
     pub const DEL_EMPH: Color32 = c(0x63262f);
+    /// Approved hunks, added files, good news.
     pub const GREEN: Color32 = c(0x5cc98a);
+    /// Rejected hunks, deleted files, high-severity flags.
     pub const RED: Color32 = c(0xec6f7a);
+    /// Edits and renames.
     pub const BLUE: Color32 = c(0x6cb4f5);
+    /// Comments, modified files, medium-severity flags and warnings.
     pub const AMBER: Color32 = c(0xe9c46a);
+    /// Selection and focus.
     pub const ACCENT: Color32 = c(0x8b9cff);
     /// Questions, and what you asked last time.
     pub const VIOLET: Color32 = c(0xc792ea);

@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// `verdict note --help`.
 pub const NOTE_HELP: &str = "\
 verdict note: explain a change to the reviewer, next to the hunk it's about
 
@@ -17,6 +18,8 @@ USAGE:
       A note on lines of PATH (of its new version; --old for removed lines), on
       hunk N, or on the whole file. The reviewer sees it over the hunk, next to
       verdict's risk flags, in an open review within a second.
+      --why TEXT (or --rationale) is the reason, shown after the summary.
+      --author defaults to $VERDICT_AUTHOR, or Claude inside Claude Code.
   verdict note --file PATH SUMMARY
       What changed in PATH and why, shown at the top of its card.
   verdict note --summary SUMMARY
@@ -34,6 +37,7 @@ Notes are kept in .git/verdict/notes.json until a review of those files is
 submitted. `verdict notes` lists them.
 ";
 
+/// `verdict notes --help`.
 pub const NOTES_HELP: &str = "\
 verdict notes: what the agent and the reviewer wrote
 

@@ -134,7 +134,7 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         Some(r) => {
             github = r.github;
             if let SessionArg::Id(_) = sess {
-                return Err("--session only works for uncommitted changes".into());
+                return Err("--session only works for unstaged changes".into());
             }
             let files = match r.files {
                 Some(f) => f,
@@ -153,7 +153,7 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
             let picked = if source == git::Source::Worktree {
                 pick_session(&repo, sess)?
             } else if let SessionArg::Id(_) = sess {
-                return Err("--session only works for uncommitted changes".into());
+                return Err("--session only works for unstaged changes".into());
             } else {
                 None
             };
@@ -170,7 +170,7 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         .collect();
     if watch && !watch::watchable(&source) {
         return Err(format!(
-            "--watch follows uncommitted or staged changes; {} doesn't change",
+            "--watch follows unstaged or staged changes; {} doesn't change",
             source.describe()
         ));
     }

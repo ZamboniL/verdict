@@ -33,6 +33,7 @@ pub(super) struct Tty {
 }
 
 impl Tty {
+    /// Open the terminal, `/dev/tty` where there is one.
     pub fn open() -> Result<Tty, String> {
         let mut t = Tty {
             term: Self::new_term().map_err(|e| format!("no terminal available: {e}"))?,
@@ -48,6 +49,7 @@ impl Tty {
         Terminal::new(CrosstermBackend::new(terminal_file(true)?))
     }
 
+    /// Switch to raw mode and the alternate screen, with the mouse on.
     pub fn enter(&mut self) -> std::io::Result<()> {
         self.codepage = console::use_utf8();
         terminal::enable_raw_mode()?;
@@ -73,6 +75,7 @@ impl Tty {
         Ok(())
     }
 
+    /// Put the terminal back the way it was.
     pub fn leave(&mut self) {
         if self.kbd {
             let _ = execute!(self.term.backend_mut(), PopKeyboardEnhancementFlags);
@@ -192,6 +195,7 @@ mod console {
         (old != 0 && old != UTF8 && unsafe { SetConsoleOutputCP(UTF8) } != 0).then_some(old)
     }
 
+    /// Put the console back on `code_page`.
     pub fn restore(code_page: u32) {
         // SAFETY: as above.
         unsafe { SetConsoleOutputCP(code_page) };
@@ -201,9 +205,11 @@ mod console {
 /// Terminals elsewhere take UTF-8 as it is.
 #[cfg(not(windows))]
 mod console {
+    /// Nothing to switch: the terminal takes UTF-8.
     pub fn use_utf8() -> Option<u32> {
         None
     }
 
+    /// Nothing to restore.
     pub fn restore(_: u32) {}
 }

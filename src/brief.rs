@@ -20,6 +20,7 @@ pub enum Tone {
     Code,
 }
 
+/// One section of the turn panel: a title and its lines, each with a tone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
     pub title: &'static str,

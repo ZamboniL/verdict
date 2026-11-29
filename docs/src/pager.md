@@ -1,5 +1,8 @@
 # Patches, git's pager and difftool
 
+These sources hand verdict a diff as text instead of letting it read the
+repository. Reviews of them are feedback only.
+
 ## Patch files
 
 ```sh
@@ -8,51 +11,62 @@ git diff main | verdict patch
 curl -sL https://github.com/owner/repo/pull/123.diff | verdict patch -
 ```
 
-verdict reads git-style and plain unified diffs: colored or not, with quoted
-paths, renames, mode changes, new, deleted and binary files.
+`verdict patch` reads a file, or stdin when you give `-` or nothing. It reads
+git-style and plain unified diffs, colored or not, including quoted paths,
+renames, mode changes, and new, deleted and binary files. The feedback is printed
+when you submit.
 
-Inside a repository that has the patch's old blobs (the `index abc123..def456`
-line), verdict reads the whole old file and applies the patch to it, so the
-review has full files: the full-file view works and highlighting starts from line
-1. Otherwise it rebuilds each file from the patch alone, with correct line
-numbers. A patch can be reviewed anywhere, even outside a repository (there's
-just no draft or notes then).
+When the repository you're in has the patch's old blobs (from the
+`index abc123..def456` lines), verdict reads each whole old file and applies the
+patch to it. Then the full-file view works and highlighting starts from the first
+line. Otherwise verdict rebuilds each file from the patch alone, with blank lines
+between hunks, so line numbers stay right.
+
+You can review a patch outside any repository. There's no draft and no agent
+notes then.
 
 When a patch changes the same file more than once (`git log -p`, a patch series),
-and each change follows on from the one before, the file shows once, with the net
-change, as `git diff` over those commits would show it. When they don't follow on
-(a commit filtered out in between, or no whole files to check against), each
-change shows on its own, one after the other.
+and each change follows on from the one before, the file shows once with the net
+change, as `git diff` over those commits would show it. When the changes don't
+follow on from each other, for example because a commit in between was left out,
+each one shows on its own.
 
-## As git's pager
+## git's pager
+
+Set verdict as git's pager:
 
 ```sh
 git config --global core.pager "verdict pager"
 ```
 
-Now `git diff`, `git show`, `git log -p` and `git stash show -p` open in the
-terminal review. Output that isn't a diff (`git log` without `-p`,
-`git branch`, ...) goes to the usual pager as it comes: `$VERDICT_TEXT_PAGER`,
-else `$PAGER` (unless it's verdict), else `less -R`, run through the shell like
-git runs it. verdict decides from the first 256 KB of output. A diff over 16 MB
-(an unlimited `git log -p` on a big repository, say) is more than a review can
-hold, so it goes to the usual pager too.
+Now `git diff`, `git show`, `git log -p` and `git stash show -p` open in a
+review. The pager review uses the terminal interface unless you add `--gui` to
+the pager command. When you submit, the feedback is printed.
 
-To keep your usual pager and use verdict only when you ask for it:
+Output that isn't a diff (`git log` without `-p`, `git branch`) goes to your usual
+pager as it comes: `$VERDICT_TEXT_PAGER`, else `$PAGER` (unless it's verdict),
+else `less -R` (`more` on Windows). verdict decides from the first 256 KB of
+output. A diff over 16 MB, such as an unlimited `git log -p` on a big repository,
+goes to the usual pager too. git only uses a pager when its output goes to a
+terminal.
+
+Untracked files aren't in `git diff`'s output, so they aren't in a pager review. A
+plain `verdict` includes them.
+
+To keep your usual pager and use verdict only when you ask for it, add aliases:
 
 ```sh
 git config --global alias.vdiff '-c core.pager="verdict pager" diff'
 git config --global alias.vshow '-c core.pager="verdict pager" show'
 ```
 
-The pager review is in the terminal unless you set `--gui` in the pager command.
-It's feedback only: the feedback prints when you submit. Untracked files aren't
-in `git diff`'s output, so they aren't in a pager review; plain `verdict`
-includes them.
+To stop using verdict as the pager:
 
-To undo: `git config --global --unset core.pager`.
+```sh
+git config --global --unset core.pager
+```
 
-## As git's difftool
+## git's difftool
 
 ```sh
 git config --global diff.tool verdict
@@ -61,4 +75,6 @@ git config --global difftool.prompt false
 git difftool
 ```
 
-Each file opens in its own review, named by its path in the repository.
+git runs verdict once per changed file, and each file opens in its own review,
+named by its path in the repository. Without a name, verdict uses the right-hand
+file's name.

@@ -1,38 +1,52 @@
 # Watch mode
 
+Watch mode keeps a review up to date while the agent is still working. Start it
+with `--watch` (or `-w`):
+
 ```sh
 verdict --watch
 ```
 
-The review follows the diff while it's open. Once a second, verdict checks whether
-the changes under review moved (the changed files' content, and what the index
-holds for them). When they did, it reloads, and keeps:
+Once a second, verdict hashes the files under review and checks what the index
+holds for them. When something changed, it reloads the diff. Decisions on hunks
+whose lines are exactly the same as before carry over, and new or changed hunks
+come in undecided. So you can approve what's settled, comment on what isn't, and
+look at each new hunk as it arrives.
 
-- every decision, note, edit and comment on a hunk whose lines are exactly the
-  same as before;
-- whole-file notes, folds, and which file is selected;
+A reload keeps:
+
+- each decision, edit, note and comment on a hunk whose lines didn't change;
+- whole-file comments, folded files and the selected file;
 - your general message and the project rules you're writing.
 
-New and changed hunks come in undecided, so you only look at what's new. A
-review that starts with nothing to show waits for the first change.
+If there's nothing to review yet, verdict waits for the first change:
 
-Use it to review while an agent works: approve what's settled, comment on what
-isn't, and let the rest arrive. Combined with [agent notes](agent-notes.md), which
-also show up live, it's a running conversation about the change.
+```text
+verdict: nothing to review yet; watching for changes
+```
 
-`--watch` works for the working tree and for `--staged`. Commit ranges, pull
-requests and patches don't change, so they can't be watched.
+Notes the agent writes with `verdict note` show up live too, with or without
+`--watch`. See [Agent notes](agent-notes.md#notes-in-an-open-review).
 
-## Reloading by hand
+## What you can watch
 
-**Ctrl+R** reloads at any time, in any review of the working tree or the index,
-even without `--watch`, for example after you fixed a file yourself. In a review
-the Claude Code hook opened, it reloads only that session's files.
+`--watch` works for your unstaged changes and for `--staged`. Commit ranges,
+commits, stashes, pull requests and patches don't change, so verdict refuses:
 
-## Limiting what's watched
+```text
+verdict: --watch follows unstaged or staged changes; HEAD~1.. doesn't change
+```
 
-`-- PATH...` limits the review, and what it follows, to files under those paths:
+To watch part of the repository, add paths after `--`. They're relative to the
+current directory:
 
 ```sh
 verdict --watch -- src/parser
 ```
+
+## Reloading by hand
+
+`Ctrl+R` reloads the diff at any time in a review of the working tree or the
+index, with or without `--watch`. Use it after you fix a file yourself. Decisions
+on unchanged hunks carry over the same way. In a review the Claude Code hook
+opened, `Ctrl+R` only reloads that session's files.

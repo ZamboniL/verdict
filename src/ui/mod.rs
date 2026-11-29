@@ -72,6 +72,7 @@ pub(crate) fn reload(
     Ok(Some((hl_jobs(&r.files), msg)))
 }
 
+/// How the review was started, which decides where its feedback goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Launched by the Claude Code Stop hook: feedback goes back to the agent.
@@ -83,6 +84,7 @@ pub enum Mode {
     Session,
 }
 
+/// What a submitted review produced.
 pub struct Outcome {
     pub message: Option<String>,
     /// What the review asked for, for the session's next review.

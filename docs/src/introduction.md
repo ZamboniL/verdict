@@ -1,49 +1,34 @@
 # verdict
 
-**Code review for AI-written changes, hunk by hunk, fed straight back to the agent.**
-
-verdict opens when your coding agent finishes a turn. It shows exactly what the
-agent changed, next to what you asked for and whether it checked its own work.
-You approve, reject, edit, comment on or ask about each hunk. Your decisions are
-real git operations, and your review becomes the agent's next instruction.
+verdict is a code review tool for changes an AI agent wrote. It shows you the
+agent's diff one hunk at a time (a hunk is one block of changed lines), and you
+approve, reject, edit, comment on or ask about each one. When you submit, verdict
+applies your decisions with git and turns the rest into a message for the agent.
 
 ![verdict reviewing a change: agent notes over the hunks, a debug println rejected with a reason](images/agent-notes.png)
 
-## What makes it different
+Approving a hunk stages it, so the git index is the record of what you've
+accepted. Rejecting a hunk reverts it in your working tree and sends your reason to
+the agent. Comments and questions leave the code where it is and go to the agent
+too. Nothing on disk changes until you submit. [Reviews and the git
+index](how-it-works.md) explains this model, and most of verdict follows from it.
 
-**A review has consequences.** Approving a hunk stages it. Rejecting it reverts it
-in your working tree. Editing it applies your version. Nothing changes until you
-submit, and then git shows the outcome: `git diff --cached` is everything you
-approved.
+With the Claude Code hooks set up, verdict opens on its own when the agent finishes
+a turn. It shows only the files that session changed, next to the prompt you gave
+and the tests the agent ran. When you submit, your review goes back to the agent as
+its next instruction. You can also review later, after the session has closed, and
+the feedback still reaches the session that made the change. [Sessions and
+turns](sessions.md) describes how.
 
-**The loop closes by itself.** With the Claude Code hooks set up, verdict opens
-when the agent stops, shows only the files that session changed, and sends your
-review back as the agent's next instruction. Review later and it still reaches
-the right session, resuming it if it has ended.
+verdict also reviews diffs that no agent wrote: staged changes, commit ranges,
+stashes, pull requests, patch files and Jujutsu revisions. Those reviews are
+feedback only. They build the message, but they don't touch git.
 
-**The agent explains, verdict checks.** The agent can leave a note on any hunk:
-why it made the change, how sure it is. verdict shows that claim next to its own
-checks: risk flags for the usual AI mistakes, files your prompt never mentioned,
-callers that weren't updated, and whether the agent's tests ran and passed
-*after* its last edit.
-
-**It remembers.** What you rejected or asked last time shows over the hunk that
-answers it, with the agent's reply right under it. Notes the agent ignored are
-listed. A comment can become a lasting project rule in `CLAUDE.md`.
-
-**Any diff, not just the agent's.** The same review works on staged changes,
-commit ranges, single commits, stashes, GitHub pull requests (and can post your
-review back to them), patch files, Jujutsu revisions, and every `git diff` when
-verdict is your git pager.
-
-## Two interfaces, one review
-
-verdict runs as a native window (egui) or in your terminal (ratatui), over SSH and
-in tmux too. Both show the same review with the same keys. It's a single Rust
-binary with no runtime, and it starts in a fraction of a second.
+The same review runs as a native window or in your terminal, with the same keys.
 
 ## Where to go next
 
-- [Install](install.md) it, then follow the [quick start](quick-start.md).
-- Connect it to Claude Code with one command: [`verdict setup`](claude-code.md).
-- See how it stacks up against other tools in [verdict compared](compare.md).
+- [Install](install.md) verdict, then do [your first review](quick-start.md).
+- [Set up Claude Code](claude-code.md) so verdict opens when the agent stops.
+- [Reviewing a change](reviewing.md) covers everything you can do in a review.
+- If something doesn't work, see [Troubleshooting](troubleshooting.md).

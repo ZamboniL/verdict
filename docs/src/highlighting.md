@@ -1,76 +1,93 @@
 # Syntax highlighting
 
-verdict highlights with [giallo](https://github.com/getzola/giallo), which runs
-VS Code's TextMate grammars and themes as they are, so code looks the way it does
-in VS Code. Its 220+ grammars and ~65 themes come from shiki's curated set. Run
-`verdict langs` and `verdict themes` to see what's available.
-
-## Extending it
-
-Run `verdict init` to create `~/.config/verdict` (or `$XDG_CONFIG_HOME/verdict`):
-
-| Path | Accepts |
-|---|---|
-| `config.toml` | interface choice, theme and file associations |
-| `grammars/` | TextMate grammars: `.tmLanguage`, `.tmLanguage.json` |
-| `themes/` | VS Code color themes (`.json`), `.tmTheme` |
-| `extensions/` | unpacked VS Code extensions |
-
-Grammars and themes load without any conversion. JSON may have comments and
-trailing commas, themes may `include` another, and a grammar may embed any other
-language by its scope (`source.js`). Sublime's `.sublime-syntax` format isn't
-supported.
-
-**VS Code extensions.** A `.vsix` file is a zip archive. Unzip it into
-`extensions/`:
+verdict highlights code with [giallo](https://github.com/getzola/giallo), which
+runs VS Code's TextMate grammars and color themes as they are. It comes with 260
+languages and 65 themes. `verdict langs` lists the languages with their aliases,
+and `verdict themes` lists the themes, with `*` on the active one:
 
 ```sh
-unzip svelte-vscode.vsix -d ~/.config/verdict/extensions/svelte
-verdict langs | grep user
+verdict themes
 ```
 
-verdict reads the `contributes` section of each extension's `package.json`:
-
-- `grammars`: the TextMate grammars
-- `languages`: the extensions, filenames and first-line patterns that decide
-  which files a grammar applies to
-- `themes`: color themes
-
-**config.toml**
-
-```toml
-[highlight]
-theme = "one-dark-pro"
-
-[languages]                          # like VS Code's files.associations
-"*.mdx" = "markdown"                 # no "/": matches the file name
-"Justfile" = "make"
-"docker/**/*.env" = "shellscript"    # with "/": repo-relative path
+```text
+  andromeeda
+  aurora-x
+  ayu-dark
+...
 ```
 
-Association values can be a language name or alias from `verdict langs`, an
-extension (`ts`), or the scope of a grammar you added (`source.svelte`).
-`verdict langs` warns about values that match nothing.
+To change the theme, set `theme` in [`[highlight]`](configuration.md#highlight).
 
-**How a language is chosen:**
+## Add a language or a theme
 
-1. Your associations.
-2. File names declared by extensions.
-3. The file extension. The longest match wins, so `d.ts` beats `ts`.
-4. The first line, for shebangs and similar.
+verdict loads grammars, themes and VS Code extensions from folders in its config
+directory each time it starts, so a change takes effect with the next review.
 
-Languages you add take priority over builtin ones.
+1. Create the config directory and its folders, if you haven't:
 
-`verdict lang path/to/file` shows which language a file gets.
+   ```sh
+   verdict init
+   ```
 
-**Known limits:**
+2. Put the file in the matching folder:
 
-- A grammar you add replaces a builtin one for its own files, but builtin
-  grammars that embed that language keep using the builtin version.
-- Vue templates aren't fully highlighted: `{{ }}` and directive values like
-  `:class="…"` show as plain text and strings. The Vue grammars as packaged
-  target a scope name the main Vue grammar doesn't use.
+   | Folder | Takes |
+   |---|---|
+   | `grammars/` | TextMate grammars: `.tmLanguage`, `.tmLanguage.json` |
+   | `themes/` | VS Code color themes (`.json`) and `.tmTheme` files |
+   | `extensions/` | unpacked VS Code extensions |
 
-Compiled user grammars are cached in `~/.cache/verdict` and rebuild automatically
-when a file changes.
+   A `.vsix` file is a zip archive. Unzip it into its own folder under
+   `extensions/`:
 
+   ```sh
+   unzip svelte-vscode.vsix -d ~/.config/verdict/extensions/svelte
+   ```
+
+3. Check that verdict found it:
+
+   ```sh
+   verdict langs | grep user
+   ```
+
+   Languages you added are marked `[user]`. Grammars that failed to load are
+   listed under `Warnings:` at the end of `verdict langs`.
+
+From an extension, verdict reads the `contributes` section of its `package.json`:
+`grammars` for the grammars, `languages` for the file extensions, file names and
+first-line patterns each grammar applies to, and `themes` for color themes.
+
+Grammars and themes load without conversion. JSON files may have comments and
+trailing commas, a theme may `include` another, and a grammar may embed another
+language by its scope (`source.js`). Sublime Text's `.sublime-syntax` format isn't
+supported.
+
+## Choose a file's language
+
+verdict picks a file's language in this order:
+
+1. Your associations in [`[languages]`](configuration.md#languages).
+2. File names that your extensions declare, then file names verdict knows
+   (`Dockerfile`, `Makefile`, `Gemfile`, ...).
+3. The file's extension. The longest match wins, so `d.ts` beats `ts`.
+4. The first line, for shebangs and similar markers.
+
+Languages you added take priority over the built-in ones at each step.
+`verdict lang FILE` prints the language a file gets:
+
+```sh
+verdict lang src/types.d.ts
+```
+
+```text
+typescript
+```
+
+A file no rule matches is shown as plain text.
+
+An association's value can be a language name or alias from `verdict langs`, a
+file extension (`ts`), or the scope of a grammar you added (`source.svelte`).
+`verdict langs` warns about values that match no language.
+
+A grammar you add replaces a built-in one for its own files, but built-in grammars
+that embed that language keep using the built-in version.

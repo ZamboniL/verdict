@@ -1,29 +1,54 @@
-# Claude Code integration
+# Set up Claude Code
 
-## One command
+verdict connects to Claude Code through three hooks and a skill. The hooks
+open the review when the agent finishes a turn and send your feedback back. The
+skill teaches the agent to explain its changes with `verdict note` and to read your
+feedback.
 
-```sh
-verdict setup
+## Install the hooks and the skill
+
+1. Run `setup`:
+
+   ```sh
+   verdict setup
+   ```
+
+   ```text
+   verdict: saved the old settings to /home/you/.claude/settings.json.bak-verdict
+   verdict: added verdict's hooks to /home/you/.claude/settings.json
+   verdict: installed the verdict skill in /home/you/.claude/skills/verdict/SKILL.md
+   ```
+
+   Your other settings stay as they were. The backup line only shows when a
+   `settings.json` already existed.
+
+2. Start Claude Code in a git repository and ask the agent for a change. verdict
+   starts tracking a turn when you send the prompt, so a turn that was already
+   running when you installed the hooks doesn't get a review.
+
+3. When the agent finishes its turn, the review opens with the files it changed.
+   The top bar shows the prompt you gave.
+
+4. Review and submit. If you didn't reject, edit, comment, ask or write anything,
+   the agent finishes its turn as usual. Otherwise the agent gets your review as
+   its next instruction and keeps working. When it stops again, the next review
+   shows only the files it changed in response.
+
+Running `verdict setup` again changes nothing:
+
+```text
+verdict: /home/you/.claude/settings.json already has verdict's hooks
 ```
 
-This adds verdict's three hooks to `~/.claude/settings.json` and installs the
-verdict skill in `~/.claude/skills/verdict/`. Your other settings are kept, in
-their order, and the old file is backed up next to it. Running it again changes
-nothing.
+To see what it would write without changing anything, run
+`verdict setup --dry-run`. [`verdict setup`](cli.md#verdict-setup) lists every
+option, including `--project` (this repository's `.claude/` instead of your home's)
+and `--remove`.
 
-| Option | Does |
-|---|---|
-| `--project` | use this repository's `.claude/` instead of your home's |
-| `--dry-run` | print what would be written, change nothing |
-| `--no-skill` | only the hooks |
-| `--remove` | take verdict's hooks out again |
+## What the hooks are
 
-To turn verdict off for one session without touching settings, start Claude Code
-with `VERDICT_DISABLE=1` in the environment.
-
-## What the hooks do
-
-The hooks verdict adds look like this, if you'd rather write them yourself:
+`verdict setup` adds these entries under `hooks` in `settings.json`. You can add
+them by hand instead:
 
 ```json
 {
@@ -41,68 +66,69 @@ The hooks verdict adds look like this, if you'd rather write them yourself:
 }
 ```
 
-1. **When you send a prompt**, verdict records a snapshot of the working tree for
-   that session. It takes a few milliseconds and prints nothing.
-2. **When the agent finishes its turn**, verdict works out which files that
-   session changed during the turn, from the snapshot and the tools the session's
-   transcript shows it used.
-   - If nothing changed (the agent only answered a question), verdict stays
-     closed.
-   - Otherwise the review opens, showing only those files.
-3. **When you submit:**
-   - if you approved everything, the agent finishes normally;
-   - otherwise your review becomes the agent's next instruction, and it keeps
-     working on it. The next review shows only what it changed in response.
+`setup` writes `verdict hook` when the `verdict` on your `PATH` is the program you
+ran. Otherwise it writes that program's full path, so the hook runs the same
+build.
 
-The long `Stop` timeout lets you take your time. `SessionEnd` is optional: it
-tells verdict a session has closed, so a later review can resume it.
+| Event | What verdict does |
+|---|---|
+| `UserPromptSubmit` | Records a snapshot of the working tree for the session, and adds any feedback queued for it to your prompt. |
+| `Stop` | Opens the review of the files the session changed during the turn, if there are any, and replies with your feedback. |
+| `SessionEnd` | Marks the session as ended, so a later review resumes it with `claude --resume`. |
+
+The `Stop` timeout is 24 hours, so the hook doesn't cut your review short.
+`SessionEnd` is optional. Without it, verdict queues late feedback instead of
+resuming the session. [Sessions and turns](sessions.md) explains how verdict
+decides which files belong to a session and where feedback goes.
 
 ## The skill
 
-The skill (print it with `verdict skill`) teaches the agent to work with verdict:
+`setup` writes the skill to `~/.claude/skills/verdict/SKILL.md`
+(`verdict skill path` prints the location, and `verdict skill` prints the text).
+It tells the agent to:
 
-- leave [notes](agent-notes.md) on the parts of its change that need judgment,
+- leave [notes](agent-notes.md) on the parts of its change that need explaining,
   with `verdict note`;
-- answer your questions on the lines you asked them about, so the answer shows
-  under the question in the next review;
-- read each part of your feedback correctly: rejected hunks are already reverted,
-  edited hunks are your version, comments are still unstaged.
+- answer your questions by noting the answer on the lines you asked about, so it
+  shows under the question in your next review;
+- read your feedback correctly: rejected hunks are already reverted, edited hunks
+  are your version, and commented hunks are still there, unstaged.
 
-## Reviewing after the turn is over
+Pass `--no-skill` to `setup` to install only the hooks.
 
-You can skip the review, let the hook time out, or close Claude Code. verdict
-still knows which session made which changes. Run `verdict` in the repo later and
-it:
+## Turn verdict off
 
-1. Finds the session whose changes are still on disk exactly as it left them, and
-   reviews only those files. If several sessions left changes, it reviews the most
-   recently active one and lists the others. `verdict --session ID` picks one (the
-   start of the id is enough); `verdict --no-session` reviews everything and only
-   prints the feedback.
-2. On submit, sends the feedback back to that session:
-   - **if the session has ended**, verdict runs `claude --resume <id> <feedback>`
-     in this terminal (after the window closes, if you used the window), so you
-     land in the resumed chat with your review sent;
-   - **if the session may still be open**, the feedback is queued, and the
-     `UserPromptSubmit` hook adds it to the next prompt you send there.
+To turn verdict off for one session, start Claude Code with `VERDICT_DISABLE` set
+to any value:
 
-A long review isn't passed inline: it's saved to `.git/verdict/feedback/<id>.md`
-and the agent is asked to read it. `VERDICT_CLAUDE` sets the command used instead
-of `claude`.
+```sh
+VERDICT_DISABLE=1 claude
+```
 
-## The terminal interface from a hook
+The hooks then do nothing. To remove the hooks for good, run
+`verdict setup --remove`. The skill stays. Delete the folder that
+`verdict skill path` names to remove it too.
 
-Claude Code owns the terminal while the hook runs, so the terminal review opens
-somewhere else:
+## Use the terminal interface from the hook
 
-- **inside tmux**, in a popup over the agent (tmux 3.2+), or next to it with
-  `tmux = "split"` (or `"window"`) in `[ui]`;
-- **otherwise**, in the terminal emulator you name:
+The hook opens the window when there's a display. If you've chosen the terminal
+interface (`mode = "tui"` in [`config.toml`](configuration.md#ui),
+`VERDICT_UI=tui`, or there's no display), verdict can't draw in Claude Code's
+terminal, because Claude Code is using it. It opens the review somewhere else:
+
+- Inside tmux, it opens a popup over Claude Code's pane. Set `tmux = "split"` in
+  `[ui]` for a pane next to it, or `tmux = "window"` for a new tmux window. The
+  popup needs tmux 3.2 or newer.
+- Outside tmux, it runs the command you set in `terminal`, with the review
+  appended to it:
 
   ```toml
   [ui]
   mode = "tui"
-  terminal = ["wezterm", "start", "--"]   # or ["kitty"], ["gnome-terminal", "--wait", "--"]
+  terminal = ["wezterm", "start", "--"]
   ```
 
-If there's neither, verdict falls back to the window when it can open one.
+  `["kitty"]` and `["gnome-terminal", "--wait", "--"]` work the same way.
+
+If verdict has neither and there's a display, it opens the window. Otherwise the
+hook prints an error, and the agent finishes its turn.

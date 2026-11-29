@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use theme::{pal, setup_style};
 
+/// Show `review` in the window until it's submitted (`Some`) or closed (`None`).
 pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
     let result: Rc<RefCell<Option<Outcome>>> = Rc::default();
     let capture = Capture::from_env();

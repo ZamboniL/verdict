@@ -1,6 +1,6 @@
 [book]
 title = "verdict"
-description = "Hunk-by-hunk review of AI-written code, fed straight back to the agent"
+description = "Hunk-by-hunk review of AI-written code changes, fed back to the agent"
 authors = ["the verdict contributors"]
 language = "en"
 src = "src"

@@ -7,6 +7,7 @@
 use crate::diff::{Decision, FileDiff, Hunk};
 use serde::{Deserialize, Serialize};
 
+/// What kind of feedback the last review gave on a hunk or file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AskKind {
@@ -143,6 +144,7 @@ pub struct Linked {
 }
 
 impl Linked {
+    /// The items shown over hunk `hi` of file `fi`.
     pub fn on_hunk(&self, fi: usize, hi: usize) -> impl Iterator<Item = usize> + '_ {
         self.by_file
             .get(fi)
@@ -152,6 +154,7 @@ impl Linked {
             .map(|(_, i)| *i)
     }
 
+    /// The items about file `fi` as a whole.
     pub fn on_file(&self, fi: usize) -> impl Iterator<Item = usize> + '_ {
         self.by_file
             .get(fi)

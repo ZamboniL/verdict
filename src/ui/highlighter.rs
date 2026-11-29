@@ -9,6 +9,7 @@ use std::sync::mpsc;
 /// Files longer than this are only partly highlighted.
 pub const MAX_HL_LINES: usize = 50_000;
 
+/// A file to highlight in the background.
 pub struct HlJob {
     file: usize,
     path: String,
@@ -17,6 +18,7 @@ pub struct HlJob {
     upto: (usize, usize),
 }
 
+/// One job per file of the review.
 pub fn hl_jobs(files: &[FileDiff]) -> Vec<HlJob> {
     files
         .iter()

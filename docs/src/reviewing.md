@@ -1,99 +1,119 @@
 # Reviewing a change
 
-Each changed file is a card. Its hunks are numbered (1/3, 2/3, ...) and joined in
-the gutter. Flagged files come first, most severe first; lockfiles and generated
-files come last, folded.
+A review is a list of file cards. Each card holds the file's hunks, numbered `1/3`,
+`2/3`, and so on, and shows the file's [risk flags](risk-flags.md) at the top. One
+hunk at a time is selected, and the keys act on it. This page covers what you can
+do in a review. [Keys](keys.md) lists every key.
 
-## Decisions
+## The order of files
 
-| Action | Hunk | Whole file |
+Files with risk flags come first, the most severe first. Noise comes last: lockfiles,
+minified bundles, generated and vendored files. Noise cards start folded. Set
+`order = "path"` in [`[review]`](configuration.md#review) to keep git's order
+instead. Noise is still folded then.
+
+## Deciding on a hunk
+
+| Key | Decision | What happens on submit |
 |---|---|---|
-| Approve (stage it) | `a` | `A` |
-| Reject (revert it, with a reason) | `r` | `R` |
-| Edit inline | `e` | — |
-| Comment (keep it, send a note) | `c` | `C` |
-| Ask (keep it, the agent answers) | `w` | — |
-| Comment on lines | `v`, then `c` | — |
-| Clear the decision | `x` | — |
+| `a` | approve | the hunk is staged |
+| `r` | reject, with a reason | the hunk is reverted, and the reason goes to the agent |
+| `e` | edit | your version replaces the hunk, staged |
+| `c` | comment | the hunk stays unstaged, and the comment goes to the agent |
+| `w` | ask a question | the hunk stays unstaged, and the agent is asked to answer |
+| `x` | clear the decision | the hunk stays undecided |
 
-Pressing an active decision again clears it. **Approve file** folds the card and
-moves on to the next undecided file. Hunks you leave undecided stay as they are,
-unstaged, and show up again in the next review. `Ctrl+A` approves every pending
-hunk; `z` approves the lockfiles and generated files.
+Pressing the key of the decision a hunk already has clears it. A hunk you leave
+undecided stays unstaged, and shows up again in the next review. [Reviews and the
+git index](how-it-works.md#what-submitting-does) explains what each decision does
+in git.
 
-**Questions** (`w`) keep the hunk unstaged like a comment. The agent is told to
-answer and leave the code alone, and to put its answer on the hunk's lines, where
-it shows under your question next time (see [Agent notes](agent-notes.md)).
+A reason for a rejection is optional. Without one, the agent is told to reconsider
+the approach.
+
+## Deciding on a whole file
+
+`A`, `R` and `C` approve, reject or comment on every hunk of the selected file at
+once. Approving a file folds its card and moves on to the next undecided hunk.
+Rejecting a file asks for one reason for the whole file. `z` approves the undecided
+hunks of the noise files, and `Ctrl+A` approves every hunk that's still undecided.
+
+## Writing reasons, comments and questions
+
+In the window, `r`, `c` and `w` open a text box under the hunk. While the box is
+empty, your saved reasons show as chips you can click. `Esc` leaves the box.
+
+In the terminal, the text box is the bottom bar. `Enter` saves, `Esc` cancels, and
+`Alt+Enter` starts a new line. `Ctrl+R` cycles through your saved reasons, and
+`Ctrl+O` moves the text to your editor (`$VISUAL`, then `$EDITOR`, then `vi`, or
+`notepad` on Windows). Press `Enter` or `i` on a hunk later to change what you
+wrote.
+
+The saved reasons come from `reasons` in [`[review]`](configuration.md#review).
+
+## Editing a hunk
+
+`e` starts from the hunk's new lines and lets you rewrite them. The window edits
+them in place. The terminal opens them in your editor. Your version replaces the agent's on
+submit, in the working tree and in the index, and the agent sees both versions in
+the [feedback](feedback.md).
+
+You can't edit binary files, or hunks in a feedback-only review.
 
 ## Commenting on lines
 
-Press **v** to pick lines in the selected hunk, or click a line number
-(Shift+click for a range). In line mode `j` / `k` move line by line, across hunks,
-and `J` / `K` extend the pick. **c** or **Enter** writes a comment on the picked
-lines, **Esc** leaves line mode.
+1. Press `v` on a hunk to start line mode on its first changed line, or click a
+   line number to start on that line.
+2. Move with `j` and `k`. These move line by line, across hunks. `J` and `K`
+   extend the selection down or up. You can also Shift+click a second line
+   number to pick a range.
+3. Press `c` or `Enter`, type your comment, and save it.
+4. Press `Esc` to leave line mode.
 
-A line comment on an undecided hunk marks it as commented, so the change stays
-unstaged. On an approved hunk it stays approved, and the comment is still sent.
-The agent gets the exact lines quoted with it.
+The agent gets your comment with the exact lines quoted. A line comment on an
+undecided hunk marks it as commented, so it stays unstaged. A line comment on an
+approved hunk keeps the approval, and the comment is still sent.
 
 ## Views
 
 | Key | View |
 |---|---|
-| `f` | **full file**: the whole file, with unchanged code between the hunk cards |
-| `s` | **split**: old and new side by side |
-| `Space` | fold / unfold the file |
+| `f` | the whole file, including the unchanged lines between hunks |
+| `s` | split view: the old version and the new one side by side |
+| `Space` | fold or unfold the selected file |
+
+Inside a changed line, the words that changed are highlighted.
 
 ![The split view](images/split.png)
 
-Inside a changed line, the words that actually changed are highlighted. Renamed
-files are shown as renames, with only the edits made along with the move. Set
-`layout = "split"` in `[ui]` to start in the split view, or `layout = "auto"` to
-get it whenever the window or terminal is wide enough.
+To start in the split view, set `layout = "split"` in
+[`[ui]`](configuration.md#ui). `layout = "auto"` uses the split view when the
+window or terminal is wide enough.
 
-## Risk flags
+## Messages and rules
 
-Flags sit on the hunk or file they're about, colored by how much they matter (red,
-amber, gray):
+The general message is for anything that isn't about one hunk. In the window, it's
+the box at the bottom. In the terminal, press `m`. It goes first in the feedback.
 
-- tests deleted or skipped, assertions removed;
-- errors swallowed; `unwrap`, `any`, `@ts-ignore` and similar escape hatches;
-- TODOs, debug output, commented-out code;
-- possible secrets;
-- new dependencies, CI or tooling config edits, large deletions;
-- **changed function signatures whose callers in other files weren't updated**;
-- files your prompt doesn't name.
-
-They're pattern matching, not analysis: a pointer to look closer, never sent to the
-agent. Patterns about code only look at code: the file's own grammar tells
-strings and comments apart, so a TODO counts only in a comment and an `unwrap()`
-inside a string doesn't count.
-
-What a language's code looks like comes from its **language pack**, and a pack's
-patterns only run on that language's files: JavaScript's `.skip(` never flags a
-Rust iterator. verdict has packs for Rust, JavaScript and TypeScript, Python, Go,
-Java and Kotlin, PHP (with PHPUnit, Pest, and the Laravel and Symfony dump
-helpers; Blade templates are left out), Ruby, shell and CSS. Files in other
-languages still get the flags that don't depend on the language: secrets, TODO
-markers in comments, config and dependency files, deleted tests and large
-deletions, and files your prompt doesn't name.
-
-## Project rules
-
-`!` turns the selected note into a rule. Rules start from the hunk's note (or its
-last line comment, or the file's note) and can be edited before you submit. On
-submit they're appended to `CLAUDE.md` under `## Review rules` (`rules_file`
-changes the file), and the agent is told to follow them from now on.
-
-## Nothing gets lost
-
-An unsubmitted review is saved as you go, in `.git/verdict/draft.json`, and comes
-back after a crash, a closed window or a hook timeout, for files whose content is
-exactly what you reviewed. Submitting removes the draft, and so do **Skip** in the
-window and `q` in the terminal, since you're discarding the review on purpose.
+`!` turns the selected hunk's reason, comment or question into a project rule. If
+the hunk has none, verdict uses its last line comment, or the file's comment. You
+can change the text before you submit. On submit, verdict appends the rules to
+`CLAUDE.md` under a `## Review rules` heading, and the agent is told to follow
+them from now on. Set `rules_file` in [`[review]`](configuration.md#review) to use
+another file, such as `AGENTS.md`.
 
 ## Submitting
 
-**Ctrl+Enter** submits in the window. In the terminal, **S** asks first and
-**Ctrl+S** submits at once. See [What the agent receives](feedback.md) for the
-message it produces.
+| Interface | Submit | Submit after a confirmation | Leave without submitting |
+|---|---|---|---|
+| Window | `Ctrl+Enter`, or the **Submit** button | | the skip button, or close the window |
+| Terminal | `Ctrl+S` or `Ctrl+Enter` | `S` | `q` or `Ctrl+C` |
+
+On macOS, `Cmd` works in place of `Ctrl`. In a review the hook opened, the window's
+button says **Send** when there's feedback, and **Done** when there's nothing to
+send.
+
+Leaving without submitting changes nothing in git. Closing the window keeps your
+decisions as a draft. The skip button throws the draft away. In the terminal, `q`
+asks first when you've decided anything, and `y` throws the draft away. See
+[Unsubmitted reviews](how-it-works.md#unsubmitted-reviews).

@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
+/// `verdict pack --help`, also printed on a usage error.
 pub const PACK_HELP: &str = "\
 verdict pack: what the language packs make of a change, a command or an output
 
@@ -23,6 +24,7 @@ USAGE:
       Whether a check's output on stdin shows a failure: failed or passed.
 ";
 
+/// `verdict pack ARGS...`.
 pub fn run(args: &[String]) -> ExitCode {
     let usage = || {
         eprint!("{PACK_HELP}");

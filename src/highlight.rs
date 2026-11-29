@@ -58,6 +58,7 @@ pub enum TokKind {
     Str,
 }
 
+/// A run of text in one style.
 #[derive(Clone, Debug)]
 pub struct Span {
     pub rgb: [u8; 3],
@@ -66,6 +67,7 @@ pub struct Span {
     pub text: String,
 }
 
+/// A highlighted line.
 pub type Line = Vec<Span>;
 
 /// `$XDG_CONFIG_HOME/verdict`, else `~/.config/verdict`, or `%APPDATA%\verdict` on
@@ -102,6 +104,7 @@ struct HighlightCfg {
     theme: Option<String>,
 }
 
+/// The `config.toml` that `verdict init` writes.
 pub const EXAMPLE_CONFIG: &str = r#"# verdict configuration
 
 [ui]
@@ -318,6 +321,7 @@ struct ExtLanguage {
     alias: Option<String>,
 }
 
+/// The languages and themes verdict knows: giallo's built-in ones and the user's.
 pub struct Registry {
     hl: giallo::Registry,
     pub theme_name: String,
@@ -337,6 +341,7 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Load the built-in languages and themes and the user's, from [`config_dir`].
     pub fn load() -> Registry {
         Registry::load_from(&config_dir())
     }

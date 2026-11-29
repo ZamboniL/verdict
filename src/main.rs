@@ -32,87 +32,94 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const HELP: &str = "\
-verdict: hunk-by-hunk review of AI-written changes
+verdict: review AI-written changes hunk by hunk, and send the review to the agent
 
 USAGE:
-  verdict [PATH]     Review unstaged changes in the repo containing PATH (default: .)
-                     Feedback is printed to stdout and saved to .git/verdict-feedback.md
+  verdict [PATH]     Review the unstaged changes (new files included) in the repo
+                     containing PATH (default: .). On submit, approved hunks are
+                     staged and rejected ones reverted. The feedback is printed to
+                     stdout and saved to .git/verdict-feedback.md
   verdict --staged [PATH]
-                     Review staged changes (HEAD -> index). Feedback only: nothing in
-                     git changes, and hunks can't be edited
+                     Review staged changes (HEAD -> index; --cached works too)
   verdict RANGE [PATH]
-                     Review a commit range, feedback only: A..B, A.. (to HEAD), or
-                     A...B (from where B branched off A), e.g. HEAD~3.. or main...feature
-  verdict setup      Connect verdict to Claude Code: add its hooks to
-                     ~/.claude/settings.json (--project: this repo's) and install
-                     the skill that teaches the agent `verdict note`
-  verdict skill      Print that skill (instructions for agents)
-  verdict show [REV] Review one commit against its parent (default HEAD), feedback only
-  verdict stash [N]  Review a stash entry (default the latest), feedback only
+                     Review a commit range: A..B, A.. (to HEAD), ..B (from HEAD),
+                     or A...B (from where B branched off A), e.g. HEAD~3..
+  verdict show [REV] Review one commit against its parent (default HEAD)
+  verdict stash [N]  Review a stash entry (default the latest)
   verdict pr N|OWNER/REPO#N|URL [--base BRANCH] [--post]
-                     Review a GitHub pull request (or GitLab merge request): fetches
-                     its head with plain git, no token or gh needed, and diffs it
-                     from where it left its base. Feedback only, or with --post
-                     posted to the pull request as a review (with gh): line
+                     Review a GitHub pull request or GitLab merge request. Its head
+                     is fetched with plain git (no token or gh needed) and diffed
+                     from where it left its base branch (--base picks the branch).
+                     --post posts the review to GitHub on submit, with gh: line
                      comments, and changes requested when you rejected something
   verdict patch [FILE|-]
-                     Review a patch file, or one piped in. Feedback only
-  verdict pager      Git's pager: `git config --global core.pager \"verdict pager\"`
-                     reviews every `git diff`, `git show` and `git log -p` in the
-                     terminal; other output goes to $PAGER (or less -R)
+                     Review a patch file, or one on stdin
+  verdict pager      Review diffs as git's pager:
+                       git config --global core.pager \"verdict pager\"
+                     Output that isn't a diff goes to $VERDICT_TEXT_PAGER, $PAGER
+                     or less -R
   verdict difftool LEFT RIGHT [NAME]
-                     Review two files: `git config --global difftool.verdict.cmd
-                     'verdict difftool \"$LOCAL\" \"$REMOTE\" \"$MERGED\"'`
-  verdict jj [REV]   Review a Jujutsu revision (default @), feedback only
-  ... -- PATH...     Only review files under these paths
-  --watch, -w        Follow the diff while the review is open: as the agent keeps
-                     working, new and changed hunks appear, and decisions on hunks
-                     that didn't change are kept (Ctrl+R reloads by hand)
-  verdict hook       Claude Code hook entry point (reads hook JSON on stdin)
-                     for UserPromptSubmit, Stop and SessionEnd
-  verdict note PATH[:LINE[-END]] SUMMARY [--why TEXT]
-                     For agents: explain a change to the reviewer. The note shows
-                     over its hunk, in an open review too (see verdict note --help)
-  verdict notes      List the agent's notes (--json; --reviewer for the reviewer's
-                     unsubmitted ones; `clear` removes them)
-  verdict pack flags|command|output
-                     What the language packs make of the unstaged changes, a
-                     shell command or a check's output, printed plainly (see
-                     verdict pack --help)
-  verdict langs      List languages (builtin + yours) and grammar load warnings
-  verdict themes     List syntax themes; the active one is marked with *
-  verdict lang FILE  Show which language FILE is highlighted as
-  verdict init       Create the config dir with an example config.toml
+                     Review two files, as git's difftool:
+                       git config --global difftool.verdict.cmd \\
+                         'verdict difftool \"$LOCAL\" \"$REMOTE\" \"$MERGED\"'
+  verdict jj [REV]   Review a Jujutsu revision (default @)
 
-SESSIONS:
-  When the changes came from a Claude Code session (with the hooks set up), a plain
-  `verdict` reviews only that session's files and sends your feedback back to it:
-  it resumes an ended session with `claude --resume`, or queues the feedback for
-  the next prompt in a session that's still open.
-  --session ID       Review the changes of this session (an id or the start of one)
-  --no-session       Review every change and only print the feedback
+  Every review except a plain `verdict` is feedback only: nothing in git changes,
+  and hunks can't be edited.
 
-AGENT NOTES:
+OPTIONS FOR ANY REVIEW:
+  --gui              Review in the native window
+  --tui              Review in the terminal
+  --watch, -w        Follow the diff while the review is open: new and changed
+                     hunks appear, and decisions on unchanged hunks are kept
+                     (Ctrl+R reloads by hand)
+  -- PATH...         Only review files under these paths
   --agent-context FILE
                      Show the notes in FILE over their hunks: Hunk's agent-context
-                     JSON, or a batch of its live comments. `-` reads stdin.
-                     Notes agents write with `verdict note` show without it.
+                     JSON, or a batch of its live comments. `-` reads stdin. Notes
+                     written with `verdict note` show without it
+  --session ID       Review the changes of this Claude Code session (an id or the
+                     start of one) and send the feedback to it
+  --no-session       Review every change, and only print the feedback
 
-INTERFACE:
-  --gui              Review in a native window
-  --tui              Review in the terminal
-  Without a flag: $VERDICT_UI (gui, tui or auto), then `mode` in the [ui] section of
-  config.toml, then auto: the window when a display is available, else the terminal.
-  From a hook, the terminal interface opens in tmux (a popup, or a split or window:
-  `tmux` in [ui]), or in the terminal emulator set by `terminal` in [ui].
+  Without --gui or --tui: $VERDICT_UI (gui, tui or auto), then `mode` in the [ui]
+  section of config.toml, then auto: the window when a display is available, else
+  the terminal.
 
-Syntax highlighting uses VS Code's grammars and themes and is extensible: drop
-TextMate grammars into ~/.config/verdict/grammars (.tmLanguage, .tmLanguage.json),
-themes into .../themes (VS Code .json, .tmTheme), or unpacked VS Code extensions
-into .../extensions.
+CLAUDE CODE:
+  verdict setup      Add verdict's hooks to ~/.claude/settings.json (--project:
+                     this repo's .claude/settings.json) and install the skill that
+                     teaches the agent `verdict note` (see verdict setup --help)
+  verdict hook       The hook entry point for UserPromptSubmit, Stop and
+                     SessionEnd (reads the hook's JSON on stdin)
+  verdict skill      Print the skill (see verdict skill --help)
 
-The git index is the 'approved' state: approving stages a hunk, rejecting reverts it
-in the working tree. Nothing is written until you submit.
+  With the hooks set up, a plain `verdict` reviews only the files of the session
+  that changed them and sends the feedback back to it: it resumes an ended session
+  with `claude --resume`, or queues the feedback for the next prompt in a session
+  that's still open.
+
+FOR AGENTS:
+  verdict note PATH[:LINE[-END]] SUMMARY [--why TEXT]
+                     Explain a change to the reviewer. The note shows over its
+                     hunk, in an open review too (see verdict note --help)
+  verdict notes      List the agent's notes (--json; --reviewer for the reviewer's
+                     unsubmitted decisions; `clear` removes them)
+
+SETUP AND INFORMATION:
+  verdict init       Create the config directory with an example config.toml
+  verdict langs      List languages (built-in and yours) and grammar warnings
+  verdict themes     List syntax themes; * marks the active one
+  verdict lang FILE  Show which language FILE is highlighted as
+  verdict pack flags|command|output
+                     What the language packs make of the unstaged changes, a
+                     shell command, or a check's output (see verdict pack --help)
+
+Config lives in ~/.config/verdict (or $XDG_CONFIG_HOME/verdict; %APPDATA%\\verdict
+on Windows). Add TextMate grammars to its grammars/ folder, VS Code themes to
+themes/, and unpacked VS Code extensions to extensions/.
+
+Documentation: https://zambonil.github.io/verdict/docs/
 ";
 
 fn main() -> ExitCode {
@@ -211,7 +218,9 @@ fn main() -> ExitCode {
                 "pr" => match one {
                     Some(s) => Input::Pr(s),
                     None => {
-                        eprintln!("usage: verdict pr NUMBER|OWNER/REPO#N|URL [--base BRANCH]");
+                        eprintln!(
+                            "usage: verdict pr NUMBER|OWNER/REPO#N|URL [--base BRANCH] [--post]"
+                        );
                         return ExitCode::FAILURE;
                     }
                 },

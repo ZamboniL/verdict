@@ -1,35 +1,33 @@
 # Configuration
 
-`verdict init` creates `~/.config/verdict` (or `$XDG_CONFIG_HOME/verdict`;
-`%APPDATA%\verdict` on Windows) with an example `config.toml`. Every setting is
-optional.
+verdict reads `config.toml` from its config directory:
+
+| System | Config directory |
+|---|---|
+| Linux, macOS | `$XDG_CONFIG_HOME/verdict` when `XDG_CONFIG_HOME` is set to an absolute path, else `~/.config/verdict` |
+| Windows | `$XDG_CONFIG_HOME/verdict` when it's set, else `%APPDATA%\verdict` |
+
+`verdict langs` prints the directory on its first line. `verdict init` creates it,
+with an example `config.toml` and empty `grammars/`, `themes/` and `extensions/`
+folders. It never overwrites a `config.toml` you already have.
+
+Every setting is optional, and a key that takes a list also takes a single string.
+A file that isn't valid TOML is ignored as a whole, and `verdict langs` prints the
+parse error. Here's a config with every key set:
 
 ```toml
 [ui]
-# "gui", "tui" or "auto" (the window when there's a display). --gui / --tui and
-# $VERDICT_UI override it.
 mode = "auto"
-# "unified", "split" (old | new side by side), or "auto" (split when the window or
-# terminal is wide enough). Toggle with `s` while reviewing.
 layout = "unified"
-# From the Claude Code hook, inside tmux: "popup", "split" or "window".
 tmux = "popup"
-# From the hook, outside tmux: a command that opens a terminal emulator and runs
-# the program appended to it.
-# terminal = ["wezterm", "start", "--"]
+terminal = ["wezterm", "start", "--"]
 
 [review]
-# Riskiest files first ("risk"), or git's order ("path").
 order = "risk"
-# More globs for noise (folded, sorted last), on top of the lockfiles and generated
-# files the language packs list. noise_defaults = false keeps only yours.
 noise = ["docs/api/**"]
 noise_defaults = true
-# Quick picks for a reason or comment.
 reasons = ["Needs a test", "Too clever: simplify it", "Out of scope for this task"]
-# Run when a review of your working tree opens; failures go in the feedback.
 checks = ["cargo test"]
-# Where rules made with `!` are added.
 rules_file = "CLAUDE.md"
 
 [highlight]
@@ -40,27 +38,152 @@ theme = "dark-plus"
 "docker/**/*.env" = "shellscript"
 ```
 
-## Environment
+## `[ui]`
 
-| Variable | Does |
+### `mode`
+
+Which interface reviews open in.
+
+| Value | Interface |
 |---|---|
-| `VERDICT_UI` | `gui`, `tui` or `auto`, between the flags and `mode` |
-| `VERDICT_DISABLE` | set in a Claude Code session to turn the hooks off |
-| `VERDICT_CLAUDE` | the command used instead of `claude` to resume a session |
-| `VERDICT_AUTHOR` | the default author of `verdict note` |
-| `VERDICT_TEXT_PAGER` | the pager for non-diff text in pager mode |
-| `VERDICT_GUI_BACKEND` | `x11` or `wayland` on Linux |
-| `VERDICT_TITLE_BAR` | `system` for the system's title bar |
+| `"auto"` (default) | the window when there's a display, else the terminal |
+| `"gui"` or `"window"` | the window |
+| `"tui"` or `"terminal"` | the terminal |
 
-## Where verdict keeps state
+On Linux, "a display" means `DISPLAY` or `WAYLAND_DISPLAY` is set. On macOS and
+Windows, there's always one. `--gui` and `--tui` override `mode`, and so does the
+`VERDICT_UI` environment variable, which takes the same values. An unknown value
+counts as `"auto"`.
 
-Everything verdict writes about a repository lives in `.git/verdict/`:
+### `layout`
 
-| Path | What |
+How hunks are drawn when a review opens.
+
+| Value | Layout |
 |---|---|
-| `draft.json` | unsubmitted reviews |
-| `notes.json` | the agent's notes |
-| `owners/<session>.json` | which session changed which files |
-| `pending/<session>.md` | feedback waiting for an open session |
-| `feedback/<session>.md` | feedback too long to pass inline |
-| `../verdict-feedback.md` | the last feedback message |
+| `"unified"` (default) | one column, with removed and added lines interleaved |
+| `"split"` | the old version and the new one side by side |
+| `"auto"` | split when the window or terminal is wide enough, unified otherwise |
+
+`s` switches between unified and split while you review.
+
+### `tmux`
+
+Where a review opened by the Claude Code hook shows the terminal interface when
+Claude Code runs inside tmux.
+
+| Value | Where |
+|---|---|
+| `"popup"` (default) | a popup over Claude Code's pane (tmux 3.2 or newer) |
+| `"split"` | a new pane next to Claude Code's |
+| `"window"` | a new tmux window |
+
+See [Use the terminal interface from the
+hook](claude-code.md#use-the-terminal-interface-from-the-hook).
+
+### `terminal`
+
+A command that opens a terminal emulator and runs the program appended to it. No
+default. verdict uses it to show the terminal interface from the hook outside
+tmux, and to resume a Claude Code session when it has no terminal of its own.
+
+```toml
+terminal = ["wezterm", "start", "--"]
+# terminal = ["kitty"]
+# terminal = ["gnome-terminal", "--wait", "--"]
+```
+
+A string is split on spaces, so `terminal = "wezterm start --"` works too.
+
+## `[review]`
+
+### `order`
+
+The order of the files in a review. `"risk"` (default) puts files with [risk
+flags](risk-flags.md) first, the most severe first, and noise last. `"path"` keeps
+git's order. Any other value counts as `"risk"`.
+
+### `noise`
+
+Globs for more files to treat as noise. Default `[]`. Noise files start folded,
+sort last, and `z` approves them. The globs match paths relative to the
+repository root, and `**` crosses folders.
+
+```toml
+noise = ["docs/api/**", "**/*.snap"]
+```
+
+### `noise_defaults`
+
+Whether the lockfiles, generated and vendored files that the [language
+packs](language-packs.md) list count as noise too. Default `true`. With `false`,
+only your `noise` globs count.
+
+### `reasons`
+
+Saved reasons and comments to pick from: chips in the window, `Ctrl+R` in the
+terminal's text box. The default is six built-in reasons:
+
+```text
+Needs a test
+Too clever: simplify it
+Out of scope for this task
+Don't change this
+Match the existing style
+Handle the error instead of ignoring it
+```
+
+Empty strings are dropped, so `reasons = []` turns the picks off.
+
+### `checks`
+
+Shell commands to run when a review of your working tree opens. Default `[]`.
+`check` works as the key name too.
+
+```toml
+checks = ["cargo test", "cargo clippy -- -D warnings"]
+```
+
+verdict runs them one after another in the background, in the repository root,
+through `sh -c` (`cmd /C` on Windows), on the agent's version of the code. Each
+result shows in the [turn panel](turn.md#the-turn-panel). A failed check's last 30
+lines of output go in the feedback, if the review sends any. Other reviews, like
+`--staged` or a commit range, don't run checks.
+
+### `rules_file`
+
+The file that rules made with `!` are added to, relative to the repository root.
+Default `"CLAUDE.md"`. verdict adds them under a `## Review rules` heading, which
+it creates if it's missing. An empty value counts as the default.
+
+## `[highlight]`
+
+### `theme`
+
+The syntax highlighting theme. Default `"dark-plus"`. It can be any theme that
+`verdict themes` lists, including ones you added. An unknown theme falls back to
+`dark-plus`, and `verdict themes` prints a warning about it. See [Syntax
+highlighting](highlighting.md).
+
+## `[languages]`
+
+File associations, like VS Code's `files.associations`. Each key is a glob, and
+each value is a language. A glob without `/` matches the file name. A glob with
+`/` matches the path relative to the repository root.
+
+```toml
+[languages]
+"*.mdx" = "markdown"
+"Justfile" = "make"
+"docker/**/*.env" = "shellscript"
+```
+
+See [Syntax highlighting](highlighting.md#choose-a-files-language) for the values
+you can use.
+
+## See also
+
+- [Environment variables](environment.md), including `VERDICT_UI`, which
+  overrides `mode`.
+- [Files verdict keeps](files.md), for the state verdict writes in each
+  repository.

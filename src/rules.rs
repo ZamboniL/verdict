@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+/// The heading project rules are added under.
 pub const HEADING: &str = "## Review rules";
 
 /// One bullet per rule, on one line.

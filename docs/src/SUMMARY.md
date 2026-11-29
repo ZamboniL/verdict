@@ -5,16 +5,22 @@
 # Getting started
 
 - [Install](install.md)
-- [Quick start](quick-start.md)
-- [Claude Code integration](claude-code.md)
+- [Your first review](quick-start.md)
+- [Set up Claude Code](claude-code.md)
+
+# How verdict works
+
+- [Reviews and the git index](how-it-works.md)
+- [Sessions and turns](sessions.md)
+- [What the agent receives](feedback.md)
 
 # Reviewing
 
 - [Reviewing a change](reviewing.md)
+- [Risk flags](risk-flags.md)
 - [Judging the turn](turn.md)
 - [Agent notes](agent-notes.md)
 - [Watch mode](watch.md)
-- [What the agent receives](feedback.md)
 
 # Diffs from anywhere
 
@@ -26,13 +32,16 @@
 # Setting it up
 
 - [Configuration](configuration.md)
+- [Environment variables](environment.md)
 - [Syntax highlighting](highlighting.md)
+- [Language packs](language-packs.md)
 
 # Reference
 
 - [Command line](cli.md)
 - [Keys](keys.md)
 - [Notes file format](notes-format.md)
-- [How it works](how-it-works.md)
-- [verdict compared](compare.md)
+- [Files verdict keeps](files.md)
+- [verdict with other tools](other-tools.md)
 - [Limitations](limitations.md)
+- [Troubleshooting](troubleshooting.md)

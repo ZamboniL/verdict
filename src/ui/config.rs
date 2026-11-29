@@ -2,6 +2,7 @@
 //! Choosing the interface: the `--gui` / `--tui` flags, `VERDICT_UI`, and the
 //! `[ui]` table of config.toml.
 
+/// Which interface to review in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Choice {
     Auto,
@@ -47,6 +48,7 @@ pub enum TmuxPlace {
     Window,
 }
 
+/// The `[ui]` table of the user's config.toml, or the defaults.
 pub fn ui_config() -> UiConfig {
     let path = crate::highlight::config_dir().join("config.toml");
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -93,6 +95,7 @@ pub fn choice(flag: Option<Choice>, cfg: &UiConfig) -> Choice {
     .unwrap_or(Choice::Auto)
 }
 
+/// The interface `--gui` or `--tui` asks for.
 pub fn parse_flag(arg: &str) -> Option<Choice> {
     match arg {
         "--gui" => Some(Choice::Gui),

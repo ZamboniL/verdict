@@ -57,6 +57,7 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// Watch what `source` shows in `repo`, limited to `only` and `pathspec`.
     pub fn new(
         repo: &Path,
         source: &Source,

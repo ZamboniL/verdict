@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// `verdict setup --help`, also printed on an unknown option.
 pub const SETUP_HELP: &str = "\
 verdict setup: connect verdict to Claude Code
 
@@ -13,18 +14,29 @@ USAGE:
       Add verdict's hooks (UserPromptSubmit, Stop, SessionEnd) to
       ~/.claude/settings.json, or to .claude/settings.json in this repo with
       --project, and install the verdict skill next to it, which teaches the agent
-      to explain its changes with `verdict note`. Settings you already have are kept;
-      running it again changes nothing. --dry-run prints what would be written.
+      to explain its changes with `verdict note`. Settings you already have are
+      kept, and the old file is saved as settings.json.bak-verdict. Running it
+      again changes nothing.
   verdict setup --remove [--project]
-      Take verdict's hooks out again (the skill stays; delete its folder to remove it).
+      Take verdict's hooks out again. The skill stays; delete its folder
+      (`verdict skill path`) to remove it.
+
+OPTIONS:
+  --project    Use this repo's .claude/ instead of ~/.claude/
+  --dry-run    Print what would be written, and change nothing
+  --no-skill   Add only the hooks, not the skill
+  --remove     Remove verdict's hooks
 ";
 
+/// `verdict skill --help`.
 pub const SKILL_HELP: &str = "\
 verdict skill: the instructions that teach an agent to work with verdict
 
 USAGE:
   verdict skill               Print the skill (a Claude Code SKILL.md)
-  verdict skill path          Print where `verdict setup` installs it
+  verdict skill path [--project]
+                              Print where `verdict setup` installs it (with
+                              --project: in this repo's .claude/)
 ";
 
 /// The skill: what an agent needs to know to work well under verdict.

@@ -1,87 +1,106 @@
 # Agent notes
 
-The agent can explain its own change, hunk by hunk. verdict shows each note over
-the hunk it's about, next to verdict's own checks, so you see the agent's claim
-and the evidence side by side: "temporary, low confidence" on the hunk verdict
-flags as debug output, or "refills by elapsed time" over code the agent never
-tested.
+An agent can explain its change while it works, by leaving notes on its own hunks
+with `verdict note`. A note shows over the hunk it's about, next to verdict's own
+risk flags, so you read the agent's reason and verdict's warning side by side. The
+[verdict skill](claude-code.md#the-skill) teaches Claude Code to do this.
 
 ![Agent notes over their hunks](images/agent-notes.png)
 
-## Writing notes
+## Writing a note
 
-The agent runs `verdict note` while it works:
+The agent runs `verdict note` with a place and a one-line summary:
 
 ```sh
 verdict note src/limiter.rs:30-33 "Refill by elapsed time instead of all at once" \
   --why "A burst right after a long idle period used to get the whole bucket back."
-verdict note src/limiter.rs:18 "Temporary: shows the token count" --confidence low
-verdict note --file src/limiter.rs "Proportional refill for the token bucket"
-verdict note --summary "Refill in proportion to elapsed time, and add tracing."
 ```
 
-| Form | Anchors to |
+```text
+verdict: note on src/limiter.rs, lines 30-33, saved
+```
+
+The place can be:
+
+| Form | The note goes on |
 |---|---|
-| `PATH:LINE` or `PATH:START-END` | lines of the new version |
-| `... --old` | lines of the old version (removed code) |
-| `PATH --hunk N` | hunk N as numbered in the review |
+| `PATH:LINE` or `PATH:START-END` | those lines of the new version of the file |
+| `PATH:LINE --old` | those lines of the old version (removed code) |
+| `PATH --hunk N` | hunk `N`, numbered as in the review |
 | `PATH` | the whole file |
-| `--file PATH TEXT` | the file's summary, at the top of its card |
-| `--summary TEXT` | the whole change, in the turn panel |
+| `--file PATH` | the file's summary, at the top of its card |
+| `--summary` | the whole change, in the [turn panel](turn.md) |
 
-Options: `--why TEXT` (the rationale, shown after the headline), `--author NAME`
-(defaults to `Claude` inside Claude Code, or `$VERDICT_AUTHOR`), and
-`--confidence low|medium|high`.
+`--why TEXT` adds the reasoning under the summary. `--confidence low`, `medium`
+or `high` shows how sure the agent is. `--author NAME` sets the label. It defaults
+to `$VERDICT_AUTHOR`, then `Claude` inside Claude Code, and otherwise the note shows
+as `Agent`. [`verdict note`](cli.md#verdict-note) lists every option, and
+`verdict note --stdin` reads many notes at once in the [notes file
+format](notes-format.md).
 
-Many notes at once go through `verdict note --stdin`, as JSON in the
-[notes file format](notes-format.md), which is Hunk's agent-context format.
+A note with lines goes on the hunk that shows those lines, or the nearest one. A
+note on a file that isn't in the review is counted in the turn panel instead.
 
-With [`verdict setup`](claude-code.md), the agent learns all this from the
-verdict skill.
+## Notes in an open review
 
-## Live
+Notes are stored in `.git/verdict/notes.json`. An open review checks that file's
+modification time once a second, so a new note appears while you're reading,
+without a reload. With [watch mode](watch.md), you can review while the agent
+works and explains.
 
-Notes are written to `.git/verdict/notes.json`. An open review checks the file
-every second, so a note appears while you're reading, without reloading. Together
-with [watch mode](watch.md), you can review while the agent works and explains.
+`}` and `{` jump to the next and previous hunk with a note.
 
 ## Answers to your questions
 
-When you ask about a hunk (`w`), the feedback tells the agent to put its answer on
-the question's lines with `verdict note`. In the next review your question shows
-again over that hunk (↺ You asked: ...), with the agent's answer right under it
-(↳ Claude: ...). The same works for rejections and comments: whatever the agent
-notes on a hunk you gave feedback on reads as its reply.
+When you ask about a hunk (`w`), the feedback asks the agent to put its answer on
+the question's lines with `verdict note`. In the next review, your question shows
+over that hunk (`↺ You asked: ...`) with the agent's answer right under it
+(`↳ Claude: ...`). A note the agent leaves on a hunk you rejected or commented on
+reads as its reply in the same way.
 
-## Navigating
+## Listing and clearing notes
 
-`}` and `{` jump to the next and previous hunk with a note. The turn panel (`t`)
-shows the agent's summary and how many notes it left; notes about files that
-aren't in this review are counted there too.
-
-## Lifecycle
-
-Notes describe one version of the change. Submitting a review of the working tree
-clears the notes about the files it covered. To read or remove them by hand:
+Submitting a review of the working tree clears the notes about the files it
+covered. To read or remove notes by hand:
 
 ```sh
-verdict notes            # list them
-verdict notes --json     # as JSON
-verdict notes clear      # remove all (or: verdict notes clear PATH...)
+verdict notes
 ```
 
-## The other direction: your unsubmitted review
+```text
+Summary: Refill in proportion to elapsed time, and add tracing.
 
-An agent can read what you've decided so far in a review that's open, or was
-closed without submitting:
+src/limiter.rs
+  Proportional refill for the token bucket
+  [lines 30-33] Claude: Refill by elapsed time instead of all at once
+      A burst right after a long idle period used to get the whole bucket back.
+  [line 18] Claude: Temporary: shows the token count (low confidence)
+```
+
+`verdict notes --json` prints the same notes as JSON, `verdict notes clear`
+removes all of them, and `verdict notes clear PATH...` removes the notes about
+those files.
+
+## Reading the reviewer's decisions
+
+An agent can also read what you've decided so far, in a review that's open or one
+you closed without submitting:
 
 ```sh
-verdict notes --reviewer          # path:line [decision]: note
-verdict notes --reviewer --json
+verdict notes --reviewer
 ```
+
+```text
+Cargo.toml:4 [approve]
+src/limiter.rs:15 [reject]: No debug output
+```
+
+Each line is a file, the first line of the hunk, your decision and your note.
+`--json` prints the same as JSON.
 
 ## Notes from a file
 
-`--agent-context FILE` loads notes from a file in the same format (or `-` for
-stdin), for any review, alongside the notes in `.git/verdict/notes.json`. A file
-written for Hunk's `--agent-context` works as it is.
+`--agent-context FILE` shows the notes in `FILE` in any review, alongside the
+notes in `.git/verdict/notes.json`. `-` reads them from stdin. The file uses the
+[notes file format](notes-format.md), which is the agent-context format of the
+Hunk review tool, so a file written for Hunk's `--agent-context` works as it is.
