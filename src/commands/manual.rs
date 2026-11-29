@@ -216,10 +216,10 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
     let review_target = review.github.clone();
     let outcome = ui::run(repo.clone(), review, mode, choice, &cfg)?;
     // The review changed files: keep what's left of them as the session's.
-    if let (Some((id, _, files)), Some(_)) = (&picked, &outcome) {
-        if let Ok(snap) = session::snapshot(&repo) {
-            handoff::update(&repo, id, |o| o.track(files, &snap));
-        }
+    if let (Some((id, _, files)), Some(_)) = (&picked, &outcome)
+        && let Ok(snap) = session::snapshot(&repo)
+    {
+        handoff::update(&repo, id, |o| o.track(files, &snap));
     }
     if let Some(Some(gh)) = outcome.as_ref().map(|o| o.github.as_ref()) {
         let t = review_target.as_ref().expect("set with --post");

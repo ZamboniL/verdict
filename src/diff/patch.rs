@@ -167,10 +167,10 @@ fn parse(text: &str) -> Vec<PFile> {
     // line and the next commit in `git log -p`) is never taken for its lines.
     let mut left: Option<(usize, usize)> = None;
     let flush = |cur: &mut Option<PFile>, files: &mut Vec<PFile>| {
-        if let Some(f) = cur.take() {
-            if f.old_path.is_some() || f.new_path.is_some() {
-                files.push(f);
-            }
+        if let Some(f) = cur.take()
+            && (f.old_path.is_some() || f.new_path.is_some())
+        {
+            files.push(f);
         }
     };
     for raw in text.split_inclusive('\n') {

@@ -527,10 +527,10 @@ impl Registry {
         let fname = path.rsplit('/').next().unwrap_or(path);
         for (glob, target) in &self.assoc {
             let subject = if glob.contains('/') { path } else { fname };
-            if glob_match(glob.as_bytes(), subject.as_bytes()) {
-                if let Some(s) = self.resolve(target) {
-                    return Some(s);
-                }
+            if glob_match(glob.as_bytes(), subject.as_bytes())
+                && let Some(s) = self.resolve(target)
+            {
+                return Some(s);
             }
         }
         if let Some(k) = self.user_filenames.get(fname) {

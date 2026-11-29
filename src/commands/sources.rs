@@ -161,18 +161,19 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
             });
         }
         // GitLab: host/group/project/-/merge_requests/N
-        if let Some(i) = parts.iter().position(|p| *p == "merge_requests") {
-            if i >= 3 && parts.get(i - 1) == Some(&"-") {
-                return Ok(PrRef {
-                    number: parts
-                        .get(i + 1)
-                        .ok_or_else(bad)?
-                        .parse()
-                        .map_err(|_| bad())?,
-                    slug: Some(parts[1..i - 1].join("/")),
-                    host: Some(parts[0].to_owned()),
-                });
-            }
+        if let Some(i) = parts.iter().position(|p| *p == "merge_requests")
+            && i >= 3
+            && parts.get(i - 1) == Some(&"-")
+        {
+            return Ok(PrRef {
+                number: parts
+                    .get(i + 1)
+                    .ok_or_else(bad)?
+                    .parse()
+                    .map_err(|_| bad())?,
+                slug: Some(parts[1..i - 1].join("/")),
+                host: Some(parts[0].to_owned()),
+            });
         }
         return Err(bad());
     }
@@ -337,10 +338,10 @@ fn default_branch(repo: &Path, remote: &str) -> String {
     ) {
         let s = String::from_utf8_lossy(&o);
         // refs/remotes/origin/release/2.0 -> release/2.0: branch names have slashes.
-        if let Some(b) = s.trim().strip_prefix(&format!("refs/remotes/{remote}/")) {
-            if !b.is_empty() {
-                return b.to_owned();
-            }
+        if let Some(b) = s.trim().strip_prefix(&format!("refs/remotes/{remote}/"))
+            && !b.is_empty()
+        {
+            return b.to_owned();
         }
     }
     for b in ["main", "master"] {

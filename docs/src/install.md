@@ -9,7 +9,7 @@ Unpack the archive and put `verdict` (`verdict.exe` on Windows) somewhere on you
 
 ## From source
 
-verdict needs `git`, a Rust toolchain (1.85 or newer, edition 2024) and a C
+verdict needs `git`, a Rust toolchain (1.95 or newer, edition 2024) and a C
 compiler. The C compiler builds Oniguruma, the regex engine VS Code grammars are
 written for.
 

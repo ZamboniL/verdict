@@ -294,10 +294,9 @@ impl App {
                 .r
                 .sel_hunk()
                 .is_some_and(|h| h.decision == Decision::Edit)
+            && let Some((fi, hi)) = self.r.sel_pair()
         {
-            if let Some((fi, hi)) = self.r.sel_pair() {
-                return Action::EditHunk(fi, hi);
-            }
+            return Action::EditHunk(fi, hi);
         }
         let e = self.r.set_decision(d);
         self.effect(e)

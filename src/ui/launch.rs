@@ -102,10 +102,8 @@ fn child_review(
             let _ = launcher.try_wait();
             return parse_result(&text);
         }
-        if !launcher_done {
-            if let Ok(Some(_)) = launcher.try_wait() {
-                launcher_done = true;
-            }
+        if !launcher_done && let Ok(Some(_)) = launcher.try_wait() {
+            launcher_done = true;
         }
         match std::fs::read_to_string(&pid)
             .ok()

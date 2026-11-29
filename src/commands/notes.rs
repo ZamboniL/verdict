@@ -54,10 +54,10 @@ fn repo_here() -> Result<(PathBuf, PathBuf), String> {
 }
 
 fn default_author() -> String {
-    if let Ok(a) = std::env::var("VERDICT_AUTHOR") {
-        if !a.trim().is_empty() {
-            return a;
-        }
+    if let Ok(a) = std::env::var("VERDICT_AUTHOR")
+        && !a.trim().is_empty()
+    {
+        return a;
     }
     if std::env::var_os("CLAUDECODE").is_some() {
         "Claude".into()

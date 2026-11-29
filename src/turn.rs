@@ -513,10 +513,11 @@ pub fn read(
     to: Option<u64>,
 ) -> Option<TurnInfo> {
     let mut text = std::fs::read_to_string(transcript).ok()?;
-    if let Some(n) = to.and_then(|n| usize::try_from(n).ok()) {
-        if n <= text.len() && text.is_char_boundary(n) {
-            text.truncate(n);
-        }
+    if let Some(n) = to.and_then(|n| usize::try_from(n).ok())
+        && n <= text.len()
+        && text.is_char_boundary(n)
+    {
+        text.truncate(n);
     }
     let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     let lines: Vec<(usize, serde_json::Value)> = {

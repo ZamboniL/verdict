@@ -24,10 +24,11 @@ impl App {
 
     fn key(&mut self, mut k: KeyEvent) -> Action {
         // Some terminals report Shift+s as 's' plus SHIFT rather than 'S'.
-        if let KeyCode::Char(c) = k.code {
-            if k.modifiers.contains(KeyModifiers::SHIFT) && c.is_ascii_lowercase() {
-                k.code = KeyCode::Char(c.to_ascii_uppercase());
-            }
+        if let KeyCode::Char(c) = k.code
+            && k.modifiers.contains(KeyModifiers::SHIFT)
+            && c.is_ascii_lowercase()
+        {
+            k.code = KeyCode::Char(c.to_ascii_uppercase());
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let cmd = key_of(k.code).and_then(|key| keys::command(key, ctrl, self.r.lines.is_some()));

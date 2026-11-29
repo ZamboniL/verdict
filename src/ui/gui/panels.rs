@@ -59,20 +59,20 @@ impl App {
             ));
             ui.add_space(6.0);
             line_stats(ui, self.r.line_stats(), 12.0);
-            if let Some(reg) = REG.get() {
-                if !reg.warnings.is_empty() {
-                    ui.add_space(6.0);
-                    icon_pill(
-                        ui,
-                        Some(Icon::Warning),
-                        &reg.warnings.len().to_string(),
-                        pal::AMBER,
-                    )
-                    .on_hover_text(format!(
-                        "Syntax highlighting warnings:\n{}",
-                        reg.warnings.join("\n")
-                    ));
-                }
+            if let Some(reg) = REG.get()
+                && !reg.warnings.is_empty()
+            {
+                ui.add_space(6.0);
+                icon_pill(
+                    ui,
+                    Some(Icon::Warning),
+                    &reg.warnings.len().to_string(),
+                    pal::AMBER,
+                )
+                .on_hover_text(format!(
+                    "Syntax highlighting warnings:\n{}",
+                    reg.warnings.join("\n")
+                ));
             }
             if let Some(s) = &self.r.session {
                 ui.add_space(6.0);

@@ -109,7 +109,7 @@ Windows (x86_64) are on the
 [releases page](https://github.com/ZamboniL/verdict/releases). Unpack the archive
 and put `verdict` (`verdict.exe` on Windows) somewhere on your `PATH`.
 
-To build from source, verdict needs `git`, a Rust toolchain (1.85+, edition
+To build from source, verdict needs `git`, a Rust toolchain (1.95+, edition
 2024) and a C compiler. The C compiler builds Oniguruma, the regex engine VS
 Code grammars are written for.
 

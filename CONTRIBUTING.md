@@ -31,7 +31,7 @@ Open a GitHub issue that includes:
 
 ## Setting up
 
-You'll need `git`, Rust 1.85 or newer (edition 2024) and a C compiler (for
+You'll need `git`, Rust 1.95 or newer (edition 2024) and a C compiler (for
 Oniguruma). The window on Linux also needs `libxkbcommon-x11-0` for X11.
 
 ```sh

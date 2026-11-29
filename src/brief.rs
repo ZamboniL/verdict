@@ -137,20 +137,20 @@ pub fn sections(r: &Review) -> Vec<Section> {
                 ),
             ));
         }
-        if let Some(c) = checks.iter().rev().find(|c| c.ok == Some(false)) {
-            if !c.output.trim().is_empty() {
-                lines.push((Tone::Dim, format!("End of `{}`:", one_line(&c.command, 60))));
-                for l in c
-                    .output
-                    .lines()
-                    .rev()
-                    .take(8)
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                {
-                    lines.push((Tone::Code, l.to_owned()));
-                }
+        if let Some(c) = checks.iter().rev().find(|c| c.ok == Some(false))
+            && !c.output.trim().is_empty()
+        {
+            lines.push((Tone::Dim, format!("End of `{}`:", one_line(&c.command, 60))));
+            for l in c
+                .output
+                .lines()
+                .rev()
+                .take(8)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+            {
+                lines.push((Tone::Code, l.to_owned()));
             }
         }
         if others > 0 {

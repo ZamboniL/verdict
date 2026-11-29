@@ -394,15 +394,17 @@ fn comment_body<'a>(line: &'a str, ext: &str) -> Option<&'a str> {
         ext,
         "py" | "rb" | "sh" | "bash" | "zsh" | "yml" | "yaml" | "toml" | "pl" | "r" | "ex" | "exs"
     );
-    if hash && !t.starts_with("#!") && !t.starts_with("#[") {
-        if let Some(r) = t.strip_prefix('#') {
-            return Some(r);
-        }
+    if hash
+        && !t.starts_with("#!")
+        && !t.starts_with("#[")
+        && let Some(r) = t.strip_prefix('#')
+    {
+        return Some(r);
     }
-    if matches!(ext, "sql" | "lua" | "hs") {
-        if let Some(r) = t.strip_prefix("--") {
-            return Some(r);
-        }
+    if matches!(ext, "sql" | "lua" | "hs")
+        && let Some(r) = t.strip_prefix("--")
+    {
+        return Some(r);
     }
     None
 }
@@ -1105,10 +1107,10 @@ fn uncommitted(repo: &Path) -> HashSet<String> {
             continue;
         }
         paths.insert(String::from_utf8_lossy(&f[3..]).into_owned());
-        if f[0] == b'R' || f[0] == b'C' {
-            if let Some(from) = fields.next() {
-                paths.insert(String::from_utf8_lossy(from).into_owned());
-            }
+        if (f[0] == b'R' || f[0] == b'C')
+            && let Some(from) = fields.next()
+        {
+            paths.insert(String::from_utf8_lossy(from).into_owned());
         }
     }
     paths

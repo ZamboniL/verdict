@@ -93,22 +93,21 @@ pub fn collect(files: &[FileDiff], general: &str) -> Vec<Asked> {
                 Decision::Edit if !note.is_empty() => Some(AskKind::Edit),
                 _ => None,
             };
-            if let Some(kind) = kind {
-                if !(kind == AskKind::Reject
+            if let Some(kind) = kind
+                && !(kind == AskKind::Reject
                     && note.is_empty()
                     && h.written_comments().next().is_some())
-                {
-                    out.push(Asked {
-                        path: f.path.clone(),
-                        kind,
-                        note: if note.is_empty() {
-                            "(no reason given)".into()
-                        } else {
-                            note.to_owned()
-                        },
-                        line: Some(hunk_line(h)),
-                    });
-                }
+            {
+                out.push(Asked {
+                    path: f.path.clone(),
+                    kind,
+                    note: if note.is_empty() {
+                        "(no reason given)".into()
+                    } else {
+                        note.to_owned()
+                    },
+                    line: Some(hunk_line(h)),
+                });
             }
             for c in h.written_comments() {
                 let span = h.lines.get(c.first..=c.last).unwrap_or_default();
