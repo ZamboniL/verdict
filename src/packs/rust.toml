@@ -1,0 +1,56 @@
+# Rust. Rule kinds: test_skipped, assert_weakened, error_swallowed, escape_hatch,
+# todo, debug. `on` is code (the default: strings emptied, comments removed),
+# comment, or raw (the line as written).
+version = 1
+name = "rust"
+extensions = ["rs"]
+grammars = ["rust"]
+line_comments = ["//"]
+doc_comments = ["///", "//!", "/**"]
+single_quote_strings = false  # 'a is a lifetime
+raw_strings = true
+test_region = "cfg_test_mod"
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/Cargo.lock"]
+
+[roles]
+test_def = ['#\[(tokio::)?test\b', '\bfn test_\w+']
+assert = ['\bassert\w*!?\s*[\(\s]']
+definition = ['^\s*(pub(\([^)]*\))?\s+)?(const\s+)?(async\s+)?(unsafe\s+)?(extern\s+\S+\s+)?fn\s+(?<n>\w+)']
+method = ['''\(\s*&?\s*('\w+\s+)?(mut\s+)?self\b''']
+
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+test = ["cargo test", "cargo nextest"]
+lint = ["cargo clippy", "clippy", "cargo fmt --check", "cargo fmt -- --check", "rustfmt --check"]
+build = ["cargo build", "cargo check", "cargo install"]
+install = ["cargo add"]
+
+[[rule]]
+kind = "test_skipped"
+pattern = '#\[ignore\b'
+
+[[rule]]
+kind = "assert_weakened"
+pattern = '\bassert!\s*\(\s*true\s*\)\s*;?\s*$'
+
+[[rule]]
+kind = "escape_hatch"
+pattern = ['\.unwrap\(\)', '#!?\[allow\(', '\bunsafe\s*\{', '\bpanic!\(']
+
+[[rule]]
+kind = "todo"
+pattern = ['\btodo!\(', '\bunimplemented!\(']
+
+[[rule]]
+kind = "debug"
+pattern = '\bdbg!\('
+
+# Where its projects declare dependencies; `dependencies` are the tables,
+# keys or line starts that hold them.
+[[manifest]]
+file = "Cargo.toml"
+format = "toml"
+dependencies = ["dependencies", "dev-dependencies", "build-dependencies"]

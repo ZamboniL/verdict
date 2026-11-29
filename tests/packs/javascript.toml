@@ -1,0 +1,451 @@
+pack = "javascript"
+
+# Tests removed
+[[case]]
+name = "jest test removed"
+path = "src/a.test.ts"
+old = '''
+describe('a', () => {
+  it('works', () => {
+    run();
+  });
+});
+'''
+new = '''
+describe('a', () => {
+});
+'''
+flags = ["test_removed"]
+
+# Tests skipped
+[[case]]
+name = "it.skip"
+path = "src/a.test.ts"
+new = '''
+it.skip('works', () => {});
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "describe.skip"
+path = "src/a.test.js"
+new = '''
+describe.skip('a', () => {});
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "xit"
+path = "src/a.test.ts"
+new = '''
+xit('works', () => {});
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "it.todo"
+path = "src/a.test.ts"
+new = '''
+it.todo('works');
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "skip mentioned in a string"
+path = "src/a.ts"
+new = '''
+const msg = "use it.skip( to skip";
+'''
+flags = []
+
+# Assertions
+[[case]]
+name = "expect deleted"
+path = "src/a.test.ts"
+old = '''
+it('a', () => {
+  expect(f()).toBe(2);
+});
+'''
+new = '''
+it('a', () => {
+});
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "assert(true)"
+path = "test/a.js"
+new = '''
+assert(true);
+'''
+flags = ["assert_weakened"]
+
+# Swallowed errors
+[[case]]
+name = "empty catch on one line"
+path = "src/a.ts"
+new = '''
+try { go() } catch (e) {}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "empty catch over two lines"
+path = "src/a.ts"
+new = '''
+try {
+  go();
+} catch (e) {
+}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "catch holding only a comment"
+path = "src/a.ts"
+new = '''
+try {
+  go();
+} catch {
+  // ignore
+}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "promise .catch(() => {})"
+path = "src/a.js"
+new = '''
+fetchIt().catch(() => {});
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "catch that logs"
+path = "src/a.ts"
+new = '''
+try { go() } catch (e) { log(e) }
+'''
+flags = []
+
+[[case]]
+name = "a default of true is not a shell || true"
+path = "src/a.ts"
+new = '''
+const on = opts.on || true
+'''
+flags = []
+
+# Escape hatches
+[[case]]
+name = "as any"
+path = "src/a.ts"
+new = '''
+const y = z as any;
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "any annotation"
+path = "src/a.ts"
+new = '''
+function f(x: any) {}
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "as unknown as"
+path = "src/a.tsx"
+new = '''
+const y = z as unknown as Props;
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "ts-ignore"
+path = "src/a.ts"
+new = '''
+// @ts-ignore
+const y: number = z;
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "eslint-disable, with a TODO after code"
+path = "src/w.ts"
+new = '''
+// eslint-disable-next-line
+f(); // TODO: later
+'''
+flags = ["escape_hatch", "todo"]
+
+[[case]]
+name = "eslint-disable mentioned in prose"
+path = "src/a.ts"
+new = '''
+const x = 1; // mentions eslint-disable in passing
+'''
+flags = []
+
+# TODOs and debug output
+[[case]]
+name = "TODO in a string"
+path = "src/a.ts"
+new = '''
+const s = "TODO: later";
+'''
+flags = []
+
+[[case]]
+name = "console.log"
+path = "src/a.ts"
+new = '''
+console.log(x);
+'''
+flags = ["debug"]
+
+[[case]]
+name = "debugger"
+path = "src/a.js"
+new = '''
+debugger;
+'''
+flags = ["debug"]
+
+[[case]]
+name = "console.log in a test"
+path = "src/a.test.ts"
+new = '''
+console.log(x);
+'''
+flags = []
+
+# Comments
+[[case]]
+name = "commented-out call"
+path = "src/a.ts"
+new = '''
+// foo(bar);
+'''
+flags = ["commented_out"]
+
+[[case]]
+name = "prose comment"
+path = "src/a.ts"
+new = '''
+// Returns the parsed value
+'''
+flags = []
+
+[[case]]
+name = "catch over several lines that logs"
+path = "src/a.ts"
+new = '''
+try {
+  go();
+} catch (e) {
+  log(e);
+}
+'''
+flags = []
+
+# Manifests and noise
+[[case]]
+name = "dependency added"
+path = "package.json"
+old = '''
+{
+  "dependencies": {
+  }
+}
+'''
+new = '''
+{
+  "dependencies": {
+    "left-pad": "1.0.0"
+  }
+}
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "devDependency added"
+path = "web/package.json"
+old = '''
+{
+  "devDependencies": {
+  }
+}
+'''
+new = '''
+{
+  "devDependencies": {
+    "vitest": "^2.0.0"
+  }
+}
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "script changed"
+path = "package.json"
+old = '''
+{
+  "scripts": {
+    "test": "jest"
+  }
+}
+'''
+new = '''
+{
+  "scripts": {
+    "test": "vitest"
+  }
+}
+'''
+flags = []
+
+[[case]]
+name = "deno import added"
+path = "deno.json"
+old = '''
+{
+  "imports": {
+  }
+}
+'''
+new = '''
+{
+  "imports": {
+    "@std/assert": "jsr:@std/assert@1"
+  }
+}
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pnpm catalog entry added"
+path = "pnpm-workspace.yaml"
+old = '''
+packages:
+  - packages/*
+catalog:
+  react: ^18.2.0
+'''
+new = '''
+packages:
+  - packages/*
+catalog:
+  react: ^18.2.0
+  zod: ^3.23.0
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pnpm named catalog entry added"
+path = "pnpm-workspace.yaml"
+old = '''
+catalogs:
+  react18:
+    react: ^18.2.0
+'''
+new = '''
+catalogs:
+  react18:
+    react: ^18.2.0
+    react-dom: ^18.2.0
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pnpm override added"
+path = "pnpm-workspace.yaml"
+old = '''
+overrides:
+  lodash: ^4.17.21
+'''
+new = '''
+overrides:
+  lodash: ^4.17.21
+  semver: ^7.6.0
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pnpm workspace folder added"
+path = "pnpm-workspace.yaml"
+old = '''
+packages:
+  - packages/*
+catalog:
+  react: ^18.2.0
+'''
+new = '''
+packages:
+  - packages/*
+  - apps/*
+catalog:
+  react: ^18.2.0
+'''
+flags = []
+
+[[case]]
+name = "pnpm comment added"
+path = "pnpm-workspace.yaml"
+old = '''
+catalog:
+  react: ^18.2.0
+'''
+new = '''
+catalog:
+  # keep in sync with apps/web
+  react: ^18.2.0
+'''
+flags = []
+
+[[case]]
+name = "lockfile is noise"
+path = "yarn.lock"
+new = '''
+const k = "AKIAABCDEFGHIJKLMNOP";
+'''
+flags = []
+
+[[case]]
+name = "minified bundle is noise"
+path = "web/dist/app.min.js"
+new = '''
+console.log(x);
+'''
+flags = []
+
+
+# Commands
+[[command]]
+run = 'npx vitest run'
+kind = "test"
+
+[[command]]
+run = 'cd web && npm test'
+kind = "test"
+
+[[command]]
+run = 'npx eslint src'
+kind = "lint"
+
+[[command]]
+run = 'npx tsc --noEmit'
+kind = "build"
+
+[[command]]
+run = 'npm i -D jest vitest'
+kind = "other"
+
+[[command]]
+run = 'pnpm add -D vitest'
+kind = "other"
+
+[[command]]
+run = 'npm install'
+kind = "other"

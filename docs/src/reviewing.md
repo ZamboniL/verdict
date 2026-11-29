@@ -69,6 +69,15 @@ agent. Patterns about code only look at code: the file's own grammar tells
 strings and comments apart, so a TODO counts only in a comment and an `unwrap()`
 inside a string doesn't count.
 
+What a language's code looks like comes from its **language pack**, and a pack's
+patterns only run on that language's files: JavaScript's `.skip(` never flags a
+Rust iterator. verdict has packs for Rust, JavaScript and TypeScript, Python, Go,
+Java and Kotlin, PHP (with PHPUnit, Pest, and the Laravel and Symfony dump
+helpers; Blade templates are left out), Ruby, shell and CSS. Files in other
+languages still get the flags that don't depend on the language: secrets, TODO
+markers in comments, config and dependency files, deleted tests and large
+deletions, and files your prompt doesn't name.
+
 ## Project rules
 
 `!` turns the selected note into a rule. Rules start from the hunk's note (or its

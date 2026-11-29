@@ -1,0 +1,67 @@
+pack = "shell"
+
+[[case]]
+name = "|| true"
+path = "scripts/a.sh"
+new = '''
+make lint || true
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "--no-verify"
+path = "scripts/release.sh"
+new = '''
+git commit --no-verify -m x
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "shebang"
+path = "scripts/run.sh"
+new = '''
+#!/bin/sh
+set -eu
+'''
+flags = []
+
+[[case]]
+name = "|| exit 1"
+path = "scripts/a.sh"
+new = '''
+cd build || exit 1
+'''
+flags = []
+
+[[case]]
+name = "$# and ${#a} don't start a comment"
+path = "scripts/push.sh"
+new = '''
+n=${#items[@]}; [ $# -gt 0 ] && git push --no-verify
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "a commented-out --no-verify"
+path = "scripts/push.sh"
+new = '''
+# git push --no-verify
+'''
+flags = []
+
+[[case]]
+name = "|| true inside a string"
+path = "scripts/a.sh"
+new = '''
+echo "run it || true"
+'''
+flags = []
+
+# Commands
+[[command]]
+run = 'shellcheck scripts/*.sh'
+kind = "lint"
+
+[[command]]
+run = 'bats test/'
+kind = "test"

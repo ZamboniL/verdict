@@ -1,0 +1,40 @@
+pack = "css"
+
+[[case]]
+name = "!important"
+path = "web/a.css"
+new = '''
+.a { color: red !important; }
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "!important in SCSS"
+path = "web/a.scss"
+new = '''
+.a { .b { color: red !important; } }
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "plain declaration"
+path = "web/a.css"
+new = '''
+.a { color: red; }
+'''
+flags = []
+
+# Manifests and noise
+[[case]]
+name = "minified stylesheet is noise"
+path = "web/app.min.css"
+new = '''
+.a{color:red!important}
+'''
+flags = []
+
+
+# Commands
+[[command]]
+run = "npx stylelint 'web/**/*.css'"
+kind = "lint"

@@ -21,7 +21,8 @@ tmux = "popup"
 [review]
 # Riskiest files first ("risk"), or git's order ("path").
 order = "risk"
-# More globs for noise (folded, sorted last). noise_defaults = false keeps only yours.
+# More globs for noise (folded, sorted last), on top of the lockfiles and generated
+# files the language packs list. noise_defaults = false keeps only yours.
 noise = ["docs/api/**"]
 noise_defaults = true
 # Quick picks for a reason or comment.

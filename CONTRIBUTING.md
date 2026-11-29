@@ -64,6 +64,8 @@ and set up the hooks as described in the README.
 | `src/ui/` | choosing and starting the interface (`config.rs`, `launch.rs`), the shared keymap (`keys.rs`), the background highlighter |
 | `src/ui/gui/` | the egui review window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `input.rs` handles keys |
+| `src/risk.rs` | the risk flags: what holds for any file (secrets, TODO markers, paths, deletions, callers) |
+| `src/packs/` | language packs: one TOML file per language with its tests, assertions, escape hatches, debug calls, how its signatures are written, its tools' test, lint, build and install commands, its manifests (with which tables or keys hold dependencies) and the lockfiles and generated files to skim (`general.toml` holds what belongs to no language); `mod.rs` reads them, and each must be listed in its `BUILTIN` |
 | `src/highlight.rs` | language and theme registry, user extensions, caching |
 | `src/tm.rs` | TextMate grammar and VS Code theme conversion |
 
@@ -97,6 +99,12 @@ repository, `git` runs a command in it, and `temp_dir` makes a scratch directory
 Add tests when you change how diffs are parsed, how decisions are applied, the
 feedback message, session tracking, or grammar conversion. A bug fix should come
 with a test that fails without it.
+
+Each language pack in `src/packs/` has a file of cases in `tests/packs/`, named
+after it: a change to one file and exactly the flags it should raise (the format
+is in `tests/packs/README.md`). `cargo test` runs them all and fails if a pack has
+no case file. When you add or change a pattern, add a case that it should flag and
+one that looks alike but shouldn't.
 
 ## Before you open a pull request
 

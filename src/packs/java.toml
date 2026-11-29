@@ -1,0 +1,45 @@
+# Java and Kotlin, with JUnit.
+version = 1
+name = "java"
+extensions = ["java", "kt", "kts"]
+grammars = ["java", "kotlin"]
+line_comments = ["//"]
+doc_comments = ["/**"]
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/gradle.lockfile"]
+
+[roles]
+test_def = ['@Test\b']
+assert = ['\bassert\w*\s*[\(\s]']
+# A catch block opened, and closed on the next line of code: `catch (e) {` then `}`.
+swallow_open = ['\bcatch\s*\([^)]*\)\s*\{\s*$']
+swallow_body = ['^\s*\}']
+
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+test = ["gradle test", "gradlew test", "mvn test", "mvn verify"]
+build = ["gradle build", "gradlew build", "mvn package", "mvn compile"]
+
+[[rule]]
+kind = "test_skipped"
+pattern = ['@Disabled\b', '@Ignore\b']
+
+[[rule]]
+kind = "error_swallowed"
+pattern = 'catch\s*(\([^)]*\))?\s*\{\s*\}'
+
+# Where its projects declare dependencies; `dependencies` are the tables,
+# keys or line starts that hold them.
+[[manifest]]
+file = "pom.xml"
+format = "any"
+
+[[manifest]]
+file = "build.gradle"
+format = "any"
+
+[[manifest]]
+file = "build.gradle.kts"
+format = "any"

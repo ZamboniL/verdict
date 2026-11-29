@@ -1,0 +1,17 @@
+# CSS and its preprocessors.
+version = 1
+name = "css"
+extensions = ["css", "scss", "less"]
+grammars = ["css", "scss", "less"]
+
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/*.min.css"]
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+lint = ["stylelint"]
+
+[[rule]]
+kind = "escape_hatch"
+pattern = '!important\b'

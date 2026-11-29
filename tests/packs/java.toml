@@ -1,0 +1,124 @@
+pack = "java"
+
+[[case]]
+name = "junit test removed"
+path = "src/test/java/ATest.java"
+old = '''
+class ATest {
+  @Test
+  void works() {}
+}
+'''
+new = '''
+class ATest {
+}
+'''
+flags = ["test_removed"]
+
+[[case]]
+name = "Disabled"
+path = "src/test/java/ATest.java"
+new = '''
+@Disabled
+@Test
+void works() {}
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "Ignore, in Kotlin"
+path = "src/test/kotlin/ATest.kt"
+new = '''
+@Ignore
+@Test
+fun works() {}
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "assertEquals deleted"
+path = "src/test/java/ATest.java"
+old = '''
+@Test
+void works() {
+  assertEquals(2, f());
+}
+'''
+new = '''
+@Test
+void works() {
+}
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "empty catch"
+path = "src/main/java/A.java"
+new = '''
+try { go(); } catch (Exception e) {}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "catch that rethrows"
+path = "src/main/java/A.java"
+new = '''
+try { go(); } catch (IOException e) { throw new UncheckedIOException(e); }
+'''
+flags = []
+
+[[case]]
+name = "empty catch over two lines"
+path = "src/main/java/A.java"
+new = '''
+try {
+  go();
+} catch (IOException e) {
+}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "catch over several lines that logs"
+path = "src/main/java/A.java"
+new = '''
+try {
+  go();
+} catch (IOException e) {
+  log.warn("failed", e);
+}
+'''
+flags = []
+
+# Manifests and noise
+[[case]]
+name = "pom.xml edited"
+path = "pom.xml"
+old = '''
+<project>
+</project>
+'''
+new = '''
+<project>
+  <version>2</version>
+</project>
+'''
+flags = ["dependency"]
+
+
+# Commands
+[[command]]
+run = './gradlew test'
+kind = "test"
+
+[[command]]
+run = 'mvn verify'
+kind = "test"
+
+[[command]]
+run = './gradlew build'
+kind = "build"
+
+[[command]]
+run = 'mvn package -DskipTests'
+kind = "build"

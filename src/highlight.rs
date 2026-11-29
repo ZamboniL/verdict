@@ -671,17 +671,22 @@ fn source_text(lines: &[String], upto: usize) -> Option<(String, usize)> {
     Some((text, n))
 }
 
-/// Glob with `*` (no '/'), `**` (anything), `?`.
+/// Glob with `*` (no '/'), `**` (anything), `?`. `**/` stands for whole
+/// directories, none or more: `**/dist/**` matches `dist/a` and `web/dist/a`, not
+/// `redist/a`.
 pub fn glob_match(p: &[u8], s: &[u8]) -> bool {
     match (p.first(), s.first()) {
         (None, None) => true,
         (Some(b'*'), _) if p.get(1) == Some(&b'*') => {
-            let rest = if p.get(2) == Some(&b'/') {
-                &p[3..]
+            if p.get(2) == Some(&b'/') {
+                let rest = &p[3..];
+                // Here, or after any '/' further on.
+                glob_match(rest, s)
+                    || (0..s.len()).any(|i| s[i] == b'/' && glob_match(rest, &s[i + 1..]))
             } else {
-                &p[2..]
-            };
-            (0..=s.len()).any(|i| glob_match(rest, &s[i..]))
+                let rest = &p[2..];
+                (0..=s.len()).any(|i| glob_match(rest, &s[i..]))
+            }
         }
         (Some(b'*'), _) => {
             for i in 0..=s.len() {
@@ -855,6 +860,13 @@ mod tests {
         assert!(g("docker/**/*.env", "docker/x.env"));
         assert!(g("src/?.rs", "src/a.rs"));
         assert!(!g("src/*.rs", "src/a/b.rs"));
+        // `**/` is whole directories, never part of a name.
+        assert!(g("**/dist/**", "dist/a.js") && g("**/dist/**", "web/dist/a.js"));
+        assert!(!g("**/dist/**", "src/redist/a.js"));
+        assert!(g("**/.env*", ".env") && g("**/.env*", "api/.env.local"));
+        assert!(!g("**/.env*", "src/app.env.ts"));
+        assert!(!g("**/Cargo.lock", "src/MyCargo.lock"));
+        assert!(g("**", "a/b/c"));
     }
 
     /// Comments and strings, told apart by each language's own grammar.

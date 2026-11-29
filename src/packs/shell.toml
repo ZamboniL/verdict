@@ -1,0 +1,21 @@
+# Shell scripts.
+version = 1
+name = "shell"
+extensions = ["sh", "bash", "zsh"]
+grammars = ["shellscript"]
+line_comments = ["#"]
+use_grammar = false  # its grammar scopes every unquoted argument as a string
+
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+test = ["bats"]
+lint = ["shellcheck", "shfmt -d"]
+
+[[rule]]
+kind = "error_swallowed"
+pattern = '\|\|\s*true\s*$'
+
+[[rule]]
+kind = "escape_hatch"
+pattern = '--no-verify\b'

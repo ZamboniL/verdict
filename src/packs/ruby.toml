@@ -1,0 +1,40 @@
+# Ruby, with RSpec and Minitest.
+version = 1
+name = "ruby"
+extensions = ["rb", "rake"]
+grammars = ["ruby"]
+line_comments = ["#"]
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/Gemfile.lock"]
+
+[roles]
+test_def = ['''\b(it|test)\s*\(\s*['"]''', '\bdef test_\w+']
+assert = ['\bassert\w*\s*[\(\s]', '(?<![.\w])expect\s*\(', '\.should\b']
+definition = ['^\s*def\s+(?<n>\w+)\s*\(']
+
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+test = ["rspec", "rake test", "rails test"]
+lint = ["rubocop"]
+install = ["gem install", "bundle add"]
+
+[[rule]]
+kind = "test_skipped"
+pattern = '\bx(it|describe)\('
+
+[[rule]]
+kind = "error_swallowed"
+pattern = 'rescue\s*(=>\s*\w+)?\s*;?\s*(nil|end)\s*$'
+
+[[rule]]
+kind = "debug"
+pattern = '\bbinding\.pry\b'
+
+# Where its projects declare dependencies; `dependencies` are the tables,
+# keys or line starts that hold them.
+[[manifest]]
+file = "Gemfile"
+format = "lines"
+dependencies = ["gem"]

@@ -1,0 +1,128 @@
+pack = "ruby"
+
+[[case]]
+name = "minitest test removed"
+path = "test/a_test.rb"
+old = '''
+x = 1
+def test_works
+  run
+end
+'''
+new = '''
+x = 1
+'''
+flags = ["test_removed"]
+
+[[case]]
+name = "xit"
+path = "spec/a_spec.rb"
+new = '''
+xit("works") { run }
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "expect deleted"
+path = "spec/a_spec.rb"
+old = '''
+it "works" do
+  expect(f).to eq(2)
+end
+'''
+new = '''
+it "works" do
+end
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "rescue nil"
+path = "lib/a.rb"
+new = '''
+x = go rescue nil
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "rescue that logs"
+path = "lib/a.rb"
+new = '''
+begin
+  go
+rescue => e
+  log(e)
+end
+'''
+flags = []
+
+[[case]]
+name = "binding.pry"
+path = "lib/a.rb"
+new = '''
+binding.pry
+'''
+flags = ["debug"]
+
+[[case]]
+name = "FIXME comment"
+path = "lib/a.rb"
+new = '''
+# FIXME: slow
+x = 1
+'''
+flags = ["todo"]
+
+# Manifests and noise
+[[case]]
+name = "gem added"
+path = "Gemfile"
+old = '''
+source "https://rubygems.org"
+'''
+new = '''
+source "https://rubygems.org"
+gem "rails"
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "ruby version changed"
+path = "Gemfile"
+old = '''
+ruby "3.2.0"
+'''
+new = '''
+ruby "3.3.0"
+'''
+flags = []
+
+[[case]]
+name = "Gemfile.lock is noise"
+path = "Gemfile.lock"
+new = '''
+    rails (7.1.0)
+'''
+flags = []
+
+
+# Commands
+[[command]]
+run = 'bundle exec rspec'
+kind = "test"
+
+[[command]]
+run = 'bin/rails test'
+kind = "test"
+
+[[command]]
+run = 'bundle exec rubocop'
+kind = "lint"
+
+[[command]]
+run = 'gem install rspec'
+kind = "other"
+
+[[command]]
+run = 'bundle add rubocop'
+kind = "other"

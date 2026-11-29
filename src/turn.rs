@@ -4,6 +4,7 @@
 //! and which sub-agents wrote which files. The review shows it so the reviewer
 //! can judge whether to trust the diff, not just read it.
 
+use crate::packs::Commands;
 use crate::session::{self, repo_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -174,7 +175,8 @@ impl TurnInfo {
 /// Each command of the line (split at `&&`, `||`, `;`, `|` and `&`) is matched
 /// by whole words, so `jest` isn't found in `majesty` nor `tox` in `detox`.
 /// Commands that only print or search text (`grep "cargo test" README.md`,
-/// `git commit -m "make it pass"`) don't count, whatever they mention.
+/// `git commit -m "make it pass"`) don't count, whatever they mention. Which
+/// commands test, lint, build or install comes from the language packs.
 pub fn classify(command: &str) -> CmdKind {
     const TEXT: &[&str] = &[
         "grep", "rg", "ag", "ack", "echo", "printf", "cat", "less", "more", "head", "tail", "sed",
@@ -211,95 +213,31 @@ pub fn classify(command: &str) -> CmdKind {
         })
         .filter(|w| w.first().is_some_and(|p| !TEXT.contains(&p.as_str())))
         .collect();
-    let has = |pats: &[&str]| {
-        pats.iter().any(|p| {
-            let p: Vec<&str> = p.split_whitespace().collect();
-            commands.iter().any(|w| {
-                w.windows(p.len())
-                    .any(|win| win.iter().zip(&p).all(|(a, b)| a == b))
-            })
+    let packs = crate::packs::builtin();
+    let contains = |w: &[String], p: &[String]| w.windows(p.len()).any(|win| win == p);
+    // Installing a test tool (`pip install pytest`) runs nothing.
+    let commands: Vec<&Vec<String>> = commands
+        .iter()
+        .filter(|w| {
+            let head = &w[..w.len().min(5)];
+            !packs
+                .iter()
+                .flat_map(|p| &p.commands.install)
+                .any(|p| contains(head, p))
         })
+        .collect();
+    // Each pack lists its tools' commands.
+    let has = |pick: fn(&Commands) -> &Vec<Vec<String>>| {
+        packs
+            .iter()
+            .flat_map(|p| pick(&p.commands))
+            .any(|p| commands.iter().any(|w| contains(w, p)))
     };
-    const TEST: &[&str] = &[
-        "cargo test",
-        "cargo nextest",
-        "npm test",
-        "npm run test",
-        "npm t",
-        "yarn test",
-        "pnpm test",
-        "pnpm run test",
-        "bun test",
-        "pytest",
-        "py.test",
-        "unittest",
-        "go test",
-        "jest",
-        "vitest",
-        "mocha",
-        "rspec",
-        "mix test",
-        "phpunit",
-        "ctest",
-        "make test",
-        "make check",
-        "gradle test",
-        "gradlew test",
-        "mvn test",
-        "mvn verify",
-        "dotnet test",
-        "deno test",
-        "tox",
-        "swift test",
-        "zig build test",
-    ];
-    const LINT: &[&str] = &[
-        "clippy",
-        "eslint",
-        "ruff",
-        "flake8",
-        "mypy",
-        "pyright",
-        "golangci-lint",
-        "go vet",
-        "fmt --check",
-        "fmt -- --check",
-        "prettier --check",
-        "pylint",
-        "npm run lint",
-        "yarn lint",
-        "pnpm lint",
-        "rubocop",
-        "shellcheck",
-        "biome",
-    ];
-    const BUILD: &[&str] = &[
-        "cargo build",
-        "cargo check",
-        "cargo install",
-        "tsc",
-        "npm run build",
-        "yarn build",
-        "pnpm build",
-        "go build",
-        "make",
-        "gradle build",
-        "gradlew build",
-        "mvn package",
-        "mvn compile",
-        "dotnet build",
-        "swift build",
-        "zig build",
-        "cmake --build",
-        "ninja",
-        "webpack",
-        "vite build",
-    ];
-    if has(TEST) {
+    if has(|c| &c.test) {
         CmdKind::Test
-    } else if has(LINT) {
+    } else if has(|c| &c.lint) {
         CmdKind::Lint
-    } else if has(BUILD) {
+    } else if has(|c| &c.build) {
         CmdKind::Build
     } else {
         CmdKind::Other
@@ -660,6 +598,82 @@ mod tests {
             CmdKind::Other
         );
         assert_eq!(classify("cat Makefile"), CmdKind::Other);
+    }
+
+    #[test]
+    fn classify_cases() {
+        use CmdKind::*;
+        let cases = [
+            ("npx vitest run", Test),
+            ("python -m pytest -x tests/", Test),
+            ("uv run pytest", Test),
+            ("go test ./...", Test),
+            ("python3 -m unittest discover", Test),
+            ("timeout 120 cargo test", Test),
+            ("cd web; npm test", Test),
+            ("cargo test 2>&1 | grep -E 'FAILED|panicked'", Test),
+            ("cargo nextest run", Test),
+            ("npx eslint src", Lint),
+            ("ruff check .", Lint),
+            ("npx tsc --noEmit", Build),
+            ("make", Build),
+            ("cargo build --release", Build),
+            ("npm install", Other),
+            ("cargo run -- --help", Other),
+            // Installing a test or lint tool runs nothing.
+            ("pip install pytest", Other),
+            ("python -m pip install -U pytest", Other),
+            ("npm i -D jest vitest", Other),
+            ("brew install shellcheck", Other),
+            ("composer require --dev phpunit/phpunit", Other),
+            ("cargo install cargo-nextest", Build),
+            ("go get ./...", Other),
+            // Opening or writing a file named after a tool isn't running it.
+            ("vim jest.config.js", Other),
+            ("rm -rf .pytest_cache", Other),
+        ];
+        let misses: Vec<String> = cases
+            .iter()
+            .filter(|(c, want)| classify(c) != *want)
+            .map(|(c, want)| format!("{c:?}: want {want:?}, got {:?}", classify(c)))
+            .collect();
+        assert!(misses.is_empty(), "\n{}", misses.join("\n"));
+    }
+
+    #[test]
+    fn failure_output_cases() {
+        let failing = [
+            "FAILED tests/test_a.py::test_x - assert 1 == 2\n==== 1 failed, 3 passed in 0.2s ====",
+            "FAIL src/a.test.ts\n  ● a › works",
+            "--- FAIL: TestA (0.00s)\nFAIL\texample.com/a\t0.01s",
+            "error: could not compile `verdict` (bin \"verdict\") due to 2 previous errors",
+            "src/a.ts(3,1): error TS2304: Cannot find name 'x'.\nFound 2 errors.",
+            " Test Files  1 failed | 2 passed (3)",
+            "thread 'main' panicked at src/main.rs:3:5:",
+            "npm ERR! Test failed.",
+        ];
+        let passing = [
+            "test result: ok. 10 passed; 0 failed; 0 ignored",
+            "==== 5 passed, 1 warning in 0.4s ====",
+            "Tests:       5 passed, 5 total",
+            "ok  \texample.com/a\t0.01s",
+            "Found 0 errors. Watching for file changes.",
+            "   Compiling error-chain v0.12.4\n    Finished dev profile",
+            "test errors::reports_2_errors ... ok",
+            "warning: `verdict` (bin \"verdict\") generated 3 warnings",
+        ];
+        let misses: Vec<String> = failing
+            .iter()
+            .filter(|o| !shows_failure(o))
+            .map(|o| format!("should fail: {o:?}"))
+            .chain(
+                passing
+                    .iter()
+                    .filter(|o| shows_failure(o))
+                    .map(|o| format!("should pass: {o:?}")),
+            )
+            .collect();
+        assert!(misses.is_empty(), "\n{}", misses.join("\n"));
     }
 
     #[test]

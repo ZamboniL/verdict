@@ -1,0 +1,28 @@
+# Tools that belong to no language: build systems and system package managers.
+# It covers no source files: it adds commands, manifests and noise.
+version = 1
+name = "general"
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/flake.lock", "**/mix.lock", "**/pubspec.lock", "**/Podfile.lock", "**/packages.lock.json", "**/*.snap", "**/*.generated.*", "**/*_generated.*", "**/*.g.dart", "**/vendor/**", "**/dist/**"]
+
+[commands]
+test = ["make test", "make check", "ctest", "dotnet test", "swift test", "zig build test", "mix test"]
+build = ["make", "cmake --build", "ninja", "dotnet build", "swift build", "zig build"]
+install = ["brew install", "apt install", "apt-get install", "dnf install", "pacman -s"]
+
+# Where its projects declare dependencies; `dependencies` are the tables,
+# keys or line starts that hold them.
+[[manifest]]
+file = "Package.swift"
+format = "any"
+
+[[manifest]]
+file = "mix.exs"
+format = "any"
+
+# Dart and Flutter.
+[[manifest]]
+file = "pubspec.yaml"
+format = "yaml"
+dependencies = ["dependencies", "dev_dependencies", "dependency_overrides"]

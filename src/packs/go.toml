@@ -1,0 +1,47 @@
+# Go, with the testing package and testify.
+version = 1
+name = "go"
+extensions = ["go"]
+grammars = ["go"]
+line_comments = ["//"]
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/go.sum", "**/*.pb.go"]
+
+[roles]
+test_def = ['\bfunc Test\w+\(']
+assert = ['\bt\.(Error|Fatal)f?\(', '\bassert\w*\s*[\(\s]']
+definition = ['^\s*func\s+(\([^)]*\)\s*)?(?<n>\w+)\s*\(']
+method = ['^\s*func\s*\(']
+
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+test = ["go test"]
+lint = ["golangci-lint", "go vet", "gofmt -l"]
+build = ["go build"]
+install = ["go get", "go install"]
+
+[[rule]]
+kind = "test_skipped"
+pattern = '\bt\.Skip(Now|f)?\('
+
+[[rule]]
+kind = "error_swallowed"
+pattern = ['if\s+err\s*!=\s*nil\s*\{\s*\}', '^\s*_\s*=\s*err\b']
+
+[[rule]]
+kind = "escape_hatch"
+on = "comment"
+pattern = '//\s*nolint'
+
+[[rule]]
+kind = "debug"
+pattern = '\bfmt\.Print(ln|f)?\('
+
+# Where its projects declare dependencies; `dependencies` are the tables,
+# keys or line starts that hold them.
+[[manifest]]
+file = "go.mod"
+format = "lines"
+dependencies = ["require"]

@@ -7,11 +7,16 @@
 //!
 //! It's pattern matching, not analysis: a flag is a pointer for the reviewer, never
 //! a verdict, and nothing here is sent to the agent.
+//!
+//! What a language's code looks like (its tests, assertions, escape hatches) comes
+//! from its pack in [`crate::packs`]; what holds for any file (secrets, TODO
+//! markers, paths, deletions) is here.
 
 use crate::config::ReviewConfig;
 use crate::diff::{FileDiff, Hunk, Kind};
 use crate::git::Status;
 use crate::highlight::glob_match;
+use crate::packs::{Manifest, ManifestFormat, On, Pack};
 use fancy_regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -35,6 +40,7 @@ impl Severity {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
+#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "snake_case"))]
 pub enum FlagKind {
     Secret,
     TestRemoved,
@@ -161,49 +167,6 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
         r#"|(?i:(api[_-]?key|secret|passw(or)?d|auth[_-]?token|access[_-]?token)["']?\s*[:=]\s*["'][^"'\s]{8,}["'])"#,
     ))
 });
-static SKIP: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"#\[ignore\b|\.skip\(|\bx(it|describe|test)\(|@pytest\.mark\.(skip|xfail)",
-        r"|@unittest\.skip|\bt\.Skip(Now|f)?\(|@Disabled\b|@Ignore\b|\b(it|test)\.todo\(",
-        r"|\bskip\s*=\s*true",
-    ))
-});
-static TEST_DEF: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"#\[(tokio::)?test\]|\bfn test_\w+|\b(it|test)\s*\(\s*['`\x22]",
-        r"|\bdef test_\w+|\bfunc Test\w+\(|@Test\b",
-    ))
-});
-static ASSERT: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"\bassert\w*!?\s*[\(\s]|(?<![.\w])expect\s*\(|\.should\b|\bt\.(Error|Fatal)f?\(|XCTAssert|\.to(Be|Equal|Throw)\w*\(",
-    )
-});
-static TRIVIAL_ASSERT: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\bassert!?\s*\(?\s*(true|True|1)\s*\)?\s*;?\s*$"));
-static SWALLOW: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"catch\s*(\([^)]*\))?\s*\{\s*\}|except(\s+[\w.,() ]+(\s+as\s+\w+)?)?\s*:\s*pass\b",
-        r"|\.catch\(\s*\(\s*\w*\s*\)\s*=>\s*(\{\s*\}|null|undefined)\s*\)",
-        r"|if\s+err\s*!=\s*nil\s*\{\s*\}|^\s*_\s*=\s*err\b|\|\|\s*true\s*$",
-        r"|rescue\s*(=>\s*\w+)?\s*;?\s*(nil|end)\s*$",
-    ))
-});
-static BARE_EXCEPT: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^\s*except(\s+[\w.,() ]+(\s+as\s+\w+)?)?\s*:\s*$"));
-static ESCAPE: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"\.unwrap\(\)|(?<!\w)as any\b|:\s*any\b|#!?\[allow\(|\bunsafe\s*\{",
-        r"|\bpanic!\(|\bas unknown as\b|!important\b|--no-verify\b",
-    ))
-});
-/// Escape hatches written as comments.
-static PRAGMA: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"(//|/\*|#)\s*(@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable|nolint|noqa)",
-        r"|#\s*type:\s*ignore",
-    ))
-});
 /// A TODO marker, in a comment: opening it, or followed by ":" or "(".
 static TODO: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
@@ -211,92 +174,26 @@ static TODO: LazyLock<Regex> = LazyLock::new(|| {
         r"|\b(TODO|FIXME|XXX|HACK)\s*[:(]",
     ))
 });
-/// Code left unfinished.
-static UNFINISHED: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\btodo!\(|\bunimplemented!\(|raise NotImplementedError"));
-static DEBUG: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"\bdbg!\(|\bconsole\.(log|debug|trace)\(|^\s*debugger;?\s*$|\bbreakpoint\(\)",
-        r"|\bpdb\.set_trace\(|\bbinding\.pry\b|\bvar_dump\(|\bprint_r\(|\bfmt\.Print(ln|f)?\(",
-    ))
-});
 /// After a comment marker: something that reads as code rather than prose.
+///
+/// A line opening with a keyword has to end like code (`;`, `{`, `:` or `)`), so
+/// "for each hunk (in order), count its lines" stays prose. An assignment needs no
+/// `;` when what it assigns is one token or ends in a bracket (`x = compute()`).
 static CODE_LIKE: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"^\s*((let|const|var|fn|def|return|if|for|while|import|use|from|pub|class|struct|impl)\s.*[\(=:{;]",
-        r"|[\w.\[\]]+\s*\(.*\)\s*[;{]?\s*$|[\w.\[\]]+\s*[+\-*/]?=\s*[^=].*;\s*$|[{}]\s*$)",
+        r"^\s*((let|const|var|fn|def|return|if|elif|else|for|while|pub|class|struct|impl|match|switch)\b.*[;{:)]\s*$",
+        r"|import\s+[\w.]+(\s+as\s+\w+)?\s*;?\s*$|from\s+[\w.]+\s+import\s|use\s+[\w:{}, *]+;\s*$",
+        r"|return\s+[\w.$()\[\]]+\s*;?\s*$",
+        r"|[\w$.\[\]]+((->|::)\w+)*\s*\(.*\)\s*[;{]?\s*$",
+        r"|[\w$.\[\]]+((->|::)\w+)*\s*[+\-*/]?=\s*([^=\s].*;|[^=\s]\S*|[^=\s].*[)\]}])\s*$",
+        r"|[{}]\s*$)",
     ))
 });
-static DEFS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    vec![
-        re(
-            r"^\s*(pub(\([^)]*\))?\s+)?(const\s+)?(async\s+)?(unsafe\s+)?(extern\s+\S+\s+)?fn\s+(?<n>\w+)",
-        ),
-        re(r"^\s*(async\s+)?def\s+(?<n>\w+)\s*\("),
-        re(r"^\s*(export\s+)?(default\s+)?(async\s+)?function\s*\*?\s*(?<n>\w+)\s*\("),
-        re(r"^\s*func\s+(\([^)]*\)\s*)?(?<n>\w+)\s*\("),
-    ]
-});
-
 /// Names too common to find callers of by grepping for the word.
 const COMMON: &[&str] = &[
     "new", "main", "default", "from", "into", "fmt", "drop", "clone", "init", "run", "get", "set",
     "update", "test", "setup", "teardown", "call", "apply", "len", "is_empty", "eq", "hash",
     "next", "build", "parse", "load", "save", "open", "close", "read", "write",
-];
-
-/// Lockfiles, minified bundles, snapshots, vendored and generated code.
-const NOISE: &[&str] = &[
-    "**/Cargo.lock",
-    "**/package-lock.json",
-    "**/npm-shrinkwrap.json",
-    "**/yarn.lock",
-    "**/pnpm-lock.yaml",
-    "**/bun.lockb",
-    "**/bun.lock",
-    "**/poetry.lock",
-    "**/uv.lock",
-    "**/Pipfile.lock",
-    "**/go.sum",
-    "**/Gemfile.lock",
-    "**/composer.lock",
-    "**/flake.lock",
-    "**/mix.lock",
-    "**/pubspec.lock",
-    "**/Podfile.lock",
-    "**/packages.lock.json",
-    "**/*.min.js",
-    "**/*.min.css",
-    "**/*.map",
-    "**/*.snap",
-    "**/__snapshots__/**",
-    "**/*.pb.go",
-    "**/*_pb2.py",
-    "**/*.generated.*",
-    "**/*_generated.*",
-    "**/*.g.dart",
-    "**/vendor/**",
-    "**/node_modules/**",
-    "**/dist/**",
-];
-
-const MANIFESTS: &[&str] = &[
-    "Cargo.toml",
-    "package.json",
-    "pyproject.toml",
-    "setup.py",
-    "setup.cfg",
-    "Pipfile",
-    "go.mod",
-    "Gemfile",
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-    "composer.json",
-    "Package.swift",
-    "mix.exs",
-    "pubspec.yaml",
-    "deno.json",
 ];
 
 const CONFIG: &[&str] = &[
@@ -362,7 +259,7 @@ fn is_test_path(path: &str) -> bool {
 /// A lockfile, generated or vendored file: by path, or by a generated-code marker
 /// near its top.
 pub fn is_noise(f: &FileDiff, cfg: &ReviewConfig) -> bool {
-    if cfg.noise_defaults && matches_any(NOISE, &f.path) {
+    if cfg.noise_defaults && crate::packs::is_noise(&f.path) {
         return true;
     }
     if cfg
@@ -382,31 +279,19 @@ pub fn is_noise(f: &FileDiff, cfg: &ReviewConfig) -> bool {
         })
 }
 
-fn comment_body<'a>(line: &'a str, ext: &str) -> Option<&'a str> {
+/// What follows the marker of a line that is only a comment, by the pack's
+/// markers; `None` for code, a doc comment, a `#!` line or an attribute.
+fn comment_body<'a>(line: &'a str, pack: &Pack) -> Option<&'a str> {
     let t = line.trim_start();
-    if t.starts_with("///") || t.starts_with("//!") || t.starts_with("/**") {
+    if pack.doc_comments.iter().any(|d| t.starts_with(d.as_str()))
+        || t.starts_with("#!")
+        || t.starts_with("#[")
+    {
         return None;
     }
-    if let Some(r) = t.strip_prefix("//") {
-        return Some(r);
-    }
-    let hash = matches!(
-        ext,
-        "py" | "rb" | "sh" | "bash" | "zsh" | "yml" | "yaml" | "toml" | "pl" | "r" | "ex" | "exs"
-    );
-    if hash
-        && !t.starts_with("#!")
-        && !t.starts_with("#[")
-        && let Some(r) = t.strip_prefix('#')
-    {
-        return Some(r);
-    }
-    if matches!(ext, "sql" | "lua" | "hs")
-        && let Some(r) = t.strip_prefix("--")
-    {
-        return Some(r);
-    }
-    None
+    pack.line_comments
+        .iter()
+        .find_map(|m| t.strip_prefix(m.as_str()))
 }
 
 /// Found in a hunk: how many lines, and the first one.
@@ -431,20 +316,26 @@ impl Found {
     }
 }
 
-/// The flags inside one hunk, one per kind.
 /// Where a file's test code starts, as a 0-based line of the old and the new
-/// version: the whole file for a test file, else a Rust `#[cfg(test)]` module.
+/// version: the whole file for a test file, else where its pack says (a Rust
+/// `#[cfg(test)]` module).
 struct TestRegion {
     old: Option<usize>,
     new: Option<usize>,
 }
 
 impl TestRegion {
-    fn of(f: &FileDiff) -> TestRegion {
+    fn of(f: &FileDiff, pack: Option<&Pack>) -> TestRegion {
         if is_test_path(&f.path) {
             return TestRegion {
                 old: Some(0),
                 new: Some(0),
+            };
+        }
+        if pack.and_then(|p| p.test_region) != Some(crate::packs::TestRegion::CfgTestMod) {
+            return TestRegion {
+                old: None,
+                new: None,
             };
         }
         // The `#[cfg(test)]` that opens an inline module: not one on an import or
@@ -512,24 +403,27 @@ fn is_prose(ext: &str) -> bool {
 /// regex source, a message or a doc comment, and TODOs are only looked for in
 /// comments. The file's own grammar does the splitting, through the highlighter.
 #[derive(Default)]
-struct Lexed {
+struct Lexed<'p> {
     /// By 0-based line of each version, up to its last changed line.
     old: Vec<(String, String)>,
     new: Vec<(String, String)>,
-    ext: String,
+    pack: Option<&'p Pack>,
 }
 
-impl Lexed {
-    fn of(f: &FileDiff) -> Lexed {
-        let ext = f.ext().to_ascii_lowercase();
+/// The grammar a file is highlighted with, if any.
+fn grammar_of(f: &FileDiff) -> Option<String> {
+    let first = f.new.first().or(f.old.first()).map(String::as_str);
+    crate::highlight::registry()
+        .lang_for(&f.path, first)
+        .filter(|l| l != giallo::PLAIN_GRAMMAR_NAME)
+}
+
+impl<'p> Lexed<'p> {
+    fn of(f: &FileDiff, lang: Option<&str>, pack: Option<&'p Pack>) -> Lexed<'p> {
         let reg = crate::highlight::registry();
-        let first = f.new.first().or(f.old.first()).map(String::as_str);
-        let lang = reg
-            .lang_for(&f.path, first)
-            .filter(|l| l != giallo::PLAIN_GRAMMAR_NAME);
         let Some(lang) = lang else {
             return Lexed {
-                ext,
+                pack,
                 ..Lexed::default()
             };
         };
@@ -547,7 +441,7 @@ impl Lexed {
             if upto == 0 {
                 return Vec::new();
             }
-            reg.classify(&lang, lines, upto)
+            reg.classify(lang, lines, upto)
                 .into_iter()
                 .map(join_pieces)
                 .collect()
@@ -555,7 +449,7 @@ impl Lexed {
         Lexed {
             old: split(&f.old, last(Kind::Del)),
             new: split(&f.new, last(Kind::Add)),
-            ext,
+            pack,
         }
     }
 
@@ -569,8 +463,8 @@ impl Lexed {
         if let Some(p) = no.and_then(|n| side.get(n.checked_sub(1)?)) {
             return p.clone();
         }
-        let code = code_of(&l.text, &self.ext, false);
-        let with_comment = code_of(&l.text, &self.ext, true);
+        let code = code_of(&l.text, self.pack, false);
+        let with_comment = code_of(&l.text, self.pack, true);
         let comment = with_comment.get(code.len()..).unwrap_or("").to_owned();
         (code, comment)
     }
@@ -593,16 +487,21 @@ fn join_pieces(pieces: Vec<(crate::highlight::TokKind, String)>) -> (String, Str
     (code, comment)
 }
 
-/// The fallback for files no grammar covers: what a line of `ext` source says,
-/// without what's inside its string literals (left as `""`) and, unless
-/// `keep_comments`, without its line comment.
-fn code_of(line: &str, ext: &str, keep_comments: bool) -> String {
-    let hash = matches!(
-        ext,
-        "py" | "rb" | "sh" | "bash" | "zsh" | "yml" | "yaml" | "toml" | "pl" | "r" | "ex" | "exs"
-    );
-    // Rust's 'a is a lifetime, not a string.
-    let single = !matches!(ext, "rs");
+/// The fallback for files no grammar covers: what a line says, without what's
+/// inside its string literals (left as `""`) and, unless `keep_comments`, without
+/// its line comment. The pack says how the language writes those; with none, `//`
+/// starts a comment and both quotes start a string.
+fn code_of(line: &str, pack: Option<&Pack>, keep_comments: bool) -> String {
+    let markers: Vec<Vec<char>> = match pack {
+        Some(p) => p
+            .line_comments
+            .iter()
+            .map(|m| m.chars().collect())
+            .collect(),
+        None => vec![vec!['/', '/']],
+    };
+    let single = pack.is_none_or(|p| p.single_quote_strings);
+    let raw = pack.is_some_and(|p| p.raw_strings);
     let t = line.trim_start();
     if !keep_comments && (t.starts_with("/*") || t.starts_with("* ") || t == "*") {
         return String::new();
@@ -613,7 +512,7 @@ fn code_of(line: &str, ext: &str, keep_comments: bool) -> String {
     while i < cs.len() {
         let c = cs[i];
         // A raw string: r"..." or r#"..."#.
-        if c == 'r' && ext == "rs" && (i == 0 || !cs[i - 1].is_alphanumeric()) {
+        if c == 'r' && raw && (i == 0 || !cs[i - 1].is_alphanumeric()) {
             let mut j = i + 1;
             while cs.get(j) == Some(&'#') {
                 j += 1;
@@ -649,7 +548,11 @@ fn code_of(line: &str, ext: &str, keep_comments: bool) -> String {
             i = k + 1;
             continue;
         }
-        let comment = (c == '/' && cs.get(i + 1) == Some(&'/')) || (c == '#' && hash);
+        let comment = markers.iter().any(|m| {
+            !m.is_empty()
+                && cs.get(i..i + m.len()) == Some(m.as_slice())
+                && (m[0] != '#' || i == 0 || cs[i - 1].is_whitespace())
+        });
         if comment {
             if keep_comments {
                 out.extend(&cs[i..]);
@@ -662,14 +565,30 @@ fn code_of(line: &str, ext: &str, keep_comments: bool) -> String {
     out
 }
 
+/// What a test file or module may do without a flag: unwrap, print, hold
+/// fixtures that look like secrets. Only what weakens the tests counts there.
+fn allowed_in_tests(k: FlagKind) -> bool {
+    matches!(
+        k,
+        FlagKind::Secret
+            | FlagKind::ErrorSwallowed
+            | FlagKind::EscapeHatch
+            | FlagKind::Debug
+            | FlagKind::CommentedOut
+    )
+}
+
+/// The flags inside one hunk, one per kind.
 fn hunk_flags(
     f: &FileDiff,
     hi: usize,
     h: &Hunk,
     tests: &TestRegion,
     lexed: &Lexed,
+    moved: &mut HashMap<String, usize>,
     out: &mut Vec<Flag>,
 ) {
+    let pack = lexed.pack;
     let ext = f.ext().to_ascii_lowercase();
     if is_prose(&ext) {
         // Only a secret matters in prose.
@@ -689,7 +608,8 @@ fn hunk_flags(
     let mut found: BTreeMap<FlagKind, Found> = BTreeMap::new();
     let (mut asserts_del, mut asserts_add) = (0usize, 0usize);
     let (mut del, mut add) = (0usize, 0usize);
-    let mut prev_add_except = false;
+    // The previous added line opened an error handler (`except:`).
+    let mut open_handler = false;
     for (li, l) in h.lines.iter().enumerate() {
         if !l.is_code() {
             continue;
@@ -697,75 +617,87 @@ fn hunk_flags(
         let t = l.text.as_str();
         // Strings and comments out, for patterns about code; the comment apart.
         let (code, comment) = lexed.parts(l);
-        // In tests, unwrapping, printing and fixtures that look like secrets are
-        // normal; only what weakens the tests themselves counts.
         let in_test = tests.contains(l);
         match l.kind {
-            Kind::Ctx => prev_add_except = false,
+            Kind::Ctx => open_handler = false,
             Kind::Del => {
                 del += 1;
-                if hit(&ASSERT, &code) {
+                let Some(p) = pack else { continue };
+                if p.assert.hit(&code) {
                     asserts_del += 1;
                 }
-                if hit(&TEST_DEF, &code) {
-                    found.entry(FlagKind::TestRemoved).or_default().add(li, t);
+                if p.test_def.hit(&code) {
+                    // Added back elsewhere in the file: moved, not removed.
+                    match moved.get_mut(&squash(t)) {
+                        Some(n) if *n > 0 => *n -= 1,
+                        _ => found.entry(FlagKind::TestRemoved).or_default().add(li, t),
+                    }
                 }
             }
             Kind::Add => {
                 add += 1;
-                let mut flag = |k: FlagKind| found.entry(k).or_default().add(li, t);
-                if hit(&ASSERT, &code) {
-                    asserts_add += 1;
-                }
-                if hit(&TRIVIAL_ASSERT, &code) {
-                    flag(FlagKind::AssertWeakened);
-                }
-                if hit(&SKIP, &code) {
-                    flag(FlagKind::TestSkipped);
-                }
-                if hit(&TODO, &comment) || hit(&UNFINISHED, &code) {
+                let mut flag = |k: FlagKind| {
+                    if !(in_test && allowed_in_tests(k)) {
+                        found.entry(k).or_default().add(li, t);
+                    }
+                };
+                if hit(&TODO, &comment) {
                     flag(FlagKind::Todo);
                 }
-                if !in_test {
-                    if hit(&SECRET, t) {
-                        flag(FlagKind::Secret);
-                    }
-                    if hit(&SWALLOW, &code) || (prev_add_except && code.trim() == "pass") {
-                        flag(FlagKind::ErrorSwallowed);
-                    }
-                    // Comment pragmas (eslint-disable, noqa, nolint) live in comments.
-                    if hit(&ESCAPE, &code) || hit(&PRAGMA, &comment) {
-                        flag(FlagKind::EscapeHatch);
-                    }
-                    if hit(&DEBUG, &code) {
-                        flag(FlagKind::Debug);
-                    }
-                    if comment_body(t, &ext).is_some_and(|b| hit(&CODE_LIKE, b)) {
-                        flag(FlagKind::CommentedOut);
+                if hit(&SECRET, t) {
+                    flag(FlagKind::Secret);
+                }
+                let Some(p) = pack else { continue };
+                if p.assert.hit(&code) {
+                    asserts_add += 1;
+                }
+                for rule in &p.rules {
+                    let part = match rule.on {
+                        On::Code => code.as_str(),
+                        On::Comment => comment.as_str(),
+                        On::Raw => t,
+                    };
+                    if rule.patterns.hit(part) {
+                        flag(rule.kind);
                     }
                 }
-                prev_add_except = hit(&BARE_EXCEPT, &code);
+                if open_handler && code.trim().is_empty() {
+                    // A comment (`// ignore`) inside the handler: it's still empty.
+                    if comment_body(t, p).is_some_and(|b| hit(&CODE_LIKE, b)) {
+                        flag(FlagKind::CommentedOut);
+                    }
+                    continue;
+                }
+                if open_handler && p.swallow_body.hit(&code) {
+                    flag(FlagKind::ErrorSwallowed);
+                }
+                if comment_body(t, p).is_some_and(|b| hit(&CODE_LIKE, b)) {
+                    flag(FlagKind::CommentedOut);
+                }
+                open_handler = p.swallow_open.hit(&code);
             }
         }
     }
     // A test definition that was only moved or reworded isn't removed.
-    if let Some(fd) = found.get(&FlagKind::TestRemoved) {
+    if let (Some(fd), Some(p)) = (found.get(&FlagKind::TestRemoved), pack) {
         let added_defs = h
             .lines
             .iter()
-            .filter(|l| l.kind == Kind::Add && hit(&TEST_DEF, &l.text))
+            .filter(|l| l.kind == Kind::Add && p.test_def.hit(&l.text))
             .count();
         if added_defs >= fd.n {
             found.remove(&FlagKind::TestRemoved);
         }
     }
-    if asserts_del > asserts_add {
+    if let Some(p) = pack
+        && asserts_del > asserts_add
+    {
         let e = found.entry(FlagKind::AssertWeakened).or_default();
         if e.first.is_none() {
             let li = h
                 .lines
                 .iter()
-                .position(|l| l.kind == Kind::Del && hit(&ASSERT, &l.text));
+                .position(|l| l.kind == Kind::Del && p.assert.hit(&l.text));
             if let Some(li) = li {
                 e.add(li, &h.lines[li].text);
             }
@@ -796,9 +728,113 @@ fn hunk_flags(
     }
 }
 
+/// Whether line `i` (0-based) of a manifest is about dependencies, not the
+/// package's own version, name or settings, read the way its format says.
+fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
+    let Some(line) = lines.get(i) else {
+        return false;
+    };
+    let t = line.trim();
+    let is_dep = |k: &str| {
+        let k = k.trim().trim_matches(['"', '\'']);
+        m.dependencies.iter().any(|d| d.eq_ignore_ascii_case(k))
+    };
+    match m.format {
+        ManifestFormat::Any => true,
+        ManifestFormat::Toml => {
+            // `[a.b.dependencies]`: a dependency table if any part names one.
+            let table = |h: &str| h.trim_matches(['[', ']', ' ']).split('.').any(&is_dep);
+            if t.starts_with('#') {
+                return false;
+            }
+            if t.starts_with('[') {
+                return table(t);
+            }
+            for l in lines[..i].iter().rev().map(|l| l.trim()) {
+                if l.starts_with('[') {
+                    return table(l);
+                }
+                // An array that holds this line: `dependencies = [`.
+                if let Some((key, rest)) = l.split_once('=')
+                    && rest.trim_start().starts_with('[')
+                    && !rest.contains(']')
+                    && is_dep(key)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        ManifestFormat::Json => {
+            let mut depth = 0i32;
+            for l in lines[..i].iter().rev() {
+                for c in l.chars().rev() {
+                    match c {
+                        '}' => depth += 1,
+                        '{' if depth == 0 => return is_dep(l.split(':').next().unwrap_or("")),
+                        '{' => depth -= 1,
+                        _ => {}
+                    }
+                }
+            }
+            false
+        }
+        ManifestFormat::Yaml => {
+            if t.is_empty() || t.starts_with('#') {
+                return false;
+            }
+            let indent = |l: &str| l.len() - l.trim_start().len();
+            let key = |l: &str| {
+                let l = l.trim().trim_start_matches("- ");
+                l.split_once(':').map(|(k, _)| k.to_owned())
+            };
+            if key(line).is_some_and(|k| is_dep(&k)) {
+                return true;
+            }
+            // Each parent: the nearest line above with less indentation.
+            let mut depth = indent(line);
+            for l in lines[..i].iter().rev() {
+                let lt = l.trim();
+                if lt.is_empty() || lt.starts_with('#') || indent(l) >= depth {
+                    continue;
+                }
+                if key(l).is_some_and(|k| is_dep(&k)) {
+                    return true;
+                }
+                depth = indent(l);
+                if depth == 0 {
+                    break;
+                }
+            }
+            false
+        }
+        ManifestFormat::Lines => {
+            if t.is_empty() || t.starts_with('#') || t.starts_with("//") {
+                return false;
+            }
+            if m.dependencies.is_empty() {
+                return true;
+            }
+            let first = |l: &str| l.split_whitespace().next().map(str::to_owned);
+            if first(t).is_some_and(|w| is_dep(&w)) {
+                return true;
+            }
+            // Inside a block: `require (` ... `)`.
+            for l in lines[..i].iter().rev().map(|l| l.trim()) {
+                if l == ")" {
+                    return false;
+                }
+                if l.ends_with('(') {
+                    return first(l).is_some_and(|w| is_dep(&w));
+                }
+            }
+            false
+        }
+    }
+}
+
 /// Flags about the file as a whole: its path, or its being deleted.
 fn file_flags(f: &FileDiff, out: &mut Vec<Flag>) {
-    let name = file_name(&f.path);
     if matches_any(CONFIG, &f.path) {
         out.push(Flag {
             kind: FlagKind::CiConfig,
@@ -807,12 +843,16 @@ fn file_flags(f: &FileDiff, out: &mut Vec<Flag>) {
             detail: String::new(),
         });
     }
-    if MANIFESTS.contains(&name) || (name.starts_with("requirements") && name.ends_with(".txt")) {
+    if let Some(m) = crate::packs::manifest_for(&f.path) {
         let added: Vec<&str> = f
             .hunks
             .iter()
             .flat_map(|h| &h.lines)
             .filter(|l| l.kind == Kind::Add && !l.text.trim().is_empty())
+            .filter(|l| {
+                l.new_no
+                    .is_some_and(|n| declares_dependency(m, &f.new, n - 1))
+            })
             .map(|l| l.text.trim())
             .collect();
         if !added.is_empty() {
@@ -935,11 +975,49 @@ fn prompt_words(prompt: &str) -> HashSet<String> {
         "util",
         "app",
         "new",
+        // Short words, now that three letters can name a module (git, cli, api).
+        "the",
+        "and",
+        "for",
+        "but",
+        "not",
+        "all",
+        "any",
+        "can",
+        "use",
+        "way",
+        "bug",
+        "its",
+        "has",
+        "was",
+        "are",
+        "you",
+        "our",
+        "out",
+        "see",
+        "too",
+        "now",
+        "why",
+        "how",
+        "one",
+        "two",
+        "off",
+        "via",
+        "per",
+        "put",
+        "let",
+        "try",
+        "ask",
+        "own",
+        "few",
+        "got",
+        "did",
+        "etc",
     ];
     prompt
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .flat_map(split_ident)
-        .filter(|w| w.len() >= 4 && !STOP.contains(&w.as_str()))
+        .filter(|w| w.len() >= 3 && !STOP.contains(&w.as_str()))
         .collect()
 }
 
@@ -1019,13 +1097,8 @@ pub fn out_of_scope(paths: &[&str], prompt: &str, skip: &[bool]) -> Vec<bool> {
         .collect()
 }
 
-fn def_name(line: &str) -> Option<String> {
-    DEFS.iter().find_map(|r| {
-        r.captures(line)
-            .ok()
-            .flatten()
-            .and_then(|c| c.name("n").map(|m| m.as_str().to_owned()))
-    })
+fn def_name(line: &str, pack: &Pack) -> Option<String> {
+    pack.definition.capture_n(line)
 }
 
 /// A function whose signature a hunk changed or removed.
@@ -1040,39 +1113,37 @@ struct Changed {
     method: bool,
 }
 
-/// A definition line of a method: Rust or Python with a `self` parameter, or a Go
-/// function with a receiver.
-fn is_method(line: &str) -> bool {
-    static METHOD: LazyLock<Regex> =
-        LazyLock::new(|| re(r"\(\s*&?\s*('\w+\s+)?(mut\s+)?self\b|^\s*func\s*\("));
-    hit(&METHOD, line)
-}
-
-fn changed_signatures(files: &[FileDiff], skip: &[bool]) -> Vec<Changed> {
+fn changed_signatures(files: &[FileDiff], skip: &[bool], packs: &[Option<&Pack>]) -> Vec<Changed> {
     let mut out = Vec::new();
     for (fi, f) in files.iter().enumerate() {
         if skip.get(fi).copied().unwrap_or(false) || f.binary {
             continue;
         }
+        let Some(pack) = packs.get(fi).copied().flatten() else {
+            continue;
+        };
         for (hi, h) in f.hunks.iter().enumerate() {
             let mut added: HashMap<String, String> = HashMap::new();
             for l in h.lines.iter().filter(|l| l.kind == Kind::Add) {
-                if let Some(n) = def_name(&l.text) {
-                    added.insert(n, squash(&l.text));
+                if let (Some(n), Some(no)) = (def_name(&l.text, pack), l.new_no) {
+                    added.insert(n, signature(&f.new, no - 1, pack));
                 }
             }
             for (li, l) in h.lines.iter().enumerate() {
                 if l.kind != Kind::Del {
                     continue;
                 }
-                let Some(n) = def_name(&l.text) else { continue };
+                let Some(n) = def_name(&l.text, pack) else {
+                    continue;
+                };
                 if n.len() < 3 || COMMON.contains(&n.as_str()) || n.starts_with("test") {
                     continue;
                 }
-                if added.get(&n) != Some(&squash(&l.text)) {
+                let old_sig = l.old_no.map(|no| signature(&f.old, no - 1, pack));
+                if added.get(&n) != old_sig.as_ref() {
                     out.push(Changed {
                         still: added.contains_key(&n),
-                        method: is_method(&l.text),
+                        method: pack.method.hit(&l.text),
                         name: n,
                         fi,
                         hi,
@@ -1084,6 +1155,41 @@ fn changed_signatures(files: &[FileDiff], skip: &[bool]) -> Vec<Changed> {
     }
     out.truncate(15);
     out
+}
+
+/// The signature of the function defined at line `i`, from its name to the end of
+/// its parameters and return type, with whitespace and trailing commas left out:
+/// the same however a formatter spreads it over lines. The pack says how its
+/// language brackets parameters and ends a signature. Without brackets
+/// (`add x y = x + y`) it's the definition line up to an end.
+fn signature(lines: &[String], i: usize, pack: &Pack) -> String {
+    let ends = &pack.signature_ends;
+    let mut out = String::new();
+    let Some((open, close)) = pack.signature_params else {
+        let line = lines.get(i).map_or("", String::as_str);
+        let cut = line.find(|c| ends.contains(&c)).unwrap_or(line.len());
+        return line[..cut].split_whitespace().collect::<Vec<_>>().join(" ");
+    };
+    let (mut depth, mut opened) = (0i32, false);
+    'lines: for l in lines.iter().skip(i).take(30) {
+        for c in l.chars() {
+            if c == open {
+                depth += 1;
+                opened = true;
+            } else if c == close {
+                depth -= 1;
+            } else if opened && depth == 0 && ends.contains(&c) {
+                break 'lines;
+            }
+            if !c.is_whitespace() {
+                out.push(c);
+            }
+        }
+        if opened && depth <= 0 {
+            break;
+        }
+    }
+    out.replace(&format!(",{close}"), &close.to_string())
 }
 
 fn squash(s: &str) -> String {
@@ -1119,8 +1225,14 @@ fn uncommitted(repo: &Path) -> HashSet<String> {
 /// Call sites of functions whose signature changed, in files with no uncommitted
 /// changes, so not updated. Skipped when another function has the same name: its
 /// calls can't be told from these by name.
-fn caller_flags(repo: &Path, files: &[FileDiff], skip: &[bool], out: &mut [Vec<Flag>]) {
-    let changed = changed_signatures(files, skip);
+fn caller_flags(
+    repo: &Path,
+    files: &[FileDiff],
+    skip: &[bool],
+    packs: &[Option<&Pack>],
+    out: &mut [Vec<Flag>],
+) {
+    let changed = changed_signatures(files, skip, packs);
     if changed.is_empty() {
         return;
     }
@@ -1135,6 +1247,7 @@ fn caller_flags(repo: &Path, files: &[FileDiff], skip: &[bool], out: &mut [Vec<F
         method,
     } in changed
     {
+        let Some(pack) = packs[fi] else { continue };
         // Callers are code in the same language, not prose that mentions the name.
         let ext = files[fi].ext();
         if ext.is_empty() {
@@ -1161,9 +1274,9 @@ fn caller_flags(repo: &Path, files: &[FileDiff], skip: &[bool], out: &mut [Vec<F
         let name_re = fancy_regex::escape(&name);
         // A method is called on something; a function by its name or its path.
         let pattern = if method {
-            format!(r"(\.|::)\s*{name_re}\s*(\(|::<)")
+            format!(r"(\.|::|->)\s*{name_re}\s*(\(|::<)")
         } else {
-            format!(r"(?<![.\w]){name_re}\s*(\(|::<|!\()")
+            format!(r"(?<![.\w>]){name_re}\s*(\(|::<|!\()")
         };
         let Ok(call) = Regex::new(&pattern) else {
             continue;
@@ -1178,7 +1291,7 @@ fn caller_flags(repo: &Path, files: &[FileDiff], skip: &[bool], out: &mut [Vec<F
             .collect();
         let defs = hits
             .iter()
-            .filter(|(_, _, t)| def_name(t).as_deref() == Some(name.as_str()))
+            .filter(|(_, _, t)| def_name(t, pack).as_deref() == Some(name.as_str()))
             .count();
         if defs > usize::from(still) {
             continue;
@@ -1188,7 +1301,7 @@ fn caller_flags(repo: &Path, files: &[FileDiff], skip: &[bool], out: &mut [Vec<F
             .filter(|(p, _, t)| {
                 !touched.contains(*p)
                     && hit(&call, t)
-                    && def_name(t).as_deref() != Some(name.as_str())
+                    && def_name(t, pack).as_deref() != Some(name.as_str())
             })
             .map(|(p, n, t)| format!("{p}:{n}: {}", t.trim()))
             .collect();
@@ -1226,20 +1339,42 @@ pub fn analyze(
 ) -> Vec<Insight> {
     let noise: Vec<bool> = files.iter().map(|f| is_noise(f, cfg)).collect();
     let mut flags: Vec<Vec<Flag>> = vec![Vec::new(); files.len()];
+    // Each file's grammar and language pack; none for noise, binaries and prose.
+    let langs: Vec<(Option<String>, Option<&Pack>)> = files
+        .iter()
+        .zip(&noise)
+        .map(|(f, &noise)| {
+            if noise || f.binary || is_prose(&f.ext().to_ascii_lowercase()) {
+                return (None, None);
+            }
+            let lang = grammar_of(f);
+            let pack = crate::packs::for_file(&f.path, lang.as_deref());
+            let lang = lang.filter(|_| pack.is_none_or(|p| p.use_grammar));
+            (lang, pack)
+        })
+        .collect();
+    let packs: Vec<Option<&Pack>> = langs.iter().map(|(_, p)| *p).collect();
     for (fi, f) in files.iter().enumerate() {
         if noise[fi] {
             continue;
         }
         file_flags(f, &mut flags[fi]);
         if !f.binary {
-            let tests = TestRegion::of(f);
-            let lexed = if is_prose(&f.ext().to_ascii_lowercase()) {
-                Lexed::default()
-            } else {
-                Lexed::of(f)
-            };
+            let (lang, pack) = &langs[fi];
+            let tests = TestRegion::of(f, *pack);
+            let lexed = Lexed::of(f, lang.as_deref(), *pack);
+            // The test definitions added anywhere in the file, to tell a test moved
+            // to another hunk from one removed.
+            let mut moved: HashMap<String, usize> = HashMap::new();
+            if let Some(p) = pack {
+                for l in f.hunks.iter().flat_map(|h| &h.lines) {
+                    if l.kind == Kind::Add && p.test_def.hit(&l.text) {
+                        *moved.entry(squash(&l.text)).or_default() += 1;
+                    }
+                }
+            }
             for (hi, h) in f.hunks.iter().enumerate() {
-                hunk_flags(f, hi, h, &tests, &lexed, &mut flags[fi]);
+                hunk_flags(f, hi, h, &tests, &lexed, &mut moved, &mut flags[fi]);
             }
         }
     }
@@ -1257,7 +1392,7 @@ pub fn analyze(
         }
     }
     if let Some(repo) = repo {
-        caller_flags(repo, files, &noise, &mut flags);
+        caller_flags(repo, files, &noise, &packs, &mut flags);
     }
     flags
         .into_iter()
@@ -1429,7 +1564,11 @@ mod tests {
 
     #[test]
     fn paths_dependencies_and_noise() {
-        let k = kinds(&file("Cargo.toml", "[deps]\n", "[deps]\nserde = \"1\"\n"));
+        let k = kinds(&file(
+            "Cargo.toml",
+            "[dependencies]\n",
+            "[dependencies]\nserde = \"1\"\n",
+        ));
         assert_eq!(k, [FlagKind::Dependency]);
         let k = kinds(&file(".github/workflows/ci.yml", "a\n", "b\n"));
         assert_eq!(k, [FlagKind::CiConfig]);
@@ -1520,6 +1659,587 @@ mod tests {
         )
         .unwrap();
         assert_eq!(callers(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One heuristic case: a change to `path`, and exactly the flag kinds it
+    /// should raise.
+    struct Case {
+        name: &'static str,
+        path: &'static str,
+        old: String,
+        new: String,
+        want: Vec<FlagKind>,
+    }
+
+    fn case(
+        name: &'static str,
+        path: &'static str,
+        old: impl Into<String>,
+        new: impl Into<String>,
+        want: &[FlagKind],
+    ) -> Case {
+        let mut want = want.to_vec();
+        want.sort();
+        Case {
+            name,
+            path,
+            old: old.into(),
+            new: new.into(),
+            want,
+        }
+    }
+
+    /// Run every case and report all the ones that miss at once, so one run shows
+    /// the whole picture.
+    fn run_cases(cases: &[Case]) {
+        let misses: Vec<String> = cases
+            .iter()
+            .filter_map(|c| {
+                let got = kinds(&file(c.path, &c.old, &c.new));
+                (got != c.want).then(|| format!("{}: want {:?}, got {got:?}", c.name, c.want))
+            })
+            .collect();
+        assert!(misses.is_empty(), "\n{}", misses.join("\n"));
+    }
+
+    /// `n` lines of plain Python assignments.
+    fn py_lines(prefix: &str, n: usize) -> String {
+        (0..n).map(|i| format!("{prefix}{i} = {i}\n")).collect()
+    }
+
+    /// A file of `tests/packs/`: one pack's cases.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PackCases {
+        pack: String,
+        #[serde(default, rename = "case")]
+        cases: Vec<PackCase>,
+        #[serde(default, rename = "command")]
+        commands: Vec<CommandCase>,
+    }
+
+    /// A shell command and what it should count as: `test`, `lint`, `build` or
+    /// `other` (an install is `other`).
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct CommandCase {
+        run: String,
+        kind: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PackCase {
+        name: String,
+        path: String,
+        #[serde(default)]
+        old: String,
+        #[serde(default)]
+        new: String,
+        flags: Vec<FlagKind>,
+    }
+
+    /// Every built-in pack has a file of cases in `tests/packs/`, named after it,
+    /// and every case raises exactly its flags.
+    #[test]
+    fn pack_cases() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packs");
+        let mut covered = HashSet::new();
+        let mut misses = Vec::new();
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+            .collect();
+        entries.sort();
+        for p in entries {
+            let shown = p.file_name().unwrap().to_string_lossy().into_owned();
+            let set: PackCases = toml::from_str(&std::fs::read_to_string(&p).unwrap())
+                .unwrap_or_else(|e| panic!("{shown}: {e}"));
+            assert_eq!(
+                p.file_stem().unwrap().to_string_lossy(),
+                set.pack,
+                "{shown} holds the cases of pack `{}`",
+                set.pack
+            );
+            assert!(
+                crate::packs::builtin().iter().any(|b| b.name == set.pack),
+                "{shown}: no built-in pack `{}`",
+                set.pack
+            );
+            let pack = crate::packs::builtin()
+                .iter()
+                .find(|b| b.name == set.pack)
+                .unwrap();
+            let has_files = !pack.extensions.is_empty()
+                || !pack.grammars.is_empty()
+                || !pack.manifests.is_empty()
+                || !pack.noise.is_empty();
+            let c = &pack.commands;
+            let has_commands = [&c.test, &c.lint, &c.build, &c.install]
+                .iter()
+                .any(|l| !l.is_empty());
+            assert!(
+                !has_files || !set.cases.is_empty(),
+                "{shown} has no [[case]] for the files of its pack"
+            );
+            assert!(
+                !has_commands || !set.commands.is_empty(),
+                "{shown} has no [[command]] for the commands of its pack"
+            );
+            for c in &set.commands {
+                let got = format!("{:?}", crate::turn::classify(&c.run)).to_lowercase();
+                if got != c.kind {
+                    misses.push(format!(
+                        "{}/`{}`: want {}, got {got}",
+                        set.pack, c.run, c.kind
+                    ));
+                }
+            }
+            covered.insert(set.pack.clone());
+            for c in &set.cases {
+                let f = file(&c.path, &c.old, &c.new);
+                // A file of the pack: in its language, one of its manifests, or its noise.
+                let name = file_name(&c.path);
+                let belongs = crate::packs::for_file(&c.path, grammar_of(&f).as_deref())
+                    .is_some_and(|p| p.name == set.pack)
+                    || pack
+                        .manifests
+                        .iter()
+                        .any(|m| glob_match(m.file.as_bytes(), name.as_bytes()))
+                    || pack
+                        .noise
+                        .iter()
+                        .any(|g| glob_match(g.as_bytes(), c.path.as_bytes()));
+                assert!(
+                    belongs,
+                    "{shown}: case `{}`: {} isn't a file of this pack",
+                    c.name, c.path
+                );
+                let got = kinds(&f);
+                let mut want = c.flags.clone();
+                want.sort();
+                want.dedup();
+                if got != want {
+                    misses.push(format!(
+                        "{}/{}: want {want:?}, got {got:?}",
+                        set.pack, c.name
+                    ));
+                }
+            }
+        }
+        for b in crate::packs::builtin() {
+            assert!(
+                covered.contains(&b.name),
+                "pack `{}` has no tests/packs/{}.toml",
+                b.name,
+                b.name
+            );
+        }
+        assert!(misses.is_empty(), "\n{}", misses.join("\n"));
+    }
+
+    #[test]
+    fn secrets() {
+        use FlagKind::*;
+        run_cases(&[
+            case(
+                "aws key",
+                "src/a.ts",
+                "",
+                "const k = \"AKIAABCDEFGHIJKLMNOP\";\n",
+                &[Secret],
+            ),
+            case(
+                "password literal",
+                "app/settings.py",
+                "",
+                "PASSWORD = \"hunter2hunter2\"\n",
+                &[Secret],
+            ),
+            case(
+                "github token",
+                "deploy.yml",
+                "",
+                "token: ghp_abcdefghijklmnopqrstuvwxyz0123456789\n",
+                &[Secret],
+            ),
+            case(
+                "private key",
+                "certs/key.pem",
+                "",
+                "-----BEGIN RSA PRIVATE KEY-----\n",
+                &[Secret],
+            ),
+            case(
+                "slack token",
+                "bot.js",
+                "",
+                "const t = 'xoxb-1234567890-abcdef';\n",
+                &[Secret],
+            ),
+            case(
+                "in prose",
+                "docs/setup.md",
+                "",
+                "Use AKIAABCDEFGHIJKLMNOP as the key.\n",
+                &[Secret],
+            ),
+            case(
+                "password read from env",
+                "app/settings.py",
+                "",
+                "PASSWORD = os.environ[\"PASSWORD\"]\n",
+                &[],
+            ),
+            case("key from a call", "a.py", "", "api_key = load_key()\n", &[]),
+            case(
+                "fixture in a test file",
+                "tests/test_auth.py",
+                "",
+                "TOKEN = \"sk-abcdefghijklmnopqrstuvwx\"\n",
+                &[],
+            ),
+            case(
+                "removed, not added",
+                "a.ts",
+                "const k = \"AKIAABCDEFGHIJKLMNOP\";\n",
+                "",
+                &[],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn commented_out_code() {
+        use FlagKind::*;
+        run_cases(&[
+            case("call", "a.ts", "", "// foo(bar);\n", &[CommentedOut]),
+            case(
+                "let",
+                "src/a.rs",
+                "",
+                "// let x = compute(1);\n",
+                &[CommentedOut],
+            ),
+            case("python call", "a.py", "", "# do_it(x)\n", &[CommentedOut]),
+            case("closing brace", "a.ts", "", "// }\n", &[CommentedOut]),
+            case("prose", "a.ts", "", "// Returns the parsed value\n", &[]),
+            case(
+                "prose naming a call",
+                "a.ts",
+                "",
+                "// Same as parse(s)\n",
+                &[],
+            ),
+            case(
+                "prose starting with for",
+                "a.ts",
+                "",
+                "// for each hunk (in order), count its lines\n",
+                &[],
+            ),
+            case(
+                "prose starting with return",
+                "a.ts",
+                "",
+                "// return early: nothing changed\n",
+                &[],
+            ),
+            case(
+                "doc comment",
+                "src/a.rs",
+                "",
+                "/// let x = compute(1);\nfn f() {}\n",
+                &[],
+            ),
+            case("shebang", "run.sh", "", "#!/bin/sh\n", &[]),
+        ]);
+    }
+
+    #[test]
+    fn config_paths() {
+        use FlagKind::*;
+        run_cases(&[
+            case(
+                "workflow",
+                ".github/workflows/ci.yml",
+                "a: 1\n",
+                "a: 2\n",
+                &[CiConfig],
+            ),
+            case(
+                "Dockerfile",
+                "Dockerfile",
+                "FROM a\n",
+                "FROM b\n",
+                &[CiConfig],
+            ),
+            case(
+                "nested Dockerfile",
+                "svc/api/Dockerfile.dev",
+                "FROM a\n",
+                "FROM b\n",
+                &[CiConfig],
+            ),
+            case(".env at the root", ".env", "A=1\n", "A=2\n", &[CiConfig]),
+            case(
+                "tsconfig",
+                "web/tsconfig.json",
+                "{}\n",
+                "{ }\n",
+                &[CiConfig],
+            ),
+            case(
+                "claude settings",
+                ".claude/settings.json",
+                "{}\n",
+                "{ }\n",
+                &[CiConfig],
+            ),
+            case(
+                "toolchain",
+                "rust-toolchain.toml",
+                "a = 1\n",
+                "a = 2\n",
+                &[CiConfig],
+            ),
+            case(
+                "a source file named github",
+                "src/github.rs",
+                "fn a() {}\n",
+                "fn b() {}\n",
+                &[],
+            ),
+            case(
+                "a file with env in its name",
+                "src/app.env.ts",
+                "a;\n",
+                "b;\n",
+                &[],
+            ),
+            case(
+                "docs about Dockerfiles",
+                "docs/MyDockerfiles.md",
+                "a\n",
+                "b\n",
+                &[],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn large_deletions_and_noise() {
+        use FlagKind::*;
+        run_cases(&[
+            case(
+                "40 lines gone",
+                "src/a.py",
+                py_lines("x", 40),
+                "",
+                &[LargeDeletion],
+            ),
+            case(
+                "40 replaced by 20",
+                "src/a.py",
+                py_lines("x", 40),
+                py_lines("y", 20),
+                &[],
+            ),
+            case("29 lines gone", "src/a.py", py_lines("x", 29), "", &[]),
+            case(
+                "a source dir named like dist",
+                "src/redist/a.js",
+                "",
+                "console.log(x);\n",
+                &[Debug],
+            ),
+            case(
+                "a source dir named like vendor",
+                "src/myvendor/a.js",
+                "",
+                "console.log(x);\n",
+                &[Debug],
+            ),
+        ]);
+
+        // Whole files deleted.
+        let deleted = |path: &str, old: &str| {
+            let mut f = file(path, old, "");
+            f.status = Status::Deleted;
+            f.new_exists = false;
+            kinds(&f)
+        };
+        assert_eq!(
+            deleted("tests/test_a.py", "def test_a():\n    run()\n"),
+            [TestRemoved]
+        );
+        assert_eq!(deleted("src/big.py", &py_lines("x", 40)), [LargeDeletion]);
+        assert_eq!(deleted("src/small.py", &py_lines("x", 5)), []);
+    }
+
+    #[test]
+    fn scope_cases() {
+        let scope =
+            |paths: &[&str], prompt: &str| out_of_scope(paths, prompt, &vec![false; paths.len()]);
+        // Named files, by name, plural, case or a directory; the rest is out.
+        assert_eq!(
+            scope(
+                &["README.md", "docs/src/install.md", "src/main.rs"],
+                "Update the README and the install docs"
+            ),
+            [false, false, true]
+        );
+        assert_eq!(
+            scope(&["src/notes.rs", "src/watch.rs"], "Fix the note command"),
+            [false, true]
+        );
+        assert_eq!(
+            scope(
+                &["src/ui/gui/panels.rs", "src/ui/tui/draw.rs"],
+                "Tweak the GUI panels"
+            ),
+            [false, true]
+        );
+        // A test of a named file is in scope, in any naming convention.
+        assert_eq!(
+            scope(
+                &[
+                    "src/limiter.ts",
+                    "src/limiter.test.ts",
+                    "tests/test_limiter.py",
+                    "src/x.ts"
+                ],
+                "Fix the limiter"
+            ),
+            [false, false, false, true]
+        );
+        // Noise isn't judged.
+        assert_eq!(
+            out_of_scope(
+                &["src/limiter.rs", "Cargo.lock"],
+                "Fix the limiter",
+                &[false, true]
+            ),
+            [false, false]
+        );
+        assert_eq!(
+            scope(&["src/api.rs", "src/cli.rs"], "Retry the api calls"),
+            [false, true]
+        );
+        // Short module names count as names.
+        assert_eq!(
+            scope(
+                &["src/git.rs", "src/watch.rs"],
+                "Make git calls in watch mode skip optional locks",
+            ),
+            [false, false]
+        );
+    }
+
+    #[test]
+    fn signatures_follow_the_pack() {
+        let sig = |pack: &Pack, src: &str| {
+            let lines: Vec<String> = src.lines().map(String::from).collect();
+            signature(&lines, 0, pack)
+        };
+        let rust = crate::packs::for_file("a.rs", None).unwrap();
+        assert_eq!(
+            sig(rust, "pub fn f(a: u8, b: u8) -> u8 {"),
+            sig(rust, "pub fn f(\n    a: u8,\n    b: u8,\n) -> u8 {")
+        );
+        assert_ne!(
+            sig(rust, "fn f(a: u8) {"),
+            sig(rust, "fn f(a: u8, b: u8) {")
+        );
+        let python = crate::packs::for_file("a.py", None).unwrap();
+        assert_eq!(
+            sig(python, "def f(a, b) -> int:"),
+            sig(python, "def f(\n    a,\n    b,\n) -> int:")
+        );
+        // A language whose parameters are only separated by spaces.
+        let hs = crate::packs::parse(
+            "t",
+            "version = 1\nname = \"hs\"\n[signature]\nparams = \"\"\nends = \"=\"\n",
+        )
+        .unwrap();
+        assert_eq!(sig(&hs, "add x y = x + y"), sig(&hs, "add  x  y = y + x"));
+        assert_ne!(
+            sig(&hs, "add x y = x + y"),
+            sig(&hs, "add x y z = x + y + z")
+        );
+        assert!(
+            crate::packs::parse(
+                "t",
+                "version = 1\nname = \"x\"\n[signature]\nparams = \"(\"\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn caller_cases() {
+        use crate::testutil::git;
+        let dir = crate::testutil::repo("caller-cases");
+        let w = |p: &str, s: &str| std::fs::write(dir.join(p), s).unwrap();
+        let old_a = "def compute_total(x):\n    return x\n\n\ndef helper_value(x):\n    return x\n";
+        w("a.py", old_a);
+        w(
+            "b.py",
+            "from a import compute_total\nprint(compute_total(1))\nobj.compute_total(2)\nprint(helper_value(3))\n",
+        );
+        let old_r = "pub fn sum_pair(a: u8, b: u8) -> u8 {\n    a + b\n}\n";
+        w("r.rs", old_r);
+        w("s.rs", "fn s() { let _ = sum_pair(1, 2); }\n");
+        let old_cart = "<?php\nclass Cart\n{\n    public function addItem($id)\n    {\n    }\n}\n";
+        w("Cart.php", old_cart);
+        w(
+            "Checkout.php",
+            "<?php\n$cart->addItem(1);\nCart::addItem(2);\naddItem(3);\n",
+        );
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        let callers = |path: &str, old: &str, new: &str| {
+            w(path, new);
+            analyze(
+                Some(&dir),
+                &[file(path, old, new)],
+                &ReviewConfig::default(),
+                None,
+            )
+            .remove(0)
+            .flags
+            .into_iter()
+            .find(|f| f.kind == FlagKind::Callers)
+            .map(|f| f.detail)
+        };
+
+        // A Python function grew a parameter: its call is found, the method of
+        // another object with the same name isn't.
+        let new_a = old_a.replace("compute_total(x)", "compute_total(x, y)");
+        let d = callers("a.py", old_a, &new_a).expect("callers flag");
+        assert!(d.contains("b.py:2:"), "{d}");
+        assert!(!d.contains("b.py:3:"), "{d}");
+        w("a.py", old_a);
+
+        // Only a body changed: nothing to say.
+        let body = old_a.replace("return x\n\n\ndef helper", "return x + 1\n\n\ndef helper");
+        assert_eq!(callers("a.py", old_a, &body), None);
+        w("a.py", old_a);
+
+        // A PHP method grew a parameter: `$x->addItem(` and `Cart::addItem(` call
+        // it, a bare `addItem(` doesn't.
+        let new_cart = old_cart.replace("addItem($id)", "addItem($id, $qty)");
+        let d = callers("Cart.php", old_cart, &new_cart).expect("callers flag");
+        assert!(d.contains("Checkout.php:2:"), "{d}");
+        assert!(d.contains("Checkout.php:3:"), "{d}");
+        assert!(!d.contains("Checkout.php:4:"), "{d}");
+        w("Cart.php", old_cart);
+
+        // rustfmt spread the same signature over several lines: callers still fit.
+        let spread = "pub fn sum_pair(\n    a: u8,\n    b: u8,\n) -> u8 {\n    a + b\n}\n";
+        assert_eq!(callers("r.rs", old_r, spread), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

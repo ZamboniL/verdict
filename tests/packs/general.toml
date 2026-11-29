@@ -1,0 +1,122 @@
+pack = "general"
+
+# Manifests and noise
+[[case]]
+name = "vendored code is noise"
+path = "vendor/x/a.js"
+new = '''
+console.log(x);
+'''
+flags = []
+
+[[case]]
+name = "Package.swift edited"
+path = "Package.swift"
+old = '''
+let package = Package(
+)
+'''
+new = '''
+let package = Package(
+  name: "x"
+)
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "a snapshot is noise"
+path = "src/__tests__/a.snap"
+new = '''
+exports[`a`] = `1`;
+'''
+flags = []
+
+[[case]]
+name = "pubspec dependency added"
+path = "pubspec.yaml"
+old = '''
+name: app
+dependencies:
+  flutter:
+    sdk: flutter
+'''
+new = '''
+name: app
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.0
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pubspec dev dependency added"
+path = "pubspec.yaml"
+old = '''
+dev_dependencies:
+  lints: ^4.0.0
+'''
+new = '''
+dev_dependencies:
+  lints: ^4.0.0
+  mocktail: ^1.0.0
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pubspec version bumped"
+path = "pubspec.yaml"
+old = '''
+name: app
+version: 1.0.0+1
+dependencies:
+  http: ^1.2.0
+'''
+new = '''
+name: app
+version: 1.1.0+2
+dependencies:
+  http: ^1.2.0
+'''
+flags = []
+
+[[case]]
+name = "pubspec asset added"
+path = "pubspec.yaml"
+old = '''
+flutter:
+  assets:
+    - images/a.png
+'''
+new = '''
+flutter:
+  assets:
+    - images/a.png
+    - images/b.png
+'''
+flags = []
+
+# Commands
+[[command]]
+run = 'make'
+kind = "build"
+
+[[command]]
+run = 'make test'
+kind = "test"
+
+[[command]]
+run = 'ctest --output-on-failure'
+kind = "test"
+
+[[command]]
+run = 'cmake --build build'
+kind = "build"
+
+[[command]]
+run = 'brew install shellcheck'
+kind = "other"
+
+[[command]]
+run = 'sudo apt-get install -y libxkbcommon-x11-0'
+kind = "other"

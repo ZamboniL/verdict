@@ -1,0 +1,77 @@
+# Python, with pytest and unittest.
+version = 1
+name = "python"
+extensions = ["py", "pyi"]
+grammars = ["python"]
+line_comments = ["#"]
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/poetry.lock", "**/uv.lock", "**/Pipfile.lock", "**/*_pb2.py"]
+
+[roles]
+test_def = ['\bdef test_\w+']
+assert = ['\bassert\w*\s*[\(\s]']
+definition = ['^\s*(async\s+)?def\s+(?<n>\w+)\s*\(']
+method = ['\(\s*self\b']
+# `except ...:` with nothing after it, then only `pass`.
+swallow_open = ['^\s*except(\s+[\w.,() ]+(\s+as\s+\w+)?)?\s*:\s*$']
+swallow_body = ['^\s*pass\s*$']
+
+[signature]
+ends = ":"  # def f(x) -> int:
+
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+test = ["pytest", "py.test", "unittest", "tox"]
+lint = ["ruff", "flake8", "mypy", "pyright", "pylint"]
+install = ["pip install", "pip3 install", "pipx install", "uv add", "poetry add"]
+
+[[rule]]
+kind = "test_skipped"
+pattern = ['@pytest\.mark\.(skip|xfail)', '@unittest\.skip']
+
+[[rule]]
+kind = "assert_weakened"
+pattern = '\bassert\s*\(?\s*(True|1)\s*\)?\s*$'
+
+[[rule]]
+kind = "error_swallowed"
+pattern = 'except(\s+[\w.,() ]+(\s+as\s+\w+)?)?\s*:\s*pass\b'
+
+[[rule]]
+kind = "escape_hatch"
+on = "comment"
+pattern = ['#\s*noqa', '#\s*type:\s*ignore']
+
+[[rule]]
+kind = "todo"
+pattern = 'raise NotImplementedError'
+
+[[rule]]
+kind = "debug"
+pattern = ['\bbreakpoint\(\)', '\bpdb\.set_trace\(']
+
+# Where its projects declare dependencies; `dependencies` are the tables,
+# keys or line starts that hold them.
+[[manifest]]
+file = "pyproject.toml"
+format = "toml"
+dependencies = ["dependencies", "optional-dependencies", "dependency-groups", "requires"]
+
+[[manifest]]
+file = "Pipfile"
+format = "toml"
+dependencies = ["packages", "dev-packages"]
+
+[[manifest]]
+file = "requirements*.txt"
+format = "lines"
+
+[[manifest]]
+file = "setup.py"
+format = "any"
+
+[[manifest]]
+file = "setup.cfg"
+format = "any"

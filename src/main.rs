@@ -12,6 +12,7 @@ mod handoff;
 mod highlight;
 mod langs;
 mod notes;
+mod packs;
 mod review;
 mod risk;
 mod rules;
