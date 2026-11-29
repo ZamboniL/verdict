@@ -11,8 +11,8 @@ verdict reads `config.toml` from its config directory:
 | Windows | `$XDG_CONFIG_HOME/verdict` when it's set, else `%APPDATA%\verdict` |
 
 `verdict langs` prints the directory on its first line. `verdict init` creates it,
-with an example `config.toml` and empty `grammars/`, `themes/` and `extensions/`
-folders. It never overwrites a `config.toml` you already have.
+with an example `config.toml` and empty `grammars/`, `themes/`, `extensions/` and
+`plugins/` folders. The [plugins](plugins.md) page covers `plugins/`. It never overwrites a `config.toml` you already have.
 
 Every setting is optional, and a key that takes a list also takes a single string.
 A file that isn't valid TOML is ignored as a whole, and `verdict langs` prints the

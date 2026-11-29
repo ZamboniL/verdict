@@ -13,6 +13,7 @@ mod highlight;
 mod langs;
 mod notes;
 mod packs;
+mod plugins;
 mod review;
 mod risk;
 mod rules;
@@ -111,13 +112,16 @@ SETUP AND INFORMATION:
   verdict langs      List languages (built-in and yours) and grammar warnings
   verdict themes     List syntax themes; * marks the active one
   verdict lang FILE  Show which language FILE is highlighted as
+  verdict plugins    List your plugins, what they add, and why any didn't load
   verdict pack flags|command|output
                      What the language packs make of the unstaged changes, a
                      shell command, or a check's output (see verdict pack --help)
 
 Config lives in ~/.config/verdict (or $XDG_CONFIG_HOME/verdict; %APPDATA%\\verdict
 on Windows). Add TextMate grammars to its grammars/ folder, VS Code themes to
-themes/, and unpacked VS Code extensions to extensions/.
+themes/, unpacked VS Code extensions to extensions/, and plugins to plugins/: a
+folder with a plugin.toml whose language packs add to or replace the built-in
+ones.
 
 Documentation: https://zambonil.github.io/verdict/docs/
 ";
@@ -194,6 +198,7 @@ fn main() -> ExitCode {
         },
         Some("langs") => info::langs(),
         Some("themes") => info::themes(),
+        Some("plugins") => info::plugins(),
         Some("lang") => {
             if let Some(f) = args.get(1) {
                 info::lang(f)

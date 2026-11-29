@@ -40,6 +40,7 @@ else:
 - [Reviewing a change](https://zambonil.github.io/verdict/docs/reviewing/)
   and the [keys](https://zambonil.github.io/verdict/docs/keys/)
 - [Configuration](https://zambonil.github.io/verdict/docs/configuration/)
+  and [plugins](https://zambonil.github.io/verdict/docs/plugins/)
 - [Command line](https://zambonil.github.io/verdict/docs/cli/)
 - [Troubleshooting](https://zambonil.github.io/verdict/docs/troubleshooting/)
 

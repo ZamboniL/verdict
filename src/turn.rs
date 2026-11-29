@@ -215,7 +215,7 @@ pub fn classify(command: &str) -> CmdKind {
         })
         .filter(|w| w.first().is_some_and(|p| !TEXT.contains(&p.as_str())))
         .collect();
-    let packs = crate::packs::builtin();
+    let packs = crate::packs::all();
     let contains = |w: &[String], p: &[String]| w.windows(p.len()).any(|win| win == p);
     // Installing a test tool (`pip install pytest`) runs nothing.
     let commands: Vec<&Vec<String>> = commands

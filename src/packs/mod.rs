@@ -19,7 +19,9 @@
 //! TODO markers in comments, paths, deletions) stay in [`crate::risk`] and run on
 //! every file. A file no pack covers gets only those.
 //!
-//! The built-in packs are compiled in from this directory.
+//! The built-in packs are compiled in from this directory. Plugins add more
+//! ([`crate::plugins`]): a plugin's pack comes before the built-in ones, so it wins
+//! the extensions they share, and it replaces a built-in pack of the same name.
 
 use crate::risk::FlagKind;
 use fancy_regex::Regex;
@@ -496,11 +498,43 @@ pub fn builtin() -> &'static [Pack] {
     &PACKS
 }
 
+/// Every pack in use: the plugins' packs, then the built-in ones a plugin pack
+/// doesn't replace. Two plugin packs of one name: the first plugin's is used.
+pub fn all() -> &'static [Pack] {
+    static PACKS: LazyLock<Vec<Pack>> = LazyLock::new(|| {
+        // Unit tests don't read the config dir of whoever runs them.
+        let user = if cfg!(test) {
+            crate::plugins::Plugins::default()
+        } else {
+            crate::plugins::load(&crate::plugins::dir())
+        };
+        merge(user.plugins.into_iter().flat_map(|p| p.packs).collect())
+    });
+    &PACKS
+}
+
+/// `user` packs, then the built-in ones none of them is named after.
+fn merge(user: Vec<Pack>) -> Vec<Pack> {
+    let mut packs: Vec<Pack> = Vec::new();
+    for p in user {
+        if !packs.iter().any(|q| q.name == p.name) {
+            packs.push(p);
+        }
+    }
+    let builtin = BUILTIN
+        .iter()
+        .filter(|(name, _)| !packs.iter().any(|q| q.name == *name))
+        .map(|(name, text)| parse(&format!("built-in pack {name}"), text).expect("valid pack"))
+        .collect::<Vec<_>>();
+    packs.extend(builtin);
+    packs
+}
+
 /// The manifest a file is, by its name, from any pack: `Cargo.toml` is one
 /// wherever it is, and whichever pack covers `.toml` files.
 pub fn manifest_for(path: &str) -> Option<&'static Manifest> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    builtin()
+    all()
         .iter()
         .flat_map(|p| &p.manifests)
         .find(|m| crate::highlight::glob_match(m.file.as_bytes(), name.as_bytes()))
@@ -509,7 +543,7 @@ pub fn manifest_for(path: &str) -> Option<&'static Manifest> {
 /// Whether a glob of some pack's list matches `path`. Path conventions apply
 /// whatever pack covers the file: a `*_test.go` glob only ever matches Go files.
 fn any_glob(path: &str, list: impl Fn(&Pack) -> &Vec<String>) -> bool {
-    builtin()
+    all()
         .iter()
         .flat_map(list)
         .any(|g| crate::highlight::glob_match(g.as_bytes(), path.as_bytes()))
@@ -532,7 +566,7 @@ pub fn is_config(path: &str) -> bool {
 
 /// Whether a word of a path names nothing, by some pack (`src`, `internal`).
 pub fn is_generic_path_word(word: &str) -> bool {
-    builtin()
+    all()
         .iter()
         .any(|p| p.generic_path_words.iter().any(|w| w == word))
 }
@@ -541,13 +575,13 @@ pub fn is_generic_path_word(word: &str) -> bool {
 /// or the general pack.
 pub fn is_common_name(pack: &Pack, name: &str) -> bool {
     std::iter::once(pack)
-        .chain(builtin().iter().filter(|p| p.name == "general"))
+        .chain(all().iter().filter(|p| p.name == "general"))
         .any(|p| p.common_names.iter().any(|n| n == name))
 }
 
 /// Whether a check's output shows a failure, by the patterns of any pack's tools.
 pub fn shows_failure(output: &str) -> bool {
-    builtin().iter().any(|p| p.commands.failure.hit(output))
+    all().iter().any(|p| p.commands.failure.hit(output))
 }
 
 /// The pack for the file at `path`: by its extension, else by the grammar it was
@@ -558,7 +592,7 @@ pub fn for_file(path: &str, grammar: Option<&str>) -> Option<&'static Pack> {
         Some((stem, e)) if !stem.is_empty() => e.to_ascii_lowercase(),
         _ => String::new(),
     };
-    let packs = builtin();
+    let packs = all();
     packs
         .iter()
         .find(|p| !ext.is_empty() && p.extensions.contains(&ext))
@@ -623,6 +657,31 @@ mod tests {
                 p.name
             );
         }
+    }
+
+    #[test]
+    fn plugin_packs_come_first_and_replace_built_in_ones() {
+        let pack = |t: &str| parse("p", t).unwrap();
+        let packs = merge(vec![
+            pack("version = 1\nname = \"elixir\"\nextensions = [\"ex\", \"rs\"]\n"),
+            pack("version = 1\nname = \"python\"\nextensions = [\"py\"]\n"),
+            pack("version = 1\nname = \"elixir\"\nextensions = [\"exs\"]\n"),
+        ]);
+        let names: Vec<_> = packs.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names.iter().filter(|n| **n == "elixir").count(), 1);
+        assert_eq!(names.iter().filter(|n| **n == "python").count(), 1);
+        assert_eq!(packs.len(), BUILTIN.len() + 1);
+        let first_for = |ext: &str| {
+            packs
+                .iter()
+                .find(|p| p.extensions.iter().any(|e| e == ext))
+                .map(|p| p.name.as_str())
+        };
+        assert_eq!(first_for("rs"), Some("elixir"));
+        assert_eq!(first_for("exs"), None);
+        // The plugin's python pack, which has no roles, replaced the built-in one.
+        let python = packs.iter().find(|p| p.name == "python").unwrap();
+        assert!(python.test_def.is_empty());
     }
 
     #[test]

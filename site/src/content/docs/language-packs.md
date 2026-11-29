@@ -24,8 +24,10 @@ the [turn panel](turn.md)'s list of checks come from the packs.
 | `php` | `.php`, `.phtml`, but not Blade templates (`.blade.php`) |
 | `general` | no source files: the commands, noise and config files that belong to no language (`make`, `brew install`, `vendor/`, `.gitlab-ci.yml`) |
 
-Packs are compiled into verdict. You can't load one from your config directory. To
-add or change a pack, you change verdict, as described below.
+The built-in packs are compiled into verdict. To add a pack, or use your own
+version of a built-in one, without rebuilding verdict, put it in a
+[plugin](plugins.md). To add a pack to verdict itself, follow [Add a language
+pack](#add-a-language-pack).
 
 ## See what the packs make of something
 
@@ -63,7 +65,8 @@ cargo test 2>&1 | verdict pack output
 
 ## Add a language pack
 
-You need a checkout of verdict and a Rust toolchain (see [Build from
+This adds a pack to verdict itself, for everyone. For a pack only you use, write a
+[plugin](plugins.md) instead. You need a checkout of verdict and a Rust toolchain (see [Build from
 source](install.md#build-from-source)).
 
 1. Write the pack. Create `src/packs/<name>.toml`, starting from the pack closest

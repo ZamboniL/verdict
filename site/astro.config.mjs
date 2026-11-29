@@ -76,6 +76,7 @@ export default defineConfig({
 						'docs/environment',
 						'docs/highlighting',
 						'docs/language-packs',
+						'docs/plugins',
 					],
 				},
 				{

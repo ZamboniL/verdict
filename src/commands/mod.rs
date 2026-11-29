@@ -4,7 +4,7 @@
 
 /// `verdict hook`: the Claude Code hook entry point.
 pub mod hook;
-/// `verdict langs`, `themes`, `lang` and `init`.
+/// `verdict langs`, `themes`, `lang`, `plugins` and `init`.
 pub mod info;
 /// A review started by hand: `verdict`, `--staged`, a range, and the other sources.
 pub mod manual;

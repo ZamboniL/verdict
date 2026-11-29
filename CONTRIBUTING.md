@@ -50,7 +50,7 @@ when it isn't the `verdict` on your `PATH`.
 | Path | What it does |
 |---|---|
 | `src/main.rs` | argument parsing, the `--help` text, dispatch to a command |
-| `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `pack.rs` (`pack`), `info.rs` (`langs`, `themes`, `lang`, `init`) |
+| `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `pack.rs` (`pack`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
 | `src/git.rs` | a thin wrapper over the `git` CLI |
 | `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), applying decisions (`apply.rs`), the feedback message (`feedback.rs`) |
 | `src/review.rs` | review state shared by both interfaces: decisions, selection, folds, line mode, submitting |
@@ -68,6 +68,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/store.rs` | where verdict keeps its state (`.git/verdict`), written atomically |
 | `src/config.rs` | the `[review]` table of `config.toml` |
 | `src/risk.rs` | the risk flags, and the checks that hold for any file (secrets, TODO markers, paths, deletions, callers) |
+| `src/plugins.rs` | the user's plugins in the config dir's `plugins/`, and the packs they add |
 | `src/packs/` | the language packs, one TOML file per language. `mod.rs` reads them, and each must be listed in its `BUILTIN`. The format is in [language-packs.md](site/src/content/docs/language-packs.md). |
 | `src/highlight.rs` | the language and theme registry, and user grammars, themes and extensions |
 | `src/langs.rs` | which file gets which grammar, beyond what giallo knows |

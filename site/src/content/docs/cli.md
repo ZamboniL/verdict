@@ -368,7 +368,7 @@ verdict init
 ```
 
 Creates the config directory with an example `config.toml` and empty `grammars/`,
-`themes/` and `extensions/` folders. An existing `config.toml` is left alone.
+`themes/`, `extensions/` and `plugins/` folders. An existing `config.toml` is left alone.
 
 ### `verdict langs`
 
@@ -395,6 +395,17 @@ verdict lang FILE
 
 Prints the language `FILE` is highlighted as, or
 `plain text (no language matched)`. `FILE` doesn't have to exist.
+
+### `verdict plugins`
+
+```text
+verdict plugins
+```
+
+Prints the plugins folder, then each [plugin](plugins.md) with its description,
+its folder and its language packs, then warnings about plugins that didn't load.
+A pack that replaces a built-in one is marked `[replaces built-in]`. With no
+plugins, it prints `No plugins.`
 
 ### `verdict pack`
 

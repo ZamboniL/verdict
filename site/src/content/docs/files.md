@@ -34,7 +34,7 @@ changed what.
 
 | Path | What it holds |
 |---|---|
-| the [config directory](configuration.md) | `config.toml`, and your grammars, themes and extensions |
+| the [config directory](configuration.md) | `config.toml`, your grammars, themes and extensions, and your [plugins](plugins.md) |
 | `~/.claude/settings.json` | the hooks `verdict setup` adds. The old file is saved as `settings.json.bak-verdict`. |
 | `~/.claude/skills/verdict/SKILL.md` | the skill `verdict setup` installs |
 | the system's temporary directory | short-lived files: text you edit in your editor, and the hand-off between the hook and a terminal review it opens in tmux or another terminal |
