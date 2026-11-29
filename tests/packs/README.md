@@ -1,8 +1,14 @@
 # Language pack cases
 
 One file per built-in pack in `src/packs/`, named after it. Each case is a change
-to one file and exactly the flags it should raise; `cargo test` runs them all
-(`risk::tests::pack_cases`) and lists every case that misses.
+to one file and exactly the flags it should raise. `tests/packs.rs` runs every
+case against the built binary, as its own test named after the pack and the case:
+it commits `old` to a new repository, writes `new` over it and asks
+`verdict pack flags` what a review would flag. One runs on its own with
+`cargo test --test packs -- --exact php/var_dump` (without `--exact`, a filter
+matches by substring), and `cargo test --test packs -- --list` shows every name.
+`risk::tests::pack_files` checks that each built-in pack has its file, with the
+kinds of case below that the pack calls for.
 
 ```toml
 pack = "rust"
@@ -19,7 +25,7 @@ flags = ["escape_hatch"]   # exactly these, or [] for none
 
 A pack that lists commands (`[commands]`) also has command cases: a shell line
 and what it should count as, `test`, `lint`, `build` or `other` (an install, or
-anything else):
+anything else), as `verdict pack command` says:
 
 ```toml
 [[command]]
@@ -31,7 +37,7 @@ A case with `deleted = true` deletes the whole file (`old` is what it held), for
 a deleted test file.
 
 A pack with failure patterns (`[commands] failure`) also has output cases: what
-a check printed, and whether it shows a failure:
+a check printed, and whether it shows a failure, as `verdict pack output` says:
 
 ```toml
 [[output]]

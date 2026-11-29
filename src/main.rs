@@ -75,6 +75,10 @@ USAGE:
                      over its hunk, in an open review too (see verdict note --help)
   verdict notes      List the agent's notes (--json; --reviewer for the reviewer's
                      unsubmitted ones; `clear` removes them)
+  verdict pack flags|command|output
+                     What the language packs make of the unstaged changes, a
+                     shell command or a check's output, printed plainly (see
+                     verdict pack --help)
   verdict langs      List languages (builtin + yours) and grammar load warnings
   verdict themes     List syntax themes; the active one is marked with *
   verdict lang FILE  Show which language FILE is highlighted as
@@ -120,6 +124,7 @@ fn main() -> ExitCode {
         Some("notes") => return notes_cmd::notes(&raw[1..]),
         Some("setup") => return commands::setup::setup(&raw[1..]),
         Some("skill") => return commands::setup::skill(&raw[1..]),
+        Some("pack") => return commands::pack::run(&raw[1..]),
         _ => {}
     }
     let mut opts = manual::Opts::default();

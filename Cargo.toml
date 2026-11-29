@@ -37,3 +37,10 @@ lto = "thin"
 strip = true
 codegen-units = 4
 
+[dev-dependencies]
+libtest-mimic = "0.8.2"
+
+# The language pack cases, one test each: `cargo test --test packs php/var_dump`.
+[[test]]
+name = "packs"
+harness = false

@@ -39,8 +39,10 @@ impl Severity {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
-#[cfg_attr(test, derive(serde::Deserialize), serde(rename_all = "snake_case"))]
+/// Named in snake_case (`escape_hatch`) by `verdict pack flags` and the pack cases.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord, serde::Serialize)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[serde(rename_all = "snake_case")]
 pub enum FlagKind {
     Secret,
     TestRemoved,
@@ -1628,83 +1630,43 @@ mod tests {
         (0..n).map(|i| format!("{prefix}{i} = {i}\n")).collect()
     }
 
-    /// A file of `tests/packs/`: one pack's cases.
+    /// What this test needs of a file of `tests/packs/`. `tests/packs.rs` runs the
+    /// cases through `verdict pack` and owns the full format.
     #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct PackCases {
+    struct PackFile {
         pack: String,
         #[serde(default, rename = "case")]
-        cases: Vec<PackCase>,
+        cases: Vec<PackFileCase>,
         #[serde(default, rename = "command")]
-        commands: Vec<CommandCase>,
+        commands: Vec<toml::Value>,
         #[serde(default, rename = "output")]
-        outputs: Vec<OutputCase>,
-    }
-
-    /// A check's output and whether it shows a failure.
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct OutputCase {
-        text: String,
-        failed: bool,
-    }
-
-    /// A shell command and what it should count as: `test`, `lint`, `build` or
-    /// `other` (an install is `other`).
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct CommandCase {
-        run: String,
-        kind: String,
+        outputs: Vec<toml::Value>,
     }
 
     #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct PackCase {
+    struct PackFileCase {
         name: String,
         path: String,
-        #[serde(default)]
-        old: String,
-        #[serde(default)]
-        new: String,
-        /// The whole file was deleted (`old` is what it held).
-        #[serde(default)]
-        deleted: bool,
-        flags: Vec<FlagKind>,
     }
 
     /// Every built-in pack has a file of cases in `tests/packs/`, named after it,
-    /// and every case raises exactly its flags.
+    /// with the kinds of case its pack calls for, and every `[[case]]` is about a
+    /// file of that pack. Whether the cases pass is `tests/packs.rs`'s job: this
+    /// needs the packs themselves, which the binary doesn't show.
     #[test]
-    fn pack_cases() {
+    fn pack_files() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packs");
-        let mut covered = HashSet::new();
-        let mut misses = Vec::new();
-        let mut entries: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().is_some_and(|e| e == "toml"))
-            .collect();
-        entries.sort();
-        for p in entries {
-            let shown = p.file_name().unwrap().to_string_lossy().into_owned();
-            let set: PackCases = toml::from_str(&std::fs::read_to_string(&p).unwrap())
-                .unwrap_or_else(|e| panic!("{shown}: {e}"));
-            assert_eq!(
-                p.file_stem().unwrap().to_string_lossy(),
-                set.pack,
-                "{shown} holds the cases of pack `{}`",
-                set.pack
-            );
-            assert!(
-                crate::packs::builtin().iter().any(|b| b.name == set.pack),
-                "{shown}: no built-in pack `{}`",
-                set.pack
-            );
-            let pack = crate::packs::builtin()
-                .iter()
-                .find(|b| b.name == set.pack)
-                .unwrap();
+        let mut problems = Vec::new();
+        for pack in crate::packs::builtin() {
+            let shown = format!("{}.toml", pack.name);
+            let Ok(text) = std::fs::read_to_string(dir.join(&shown)) else {
+                problems.push(format!("pack `{}` has no tests/packs/{shown}", pack.name));
+                continue;
+            };
+            let set: PackFile = toml::from_str(&text).unwrap_or_else(|e| panic!("{shown}: {e}"));
+            if set.pack != pack.name {
+                problems.push(format!("{shown} holds the cases of pack `{}`", set.pack));
+            }
             let has_files = !pack.extensions.is_empty()
                 || !pack.grammars.is_empty()
                 || !pack.manifests.is_empty()
@@ -1715,51 +1677,30 @@ mod tests {
             let has_commands = [&c.test, &c.lint, &c.build, &c.install]
                 .iter()
                 .any(|l| !l.is_empty());
-            assert!(
-                !has_files || !set.cases.is_empty(),
-                "{shown} has no [[case]] for the files of its pack"
-            );
-            assert!(
-                !has_commands || !set.commands.is_empty(),
-                "{shown} has no [[command]] for the commands of its pack"
-            );
-            assert!(
-                pack.commands.failure.is_empty() || !set.outputs.is_empty(),
-                "{shown} has no [[output]] for the failure patterns of its pack"
-            );
-            for o in &set.outputs {
-                if crate::packs::shows_failure(&o.text) != o.failed {
-                    misses.push(format!(
-                        "{}/output {:?}: want failed = {}",
-                        set.pack, o.text, o.failed
-                    ));
-                }
+            if has_files && set.cases.is_empty() {
+                problems.push(format!("{shown} has no [[case]] for the files of its pack"));
             }
-            for c in &set.commands {
-                let got = format!("{:?}", crate::turn::classify(&c.run)).to_lowercase();
-                if got != c.kind {
-                    misses.push(format!(
-                        "{}/`{}`: want {}, got {got}",
-                        set.pack, c.run, c.kind
-                    ));
-                }
+            if has_commands && set.commands.is_empty() {
+                problems.push(format!(
+                    "{shown} has no [[command]] for the commands of its pack"
+                ));
             }
-            covered.insert(set.pack.clone());
+            if !c.failure.is_empty() && set.outputs.is_empty() {
+                problems.push(format!(
+                    "{shown} has no [[output]] for the failure patterns of its pack"
+                ));
+            }
             for c in &set.cases {
-                let mut f = file(&c.path, &c.old, &c.new);
-                if c.deleted {
-                    f.status = Status::Deleted;
-                    f.new_exists = false;
-                }
                 // A file of the pack: in its language, one of its manifests, its noise,
                 // its test files or its config.
-                let name = file_name(&c.path);
+                let f = file(&c.path, "", "");
                 let glob_of = |list: &Vec<String>| {
                     list.iter()
                         .any(|g| glob_match(g.as_bytes(), c.path.as_bytes()))
                 };
+                let name = file_name(&c.path);
                 let belongs = crate::packs::for_file(&c.path, grammar_of(&f).as_deref())
-                    .is_some_and(|p| p.name == set.pack)
+                    .is_some_and(|p| p.name == pack.name)
                     || pack
                         .manifests
                         .iter()
@@ -1767,32 +1708,15 @@ mod tests {
                     || glob_of(&pack.noise)
                     || glob_of(&pack.test_paths)
                     || glob_of(&pack.config);
-                assert!(
-                    belongs,
-                    "{shown}: case `{}`: {} isn't a file of this pack",
-                    c.name, c.path
-                );
-                let got = kinds(&f);
-                let mut want = c.flags.clone();
-                want.sort();
-                want.dedup();
-                if got != want {
-                    misses.push(format!(
-                        "{}/{}: want {want:?}, got {got:?}",
-                        set.pack, c.name
+                if !belongs {
+                    problems.push(format!(
+                        "{shown}: case `{}`: {} isn't a file of this pack",
+                        c.name, c.path
                     ));
                 }
             }
         }
-        for b in crate::packs::builtin() {
-            assert!(
-                covered.contains(&b.name),
-                "pack `{}` has no tests/packs/{}.toml",
-                b.name,
-                b.name
-            );
-        }
-        assert!(misses.is_empty(), "\n{}", misses.join("\n"));
+        assert!(problems.is_empty(), "\n{}", problems.join("\n"));
     }
 
     #[test]
