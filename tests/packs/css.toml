@@ -33,8 +33,28 @@ new = '''
 '''
 flags = []
 
+# Test files and config
+[[case]]
+name = "stylelint config edited"
+path = ".stylelintrc.json"
+old = '''
+{}
+'''
+new = '''
+{"rules": {}}
+'''
+flags = ["ci_config"]
 
 # Commands
 [[command]]
 run = "npx stylelint 'web/**/*.css'"
 kind = "lint"
+
+# Output of a check
+[[output]]
+text = '''✖ 2 problems (2 errors, 0 warnings)'''
+failed = true
+
+[[output]]
+text = ''''''
+failed = false

@@ -27,8 +27,23 @@ run = 'composer require --dev phpunit/phpunit'
 kind = "other"
 ```
 
+A case with `deleted = true` deletes the whole file (`old` is what it held), for
+a deleted test file.
+
+A pack with failure patterns (`[commands] failure`) also has output cases: what
+a check printed, and whether it shows a failure:
+
+```toml
+[[output]]
+text = '''
+FAILURES!
+Tests: 5, Assertions: 7, Failures: 1.'''
+failed = true
+```
+
 Cases can also be about a pack's manifests (`Cargo.toml`, `composer.json`) and the
-files it marks as noise (`composer.lock`, `vendor/`), wherever they are.
+files it marks as noise (`composer.lock`, `vendor/`), its test files (`*Test.php`)
+and its tools' config (`phpstan.neon`), wherever they are.
 
 `general.toml` holds the cases of the `general` pack, which covers no source files
 and lists what belongs to no language (`make`, `brew install`, `vendor/`).

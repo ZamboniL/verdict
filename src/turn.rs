@@ -296,17 +296,9 @@ fn tail(s: &str, lines: usize, max: usize) -> String {
 }
 
 /// A check's output says it failed, whatever its exit code (a pipe into `tail`
-/// or `grep` hides it).
+/// or `grep` hides it). Each pack lists what its tools print when they fail.
 fn shows_failure(output: &str) -> bool {
-    static FAILED: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
-        fancy_regex::Regex::new(concat!(
-            r"(?m)test result: FAILED|^FAILED\b|^FAIL\s|\b[1-9]\d* (failed|failing|errors?)\b",
-            r"|^error(\[E\d+\])?:|^Error:|npm ERR!|^Tests:.*\b[1-9]\d* failed|panicked at",
-            r"|^=+ .*\b[1-9]\d* failed",
-        ))
-        .expect("valid pattern")
-    });
-    FAILED.is_match(output).unwrap_or(false)
+    crate::packs::shows_failure(output)
 }
 
 const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];

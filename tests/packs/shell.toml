@@ -57,6 +57,25 @@ echo "run it || true"
 '''
 flags = []
 
+# Test files and config
+[[case]]
+name = "a bats file is test code"
+path = "checks/run.bats"
+new = '''
+@test "x" {
+  run ./x || true
+}
+'''
+flags = []
+
+[[case]]
+name = "shellcheckrc edited"
+path = ".shellcheckrc"
+new = '''
+disable=SC2086
+'''
+flags = ["ci_config"]
+
 # Commands
 [[command]]
 run = 'shellcheck scripts/*.sh'
@@ -65,3 +84,15 @@ kind = "lint"
 [[command]]
 run = 'bats test/'
 kind = "test"
+
+# Output of a check
+[[output]]
+text = '''
+In deploy.sh line 3:
+rm -rf $dir
+      ^--^ SC2086'''
+failed = true
+
+[[output]]
+text = ''''''
+failed = false

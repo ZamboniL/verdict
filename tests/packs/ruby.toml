@@ -105,6 +105,29 @@ new = '''
 '''
 flags = []
 
+# Test files and config
+[[case]]
+name = "deleting a spec file"
+path = "spec/models/cart_spec.rb"
+old = '''
+describe Cart do
+end
+'''
+deleted = true
+flags = ["test_removed"]
+
+[[case]]
+name = "rubocop config edited"
+path = ".rubocop.yml"
+old = '''
+AllCops:
+  NewCops: enable
+'''
+new = '''
+AllCops:
+  NewCops: disable
+'''
+flags = ["ci_config"]
 
 # Commands
 [[command]]
@@ -126,3 +149,16 @@ kind = "other"
 [[command]]
 run = 'bundle add rubocop'
 kind = "other"
+
+# Output of a check
+[[output]]
+text = '''12 examples, 1 failure'''
+failed = true
+
+[[output]]
+text = '''3 runs, 5 assertions, 1 failures, 0 errors, 0 skips'''
+failed = true
+
+[[output]]
+text = '''12 examples, 0 failures'''
+failed = false

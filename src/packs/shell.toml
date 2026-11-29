@@ -7,8 +7,16 @@ line_comments = ["#"]
 use_grammar = false  # its grammar scopes every unquoted argument as a string
 
 
+
+# Test files, wherever they are.
+test_paths = ["**/*.bats"]
+
+# CI files and tools' config: loosening them makes checks pass quietly.
+config = ["**/.shellcheckrc"]
 # The commands of its tools, matched by whole words; installs run none of them.
 [commands]
+# What a failed run prints, to catch one a pipe hid from the exit code.
+failure = ['(?m)^In .+ line \d+:$']
 test = ["bats"]
 lint = ["shellcheck", "shfmt -d"]
 

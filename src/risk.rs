@@ -174,86 +174,8 @@ static TODO: LazyLock<Regex> = LazyLock::new(|| {
         r"|\b(TODO|FIXME|XXX|HACK)\s*[:(]",
     ))
 });
-/// After a comment marker: something that reads as code rather than prose.
-///
-/// A line opening with a keyword has to end like code (`;`, `{`, `:` or `)`), so
-/// "for each hunk (in order), count its lines" stays prose. An assignment needs no
-/// `;` when what it assigns is one token or ends in a bracket (`x = compute()`).
-static CODE_LIKE: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"^\s*((let|const|var|fn|def|return|if|elif|else|for|while|pub|class|struct|impl|match|switch)\b.*[;{:)]\s*$",
-        r"|import\s+[\w.]+(\s+as\s+\w+)?\s*;?\s*$|from\s+[\w.]+\s+import\s|use\s+[\w:{}, *]+;\s*$",
-        r"|return\s+[\w.$()\[\]]+\s*;?\s*$",
-        r"|[\w$.\[\]]+((->|::)\w+)*\s*\(.*\)\s*[;{]?\s*$",
-        r"|[\w$.\[\]]+((->|::)\w+)*\s*[+\-*/]?=\s*([^=\s].*;|[^=\s]\S*|[^=\s].*[)\]}])\s*$",
-        r"|[{}]\s*$)",
-    ))
-});
-/// Names too common to find callers of by grepping for the word.
-const COMMON: &[&str] = &[
-    "new", "main", "default", "from", "into", "fmt", "drop", "clone", "init", "run", "get", "set",
-    "update", "test", "setup", "teardown", "call", "apply", "len", "is_empty", "eq", "hash",
-    "next", "build", "parse", "load", "save", "open", "close", "read", "write",
-];
-
-const CONFIG: &[&str] = &[
-    ".github/**",
-    ".gitlab-ci.yml",
-    ".circleci/**",
-    "Jenkinsfile",
-    "azure-pipelines.yml",
-    ".travis.yml",
-    "**/Dockerfile*",
-    "**/docker-compose*",
-    ".claude/**",
-    "**/.env*",
-    ".pre-commit-config.yaml",
-    ".husky/**",
-    ".git/**",
-    "**/.eslintrc*",
-    "**/eslint.config.*",
-    "**/tsconfig*.json",
-    "**/jest.config.*",
-    "**/vitest.config.*",
-    "**/pytest.ini",
-    "**/tox.ini",
-    "**/clippy.toml",
-    "**/.clippy.toml",
-    "**/rustfmt.toml",
-    "**/.rustfmt.toml",
-    ".cargo/**",
-    "rust-toolchain*",
-    "**/.golangci.y*ml",
-    "**/ruff.toml",
-    "**/.ruff.toml",
-    "**/mypy.ini",
-    "**/.prettierrc*",
-    "**/.editorconfig",
-    "**/codecov.yml",
-];
-
-fn matches_any(globs: &[&str], path: &str) -> bool {
-    globs
-        .iter()
-        .any(|g| glob_match(g.as_bytes(), path.as_bytes()))
-}
-
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
-}
-
-fn is_test_path(path: &str) -> bool {
-    let p = path.to_ascii_lowercase();
-    let name = file_name(&p);
-    p.split('/')
-        .any(|c| matches!(c, "test" | "tests" | "__tests__" | "spec" | "specs"))
-        || name.starts_with("test_")
-        || name.contains("_test.")
-        || name.contains(".test.")
-        || name.contains(".spec.")
-        || name.contains("_spec.")
-        || name.ends_with("test.java")
-        || name.ends_with("tests.cs")
 }
 
 /// A lockfile, generated or vendored file: by path, or by a generated-code marker
@@ -326,7 +248,7 @@ struct TestRegion {
 
 impl TestRegion {
     fn of(f: &FileDiff, pack: Option<&Pack>) -> TestRegion {
-        if is_test_path(&f.path) {
+        if crate::packs::is_test_path(&f.path) {
             return TestRegion {
                 old: Some(0),
                 new: Some(0),
@@ -663,7 +585,7 @@ fn hunk_flags(
                 }
                 if open_handler && code.trim().is_empty() {
                     // A comment (`// ignore`) inside the handler: it's still empty.
-                    if comment_body(t, p).is_some_and(|b| hit(&CODE_LIKE, b)) {
+                    if comment_body(t, p).is_some_and(|b| p.code_like.hit(b)) {
                         flag(FlagKind::CommentedOut);
                     }
                     continue;
@@ -671,7 +593,7 @@ fn hunk_flags(
                 if open_handler && p.swallow_body.hit(&code) {
                     flag(FlagKind::ErrorSwallowed);
                 }
-                if comment_body(t, p).is_some_and(|b| hit(&CODE_LIKE, b)) {
+                if comment_body(t, p).is_some_and(|b| p.code_like.hit(b)) {
                     flag(FlagKind::CommentedOut);
                 }
                 open_handler = p.swallow_open.hit(&code);
@@ -835,7 +757,7 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
 
 /// Flags about the file as a whole: its path, or its being deleted.
 fn file_flags(f: &FileDiff, out: &mut Vec<Flag>) {
-    if matches_any(CONFIG, &f.path) {
+    if crate::packs::is_config(&f.path) {
         out.push(Flag {
             kind: FlagKind::CiConfig,
             hunk: None,
@@ -874,7 +796,7 @@ fn file_flags(f: &FileDiff, out: &mut Vec<Flag>) {
         }
     }
     if f.status == Status::Deleted && !f.binary {
-        if is_test_path(&f.path) {
+        if crate::packs::is_test_path(&f.path) {
             out.push(Flag {
                 kind: FlagKind::TestRemoved,
                 hunk: None,
@@ -1044,14 +966,12 @@ fn split_ident(s: &str) -> Vec<String> {
     out
 }
 
+/// The words of a path that could name it, without those that name nothing
+/// (`src`, `internal`: each pack lists its layout's).
 fn path_words(path: &str) -> HashSet<String> {
-    const SKIP: &[&str] = &[
-        "src", "lib", "app", "pkg", "internal", "cmd", "test", "tests", "spec", "mod", "index",
-        "main", "util", "utils", "common", "core",
-    ];
     path.split(['/', '.'])
         .flat_map(split_ident)
-        .filter(|w| w.len() >= 3 && !SKIP.contains(&w.as_str()))
+        .filter(|w| w.len() >= 3 && !crate::packs::is_generic_path_word(w))
         .collect()
 }
 
@@ -1136,7 +1056,7 @@ fn changed_signatures(files: &[FileDiff], skip: &[bool], packs: &[Option<&Pack>]
                 let Some(n) = def_name(&l.text, pack) else {
                     continue;
                 };
-                if n.len() < 3 || COMMON.contains(&n.as_str()) || n.starts_with("test") {
+                if n.len() < 3 || crate::packs::is_common_name(pack, &n) || n.starts_with("test") {
                     continue;
                 }
                 let old_sig = l.old_no.map(|no| signature(&f.old, no - 1, pack));
@@ -1717,6 +1637,16 @@ mod tests {
         cases: Vec<PackCase>,
         #[serde(default, rename = "command")]
         commands: Vec<CommandCase>,
+        #[serde(default, rename = "output")]
+        outputs: Vec<OutputCase>,
+    }
+
+    /// A check's output and whether it shows a failure.
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OutputCase {
+        text: String,
+        failed: bool,
     }
 
     /// A shell command and what it should count as: `test`, `lint`, `build` or
@@ -1737,6 +1667,9 @@ mod tests {
         old: String,
         #[serde(default)]
         new: String,
+        /// The whole file was deleted (`old` is what it held).
+        #[serde(default)]
+        deleted: bool,
         flags: Vec<FlagKind>,
     }
 
@@ -1775,7 +1708,9 @@ mod tests {
             let has_files = !pack.extensions.is_empty()
                 || !pack.grammars.is_empty()
                 || !pack.manifests.is_empty()
-                || !pack.noise.is_empty();
+                || !pack.noise.is_empty()
+                || !pack.test_paths.is_empty()
+                || !pack.config.is_empty();
             let c = &pack.commands;
             let has_commands = [&c.test, &c.lint, &c.build, &c.install]
                 .iter()
@@ -1788,6 +1723,18 @@ mod tests {
                 !has_commands || !set.commands.is_empty(),
                 "{shown} has no [[command]] for the commands of its pack"
             );
+            assert!(
+                pack.commands.failure.is_empty() || !set.outputs.is_empty(),
+                "{shown} has no [[output]] for the failure patterns of its pack"
+            );
+            for o in &set.outputs {
+                if crate::packs::shows_failure(&o.text) != o.failed {
+                    misses.push(format!(
+                        "{}/output {:?}: want failed = {}",
+                        set.pack, o.text, o.failed
+                    ));
+                }
+            }
             for c in &set.commands {
                 let got = format!("{:?}", crate::turn::classify(&c.run)).to_lowercase();
                 if got != c.kind {
@@ -1799,19 +1746,27 @@ mod tests {
             }
             covered.insert(set.pack.clone());
             for c in &set.cases {
-                let f = file(&c.path, &c.old, &c.new);
-                // A file of the pack: in its language, one of its manifests, or its noise.
+                let mut f = file(&c.path, &c.old, &c.new);
+                if c.deleted {
+                    f.status = Status::Deleted;
+                    f.new_exists = false;
+                }
+                // A file of the pack: in its language, one of its manifests, its noise,
+                // its test files or its config.
                 let name = file_name(&c.path);
+                let glob_of = |list: &Vec<String>| {
+                    list.iter()
+                        .any(|g| glob_match(g.as_bytes(), c.path.as_bytes()))
+                };
                 let belongs = crate::packs::for_file(&c.path, grammar_of(&f).as_deref())
                     .is_some_and(|p| p.name == set.pack)
                     || pack
                         .manifests
                         .iter()
                         .any(|m| glob_match(m.file.as_bytes(), name.as_bytes()))
-                    || pack
-                        .noise
-                        .iter()
-                        .any(|g| glob_match(g.as_bytes(), c.path.as_bytes()));
+                    || glob_of(&pack.noise)
+                    || glob_of(&pack.test_paths)
+                    || glob_of(&pack.config);
                 assert!(
                     belongs,
                     "{shown}: case `{}`: {} isn't a file of this pack",
@@ -2128,6 +2083,21 @@ mod tests {
             scope(&["src/api.rs", "src/cli.rs"], "Retry the api calls"),
             [false, true]
         );
+        // Layout folders name nothing: Go's internal/, Laravel's app/.
+        assert_eq!(
+            scope(
+                &["internal/cache/cache.go", "internal/db/conn.go"],
+                "Fix the internal cache eviction"
+            ),
+            [false, true]
+        );
+        assert_eq!(
+            scope(
+                &["app/Models/Cart.php", "app/Http/Kernel.php"],
+                "Fix the cart total in the app"
+            ),
+            [false, true]
+        );
         // Short module names count as names.
         assert_eq!(
             scope(
@@ -2236,6 +2206,17 @@ mod tests {
         assert!(d.contains("Checkout.php:3:"), "{d}");
         assert!(!d.contains("Checkout.php:4:"), "{d}");
         w("Cart.php", old_cart);
+
+        // A name too common to search for (PHP's toArray()): nothing to say.
+        let old_job =
+            "<?php\nclass SendMail\n{\n    public function toArray($mail)\n    {\n    }\n}\n";
+        w("SendMail.php", old_job);
+        w("Dispatch.php", "<?php\n$job->toArray($mail);\n");
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "jobs"]);
+        let new_job = old_job.replace("toArray($mail)", "toArray($mail, $queue)");
+        assert_eq!(callers("SendMail.php", old_job, &new_job), None);
+        w("SendMail.php", old_job);
 
         // rustfmt spread the same signature over several lines: callers still fit.
         let spread = "pub fn sum_pair(\n    a: u8,\n    b: u8,\n) -> u8 {\n    a + b\n}\n";

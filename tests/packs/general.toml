@@ -96,6 +96,49 @@ flutter:
 '''
 flags = []
 
+# Test files and config
+[[case]]
+name = "a workflow"
+path = ".github/workflows/ci.yml"
+old = '''
+a: 1
+'''
+new = '''
+a: 2
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = ".env at the root"
+path = ".env"
+old = '''
+A=1
+'''
+new = '''
+A=2
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "compose file"
+path = "deploy/compose.yaml"
+old = '''
+services: {}
+'''
+new = '''
+services:
+  db: {}
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "a C# test file is test code"
+path = "Cart.Tests/CartTests.cs"
+new = '''
+Console.WriteLine(x); // TODO: drop
+'''
+flags = ["todo"]
+
 # Commands
 [[command]]
 run = 'make'
@@ -120,3 +163,20 @@ kind = "other"
 [[command]]
 run = 'sudo apt-get install -y libxkbcommon-x11-0'
 kind = "other"
+
+# Output of a check
+[[output]]
+text = '''FAILED tests/test_a.py::test_x'''
+failed = true
+
+[[output]]
+text = '''error: could not compile `x` due to 2 previous errors'''
+failed = true
+
+[[output]]
+text = '''Finished dev profile, 0 errors'''
+failed = false
+
+[[output]]
+text = '''   Compiling error-chain v0.12.4'''
+failed = false

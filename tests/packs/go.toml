@@ -145,6 +145,27 @@ github.com/a/b v1.2.0 h1:abc=
 '''
 flags = []
 
+# Test files and config
+[[case]]
+name = "testdata is test code"
+path = "pkg/parse/testdata/gen.go"
+new = '''
+fmt.Println(x)
+'''
+flags = []
+
+[[case]]
+name = "golangci config edited"
+path = ".golangci.yml"
+old = '''
+linters:
+  enable: [errcheck]
+'''
+new = '''
+linters:
+  enable: []
+'''
+flags = ["ci_config"]
 
 # Commands
 [[command]]
@@ -170,3 +191,16 @@ kind = "other"
 [[command]]
 run = 'go run .'
 kind = "other"
+
+# Output of a check
+[[output]]
+text = '''--- FAIL: TestA (0.00s)'''
+failed = true
+
+[[output]]
+text = '''panic: runtime error: index out of range'''
+failed = true
+
+[[output]]
+text = '''ok  	example.com/a	0.01s'''
+failed = false

@@ -491,6 +491,71 @@ var_dump($x);
 '''
 flags = []
 
+# Test files and config
+[[case]]
+name = "a *Test.php outside tests/ is test code"
+path = "src/Cart/CartTest.php"
+new = '''
+<?php
+var_dump($cart);
+'''
+flags = []
+
+[[case]]
+name = "a name merely ending in test is not"
+path = "app/Latest.php"
+new = '''
+<?php
+var_dump($post);
+'''
+flags = ["debug"]
+
+[[case]]
+name = "deleting a test file"
+path = "src/Cart/CartTest.php"
+old = '''
+<?php
+class CartTest extends TestCase {}
+'''
+deleted = true
+flags = ["test_removed"]
+
+[[case]]
+name = "phpstan.neon loosened"
+path = "phpstan.neon"
+old = '''
+parameters:
+    level: 8
+'''
+new = '''
+parameters:
+    level: 5
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "phpunit.xml edited"
+path = "phpunit.xml"
+old = '''
+<phpunit>
+</phpunit>
+'''
+new = '''
+<phpunit failOnWarning="false">
+</phpunit>
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "pint.json edited"
+path = "pint.json"
+old = '''
+{}
+'''
+new = '''
+{"preset": "laravel"}
+'''
+flags = ["ci_config"]
 
 # Commands
 [[command]]
@@ -536,3 +601,32 @@ kind = "other"
 [[command]]
 run = 'php artisan migrate'
 kind = "other"
+
+# Output of a check
+[[output]]
+text = '''
+PHPUnit
+
+FAILURES!
+Tests: 5, Assertions: 7, Failures: 1.'''
+failed = true
+
+[[output]]
+text = '''Tests: 5, Assertions: 7, Errors: 2.'''
+failed = true
+
+[[output]]
+text = '''ERRORS!'''
+failed = true
+
+[[output]]
+text = '''OK (5 tests, 7 assertions)'''
+failed = false
+
+[[output]]
+text = '''  Tests:    1 failed, 4 passed (9 assertions)'''
+failed = true
+
+[[output]]
+text = '''  Tests:    5 passed (9 assertions)'''
+failed = false

@@ -105,6 +105,34 @@ new = '''
 '''
 flags = ["dependency"]
 
+# Test files and config
+[[case]]
+name = "an integration test is test code"
+path = "src/main/java/CartIT.java"
+new = '''
+try { go(); } catch (Exception e) {}
+'''
+flags = []
+
+[[case]]
+name = "deleting a test file"
+path = "app/src/test/java/CartTest.java"
+old = '''
+class CartTest {}
+'''
+deleted = true
+flags = ["test_removed"]
+
+[[case]]
+name = "checkstyle config edited"
+path = "config/checkstyle.xml"
+old = '''
+<module/>
+'''
+new = '''
+<module name="x"/>
+'''
+flags = ["ci_config"]
 
 # Commands
 [[command]]
@@ -122,3 +150,18 @@ kind = "build"
 [[command]]
 run = 'mvn package -DskipTests'
 kind = "build"
+
+# Output of a check
+[[output]]
+text = '''[ERROR] BUILD FAILURE'''
+failed = true
+
+[[output]]
+text = '''Tests run: 12, Failures: 1, Errors: 0, Skipped: 0'''
+failed = true
+
+[[output]]
+text = '''
+Tests run: 12, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS'''
+failed = false

@@ -10,7 +10,38 @@ doc_comments = ["/**"]
 # Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
 noise = ["**/composer.lock"]
 
+# Test files, wherever they are.
+test_paths = ["**/*Test.php", "**/*Cest.php"]
+
+# CI files and tools' config: loosening them makes checks pass quietly.
+config = [
+  "**/phpstan.neon*",
+  "**/phpstan.dist.neon",
+  "**/psalm.xml*",
+  "**/phpunit.xml*",
+  "**/.php-cs-fixer*.php",
+  "**/pint.json",
+  "**/phpcs.xml*",
+  "**/.phpcs.xml*",
+  "**/rector.php",
+  "**/infection.json*",
+]
+
+# Function names too common to search callers of by name.
+common_names = ["__construct", "__destruct", "__get", "__set", "__call", "__invoke", "__toString", "boot", "register", "up", "down", "toArray", "authorize", "rules"]
+
+# Words of a path that name nothing, for telling whether the prompt named a file.
+generic_path_words = ["app", "http"]
+
 [roles]
+# After a comment marker: what reads as code rather than prose.
+code_like = [
+  '^\s*(function|if|else|elseif|foreach|for|while|switch|return|echo|use|namespace|class|public|private|protected|static|throw|try|catch|new)\b.*[;{:)]\s*$',
+  '^\s*[\w$\\]+((->|::)\w+)*\s*\(.*\)\s*;?\s*$',
+  '''^\s*\$[\w\[\]'"$]+((->|::)\w+)*\s*([.+\-*/]|\?\?)?=\s*[^=\s].*;\s*$''',
+  '^\s*return\s+[\w$()\[\]>:-]+\s*;\s*$',
+  '^\s*[{}]\s*$',
+]
 test_def = [
   '\bfunction\s+test\w*\s*\(',           # PHPUnit: testSomething()
   '#\[\s*(\\?PHPUnit\\Framework\\Attributes\\)?Test\s*\]',
@@ -32,6 +63,8 @@ swallow_body = ['^\s*\}']
 
 # The commands of its tools, matched by whole words; installs run none of them.
 [commands]
+# What a failed run prints, to catch one a pipe hid from the exit code.
+failure = ['(?m)^FAILURES!\s*$', '(?m)^ERRORS!\s*$', 'Tests: \d+, Assertions: \d+, (Errors|Failures): [1-9]']
 test = ["phpunit", "pest", "artisan test", "composer test"]
 lint = ["phpstan", "psalm", "phpcs", "php-cs-fixer fix --dry-run", "pint --test"]
 install = ["composer require", "composer install"]

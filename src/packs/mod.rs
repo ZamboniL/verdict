@@ -7,8 +7,11 @@
 //! plain rules that raise a flag when a pattern matches an added line. It also
 //! says how the language writes a function's signature, and which shell commands
 //! run its tools' tests, linters, builds and package installs (for
-//! [`crate::turn::classify`]), the manifests where its projects declare
-//! dependencies, and the lockfiles and generated files to skim. The `general`
+//! [`crate::turn::classify`]) and what they print when they fail, the manifests
+//! where its projects declare dependencies, the lockfiles and generated files to
+//! skim, its test files and tool configs, what reads as commented-out code,
+//! names too common to search callers of, and the words of its folder layout
+//! that name nothing. The `general`
 //! pack covers no source files: it lists what belongs to no language.
 //!
 //! Patterns only run on the files of their own pack, so a JavaScript test-skip
@@ -50,6 +53,11 @@ impl Patterns {
             .map(|s| Regex::new(s).map_err(|e| format!("{what}: `{s}`: {e}")))
             .collect::<Result<_, _>>()
             .map(Patterns)
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     pub fn hit(&self, s: &str) -> bool {
@@ -144,6 +152,8 @@ struct RolesFile {
     swallow_open: Vec<String>,
     #[serde(default)]
     swallow_body: Vec<String>,
+    #[serde(default)]
+    code_like: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -241,6 +251,8 @@ struct CommandsFile {
     build: Vec<String>,
     #[serde(default)]
     install: Vec<String>,
+    #[serde(default)]
+    failure: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -276,6 +288,14 @@ struct PackFile {
     manifests: Vec<ManifestFile>,
     #[serde(default)]
     noise: Vec<String>,
+    #[serde(default)]
+    test_paths: Vec<String>,
+    #[serde(default)]
+    config: Vec<String>,
+    #[serde(default)]
+    common_names: Vec<String>,
+    #[serde(default)]
+    generic_path_words: Vec<String>,
     #[serde(default, rename = "rule")]
     rules: Vec<RuleFile>,
 }
@@ -300,13 +320,14 @@ pub struct Commands {
     /// Installs packages, which runs none of them even when it names a test tool:
     /// `pip install`, `composer require`.
     pub install: Vec<Vec<String>>,
+    /// What a failed run prints, to catch a failure a pipe hid from the exit code
+    /// (`phpunit | tail`): `FAILURES!`, `test result: FAILED`.
+    pub failure: Patterns,
 }
 
 /// One language's pack, compiled.
 #[derive(Debug)]
 pub struct Pack {
-    /// Read by tests only until packs can be listed or turned off by name.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub name: String,
     /// File extensions it covers, lowercase, without the dot.
     pub extensions: Vec<String>,
@@ -353,6 +374,20 @@ pub struct Pack {
     /// Files to skim, whatever pack covers them: lockfiles, generated and vendored
     /// code (`**/Cargo.lock`, `**/*.pb.go`), as path globs.
     pub noise: Vec<String>,
+    /// Test files, as path globs (`**/*Test.php`, `**/*_test.go`), wherever they
+    /// are: their unwraps and prints are fine, and deleting one removes tests.
+    pub test_paths: Vec<String>,
+    /// Its tools' config files, as path globs (`**/phpstan.neon`, `**/tsconfig*.json`):
+    /// loosening them is a quiet way to make checks pass.
+    pub config: Vec<String>,
+    /// Function names too common to find callers of by grepping for the word
+    /// (`__construct`, `new`).
+    pub common_names: Vec<String>,
+    /// Words of a path that name nothing (`src`, `internal`), for telling whether
+    /// the prompt named a file.
+    pub generic_path_words: Vec<String>,
+    /// After a comment marker: something that reads as code rather than prose.
+    pub code_like: Patterns,
     pub rules: Vec<Rule>,
 }
 
@@ -388,6 +423,7 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
         lint: words(&f.commands.lint),
         build: words(&f.commands.build),
         install: words(&f.commands.install),
+        failure: Patterns::compile(&f.commands.failure, &at("commands.failure"))?,
     };
     let rules = f
         .rules
@@ -411,6 +447,7 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
         method: Patterns::compile(&r.method, &at("roles.method"))?,
         swallow_open: Patterns::compile(&r.swallow_open, &at("roles.swallow_open"))?,
         swallow_body: Patterns::compile(&r.swallow_body, &at("roles.swallow_body"))?,
+        code_like: Patterns::compile(&r.code_like, &at("roles.code_like"))?,
         name: f.name,
         extensions: f
             .extensions
@@ -438,6 +475,10 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
             })
             .collect(),
         noise: f.noise,
+        test_paths: f.test_paths,
+        config: f.config,
+        common_names: f.common_names,
+        generic_path_words: f.generic_path_words,
         rules,
     })
 }
@@ -463,12 +504,48 @@ pub fn manifest_for(path: &str) -> Option<&'static Manifest> {
         .find(|m| crate::highlight::glob_match(m.file.as_bytes(), name.as_bytes()))
 }
 
-/// Whether `path` is noise by some pack: a lockfile, generated or vendored code.
-pub fn is_noise(path: &str) -> bool {
+/// Whether a glob of some pack's list matches `path`. Path conventions apply
+/// whatever pack covers the file: a `*_test.go` glob only ever matches Go files.
+fn any_glob(path: &str, list: impl Fn(&Pack) -> &Vec<String>) -> bool {
     builtin()
         .iter()
-        .flat_map(|p| &p.noise)
+        .flat_map(list)
         .any(|g| crate::highlight::glob_match(g.as_bytes(), path.as_bytes()))
+}
+
+/// Whether `path` is noise by some pack: a lockfile, generated or vendored code.
+pub fn is_noise(path: &str) -> bool {
+    any_glob(path, |p| &p.noise)
+}
+
+/// Whether `path` is a test file by some pack's conventions.
+pub fn is_test_path(path: &str) -> bool {
+    any_glob(path, |p| &p.test_paths)
+}
+
+/// Whether `path` is a CI file or a tool's config by some pack.
+pub fn is_config(path: &str) -> bool {
+    any_glob(path, |p| &p.config)
+}
+
+/// Whether a word of a path names nothing, by some pack (`src`, `internal`).
+pub fn is_generic_path_word(word: &str) -> bool {
+    builtin()
+        .iter()
+        .any(|p| p.generic_path_words.iter().any(|w| w == word))
+}
+
+/// Whether `name` is too common a function name to search callers of, by `pack`
+/// or the general pack.
+pub fn is_common_name(pack: &Pack, name: &str) -> bool {
+    std::iter::once(pack)
+        .chain(builtin().iter().filter(|p| p.name == "general"))
+        .any(|p| p.common_names.iter().any(|n| n == name))
+}
+
+/// Whether a check's output shows a failure, by the patterns of any pack's tools.
+pub fn shows_failure(output: &str) -> bool {
+    builtin().iter().any(|p| p.commands.failure.hit(output))
 }
 
 /// The pack for the file at `path`: by its extension, else by the grammar it was

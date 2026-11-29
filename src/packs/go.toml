@@ -8,7 +8,27 @@ line_comments = ["//"]
 # Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
 noise = ["**/go.sum", "**/*.pb.go"]
 
+# Test files, wherever they are.
+test_paths = ["**/*_test.go", "**/testdata/**"]
+
+# CI files and tools' config: loosening them makes checks pass quietly.
+config = ["**/.golangci.y*ml"]
+
+# Function names too common to search callers of by name.
+common_names = ["String", "Error", "Len", "Less", "Swap", "ServeHTTP", "Close", "Read", "Write"]
+
+# Words of a path that name nothing, for telling whether the prompt named a file.
+generic_path_words = ["pkg", "internal", "cmd"]
+
 [roles]
+# After a comment marker: what reads as code rather than prose.
+code_like = [
+  '^\s*(func|if|else|for|switch|case|return|var|const|type|go|defer|select)\b.*[{:);]\s*$',
+  '^\s*return(\s+[\w.()\[\]]+(,\s*[\w.()\[\]]+)*)?\s*$',
+  '^\s*[\w.\[\]]+\s*\(.*\)\s*\{?\s*$',
+  '^\s*[\w.\[\]]+(\s*,\s*[\w.\[\]]+)*\s*(:=|[+\-*/]?=)\s*([^=\s]\S*|[^=\s].*[)\]}])\s*$',
+  '^\s*[{}]\s*$',
+]
 test_def = ['\bfunc Test\w+\(']
 assert = ['\bt\.(Error|Fatal)f?\(', '\bassert\w*\s*[\(\s]']
 definition = ['^\s*func\s+(\([^)]*\)\s*)?(?<n>\w+)\s*\(']
@@ -17,6 +37,8 @@ method = ['^\s*func\s*\(']
 
 # The commands of its tools, matched by whole words; installs run none of them.
 [commands]
+# What a failed run prints, to catch one a pipe hid from the exit code.
+failure = ['(?m)^--- FAIL:', '(?m)^panic:']
 test = ["go test"]
 lint = ["golangci-lint", "go vet", "gofmt -l"]
 build = ["go build"]

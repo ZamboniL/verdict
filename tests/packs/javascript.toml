@@ -420,6 +420,57 @@ console.log(x);
 '''
 flags = []
 
+# Test files and config
+[[case]]
+name = "a .spec file is test code"
+path = "src/cart.spec.ts"
+new = '''
+console.log(x);
+'''
+flags = []
+
+[[case]]
+name = "a mock is test code"
+path = "src/__mocks__/api.ts"
+new = '''
+console.log(x);
+'''
+flags = []
+
+[[case]]
+name = "deleting a test file"
+path = "src/cart.test.ts"
+old = '''
+it('works', () => {});
+'''
+deleted = true
+flags = ["test_removed"]
+
+[[case]]
+name = "tsconfig loosened"
+path = "tsconfig.json"
+old = '''
+{
+  "strict": true
+}
+'''
+new = '''
+{
+  "strict": false
+}
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "eslint config edited"
+path = "eslint.config.js"
+old = '''
+export default [];
+'''
+new = '''
+export default [{ rules: {} }];
+'''
+flags = ["ci_config"]
 
 # Commands
 [[command]]
@@ -449,3 +500,20 @@ kind = "other"
 [[command]]
 run = 'npm install'
 kind = "other"
+
+# Output of a check
+[[output]]
+text = '''Tests:       1 failed, 4 passed, 5 total'''
+failed = true
+
+[[output]]
+text = '''npm ERR! Test failed.'''
+failed = true
+
+[[output]]
+text = '''✖ 3 problems (3 errors, 0 warnings)'''
+failed = true
+
+[[output]]
+text = '''Tests:       5 passed, 5 total'''
+failed = false

@@ -65,7 +65,7 @@ and set up the hooks as described in the README.
 | `src/ui/gui/` | the egui review window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `input.rs` handles keys |
 | `src/risk.rs` | the risk flags: what holds for any file (secrets, TODO markers, paths, deletions, callers) |
-| `src/packs/` | language packs: one TOML file per language with its tests, assertions, escape hatches, debug calls, how its signatures are written, its tools' test, lint, build and install commands, its manifests (with which tables or keys hold dependencies) and the lockfiles and generated files to skim (`general.toml` holds what belongs to no language); `mod.rs` reads them, and each must be listed in its `BUILTIN` |
+| `src/packs/` | language packs: one TOML file per language with its tests, assertions, escape hatches, debug calls, how its signatures are written, its tools' test, lint, build and install commands, what its failed runs print, its manifests (with which tables or keys hold dependencies), the lockfiles and generated files to skim, its test files and tool configs, what reads as commented-out code, function names too common to search callers of, and the words of its folder layout that name nothing (`general.toml` holds what belongs to no language); `mod.rs` reads them, and each must be listed in its `BUILTIN` |
 | `src/highlight.rs` | language and theme registry, user extensions, caching |
 | `src/tm.rs` | TextMate grammar and VS Code theme conversion |
 
