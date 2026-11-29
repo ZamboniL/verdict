@@ -67,6 +67,8 @@ pub enum Command {
     Note,
     /// The general message to the agent.
     GeneralNote,
+    /// Ask the agent to commit the work, or stop asking.
+    ToggleCommit,
     ScrollPage {
         down: bool,
     },
@@ -154,6 +156,7 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Char('t') => C::AgentMessage,
         K::Enter | K::Char('i') => C::Note,
         K::Char('m') => C::GeneralNote,
+        K::Char('o') => C::ToggleCommit,
         K::Char('h') | K::Left => C::ScrollSideways { right: false },
         K::Char('l') | K::Right => C::ScrollSideways { right: true },
         K::Char('0') => C::ScrollHome,
@@ -237,6 +240,11 @@ pub const HELP: &[HelpRow] = {
             Both,
         ),
         row("z", "approve the lockfiles and generated files", Both),
+        row(
+            "o",
+            "ask the agent to commit the work when you submit",
+            Both,
+        ),
         row("Ctrl+A", "approve every pending hunk", Both),
         row(
             "Ctrl+R",

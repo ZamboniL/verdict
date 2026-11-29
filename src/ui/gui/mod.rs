@@ -319,6 +319,12 @@ impl App {
                 });
             }
             Command::Submit => self.submit(ctx),
+            Command::ToggleCommit => {
+                if self.r.toggle_commit() == crate::review::Effect::ReadOnly {
+                    self.notice =
+                        Some("This review is feedback only: there's nothing to commit.".into());
+                }
+            }
             Command::Note
             | Command::GeneralNote
             | Command::ScrollPage { .. }

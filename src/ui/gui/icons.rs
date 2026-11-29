@@ -42,6 +42,8 @@ pub(super) enum Icon {
     Rule,
     /// A circular arrow: what you said last time.
     Again,
+    /// A dot on a line, as git graphs draw a commit.
+    Commit,
 }
 
 /// Draw `icon` centered at `c`, in `color`.
@@ -95,6 +97,11 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
             for x in [-2.75, 0.0, 2.75] {
                 p.circle_filled(at(x, -1.25), 0.9, color);
             }
+        }
+        Icon::Commit => {
+            p.circle_stroke(c, 3.0, s);
+            line(&[(-6.5, 0.0), (-3.0, 0.0)]);
+            line(&[(3.0, 0.0), (6.5, 0.0)]);
         }
         Icon::Split => {
             rect(-6.0, -5.0, 6.0, 5.0, 1.5);

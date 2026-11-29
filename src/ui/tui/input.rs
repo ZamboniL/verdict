@@ -145,6 +145,13 @@ impl App {
             },
             Command::Note => self.edit_note(),
             Command::GeneralNote => self.open_input(Target::General),
+            Command::ToggleCommit => match self.r.toggle_commit() {
+                crate::review::Effect::ReadOnly => {
+                    self.info("this review is feedback only: nothing to commit")
+                }
+                _ if self.r.commit => self.info("the agent will be asked to commit the work"),
+                _ => self.info("the agent won't be asked to commit"),
+            },
             Command::ScrollPage { down } => self.scroll_by(if down { page } else { -page }),
             Command::ScrollSideways { right: true } => self.hscroll += 8,
             Command::ScrollSideways { right: false } => {

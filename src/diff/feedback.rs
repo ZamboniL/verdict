@@ -37,6 +37,8 @@ pub struct Extra<'a> {
     pub rules_error: Option<String>,
     /// Checks that failed on the agent's version: command and the end of its output.
     pub failed_checks: Vec<(String, String)>,
+    /// The reviewer wants the work committed. Ignored for a read-only source.
+    pub commit: bool,
 }
 
 /// The message handed back to the agent. `None` when there's nothing to act on.
@@ -62,14 +64,15 @@ pub fn feedback_with(
         .iter()
         .filter(|r| !r.trim().is_empty())
         .collect();
-    if c.reject + c.edit + c.comment + c.ask + file_notes == 0
-        && general.is_empty()
-        && !has_line_comments(files)
-        && rules.is_empty()
-    {
+    let read_only = source.read_only();
+    let commit = extra.commit && !read_only;
+    let to_address = c.reject + c.edit + c.comment + c.ask + file_notes > 0
+        || !general.is_empty()
+        || has_line_comments(files)
+        || !rules.is_empty();
+    if !to_address && !commit {
         return None;
     }
-    let read_only = source.read_only();
     let mut s = intro(&c, source);
     if !general.is_empty() {
         let _ = writeln!(s, "## General feedback\n\n{general}\n");
@@ -142,6 +145,17 @@ pub fn feedback_with(
             let fe = fence(&body);
             let _ = writeln!(s, "`{cmd}` failed:\n{fe}\n{body}{fe}\n");
         }
+    }
+    if commit {
+        s.push_str(if to_address {
+            "## Commit\n\nThe reviewer wants this work committed. Once you've addressed \
+             everything above, stage your fixes and commit all of it, the approved changes \
+             already in the index included, with a message that describes the work.\n"
+        } else {
+            "## Commit\n\nThe reviewer approved your changes and wants them committed. They \
+             are staged in the git index: commit them now, with a message that describes the \
+             work. Don't change the code.\n"
+        });
     }
     Some(s)
 }
@@ -526,5 +540,27 @@ mod tests {
         assert!(
             feedback_with(std::slice::from_ref(&f), "", &git::Source::Worktree, &extra).is_none()
         );
+    }
+
+    #[test]
+    fn commit_request() {
+        let mut f = file(OLD, NEW);
+        for h in &mut f.hunks {
+            h.decision = Decision::Approve;
+        }
+        let extra = Extra {
+            commit: true,
+            ..Extra::default()
+        };
+        let files = std::slice::from_ref(&f);
+        // Alone, it makes a message: commit what's staged.
+        let m = feedback_with(files, "", &git::Source::Worktree, &extra).unwrap();
+        assert!(m.contains("## Commit"), "{m}");
+        assert!(m.contains("commit them now"), "{m}");
+        // With feedback, commit after addressing it.
+        let m = feedback_with(files, "rename it", &git::Source::Worktree, &extra).unwrap();
+        assert!(m.contains("Once you've addressed everything above"), "{m}");
+        // A read-only review has nothing of the agent's to commit.
+        assert!(feedback_with(files, "", &git::Source::Staged, &extra).is_none());
     }
 }

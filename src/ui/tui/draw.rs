@@ -124,6 +124,9 @@ impl App {
         if let Some(s) = &self.r.session {
             spans.push(Span::styled(format!(" · session {s}"), fg(pal::ACCENT)));
         }
+        if self.r.commit {
+            spans.push(Span::styled(" · commit on submit (o)", fg(pal::GREEN)));
+        }
         if !brief::sections(&self.r).is_empty() {
             spans.push(Span::styled(" · t: the turn", fg(pal::ACCENT)));
         }
@@ -290,6 +293,11 @@ impl App {
             (Mode::Session, true) => "apply it and send the feedback to the agent's session",
             (Mode::Session, false) | (Mode::Manual, _) => "apply it",
         };
+        let what = if self.r.commit {
+            format!("{what}, asking it to commit the work")
+        } else {
+            what.to_string()
+        };
         let pending = self.r.counts().pending;
         let pending = if pending > 0 {
             format!(" ({pending} hunks still pending stay as they are)")
@@ -332,7 +340,7 @@ impl App {
     fn key_line(&self) -> Line<'static> {
         let Some(l) = self.r.lines else {
             return hint(
-                " j/k move · a/r/e/c/w hunk · A/R/C file · x clear · Enter note · ! rule · v lines · f full · s split · t turn · z noise · ? help · S submit · q quit",
+                " j/k move · a/r/e/c/w hunk · A/R/C file · x clear · Enter note · ! rule · v lines · f full · s split · t turn · z noise · o commit · ? help · S submit · q quit",
             );
         };
         let (a, b) = l.range();

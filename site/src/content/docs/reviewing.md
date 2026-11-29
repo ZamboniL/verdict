@@ -105,6 +105,22 @@ can change the text before you submit. On submit, verdict appends the rules to
 them from now on. Set `rules_file` in [`[review]`](configuration.md#review) to use
 another file, such as `AGENTS.md`.
 
+## Asking for a commit
+
+`o` asks the agent to commit the work when you submit. Press it again to take the
+request back. In the window, it's the commit button in the top bar, which stays
+lit while the request is on. In the terminal, the status line shows "commit on
+submit".
+
+If you approved everything and wrote nothing else, the agent commits the staged
+changes and doesn't touch the code. If there's other feedback, the agent addresses
+it first and then commits everything, its fixes included. Those fixes go into the
+commit without another review, so leave `o` off when you want to see them first.
+
+verdict doesn't commit anything itself. A [feedback-only
+review](feedback.md#feedback-only-reviews) has nothing of the agent's to commit, so
+`o` does nothing there.
+
 ## Submitting
 
 | Interface | Submit | Submit after a confirmation | Leave without submitting |
@@ -113,8 +129,8 @@ another file, such as `AGENTS.md`.
 | Terminal | `Ctrl+S` or `Ctrl+Enter` | `S` | `q` or `Ctrl+C` |
 
 On macOS, `Cmd` works in place of `Ctrl`. In a review the hook opened, the window's
-button says **Send** when there's feedback, and **Done** when there's nothing to
-send.
+button says **Send** when there's feedback or a commit request, and **Done** when
+there's nothing to send.
 
 Leaving without submitting changes nothing in git. Closing the window keeps your
 decisions as a draft. The skip button throws the draft away. In the terminal, `q`

@@ -17,8 +17,8 @@ Where the message goes depends on how the review started:
 
 If the review has nothing for the agent to act on, there's no message, and with
 the hook the agent finishes its turn. That's the case when you only approved
-hunks or left them undecided, and wrote no comment, question, reason, file note,
-general message or project rule.
+hunks or left them undecided, wrote no comment, question, reason, file note,
+general message or project rule, and didn't [ask for a commit](reviewing.md#asking-for-a-commit).
 
 ## An example
 
@@ -126,6 +126,12 @@ empty:
 : Your configured [`checks`](configuration.md#review) that failed, with the last
   30 lines of their output. Failed checks are only added to a message that exists
   for another reason. On their own, they don't send the agent back to work.
+
+`## Commit`
+: Added when you pressed `o`. With nothing else in the message, it tells the
+  agent to commit the staged changes now and leave the code alone. Otherwise it
+  tells the agent to address everything above first, then stage its fixes and
+  commit all of the work.
 
 Every hunk is headed by its file, how much of the file the section covers (such as
 `(1 of 2 hunks)` or `(whole file)`), its number and its `@@` line. A line comment

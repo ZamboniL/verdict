@@ -36,6 +36,7 @@ in the terminal shows the key list. On macOS, `Cmd` works in place of `Ctrl`.
 | `!` | turn the hunk's reason, comment or question into a project rule | |
 | `Enter`, `i` | write or change the reason, comment or question on the hunk or file | terminal |
 | `m` | write the general message to the agent | terminal |
+| `o` | ask the agent to commit the work when you submit | |
 
 Pressing the key of a hunk's current decision clears it.
 

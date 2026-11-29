@@ -104,6 +104,8 @@ pub struct Review {
     pub linked: Linked,
     /// Rules to add to the project's rules file on submit.
     pub rules: Vec<String>,
+    /// The reviewer wants the agent to commit the work.
+    pub commit: bool,
     pub cfg: ReviewConfig,
     /// The configured checks, running or done.
     pub checks: Checks,
@@ -138,6 +140,7 @@ impl Review {
             turn: None,
             prior: Vec::new(),
             rules: Vec::new(),
+            commit: false,
             cfg: ReviewConfig::default(),
             checks: Checks::default(),
             notes: notes::Placed::default(),
@@ -347,6 +350,7 @@ impl Review {
         new.carry_from(self);
         new.general = std::mem::take(&mut self.general);
         new.rules = std::mem::take(&mut self.rules);
+        new.commit = self.commit;
         new.dirty = self.dirty;
         new.watch = self.watch.take();
         new.auto_reload = self.auto_reload;
@@ -888,10 +892,22 @@ impl Review {
         diff::line_stats(&self.files)
     }
 
+    /// Ask the agent to commit the work, or stop asking. `ReadOnly` for a review
+    /// of staged changes or a commit range: there's no agent work to commit.
+    pub fn toggle_commit(&mut self) -> Effect {
+        if self.source.read_only() {
+            return Effect::ReadOnly;
+        }
+        self.commit = !self.commit;
+        self.dirty = true;
+        Effect::None
+    }
+
     /// Submitting would send the agent something to act on.
     pub fn will_send(&self) -> bool {
         let c = self.counts();
-        c.reject + c.edit + c.comment + c.ask > 0
+        self.commit
+            || c.reject + c.edit + c.comment + c.ask > 0
             || !self.general.trim().is_empty()
             || self.rules.iter().any(|r| !r.trim().is_empty())
             || self.files.iter().any(|f| f.file_note().is_some())
@@ -943,6 +959,7 @@ impl Review {
             rules_file: &self.cfg.rules_file,
             rules_error,
             failed_checks,
+            commit: self.commit && !self.source.read_only(),
         };
         // Failed checks alone don't send the agent back to work (the reviewer saw
         // them and approved): they only ride along with feedback that does.
@@ -1146,6 +1163,19 @@ mod tests {
         assert!(!r.will_send());
         r.general = "thanks".into();
         assert!(r.will_send());
+    }
+
+    #[test]
+    fn commit_is_sent_on_its_own() {
+        let mut r = review();
+        r.approve_all_pending();
+        assert_eq!(r.toggle_commit(), Effect::None);
+        assert!(r.will_send());
+        r.toggle_commit();
+        assert!(!r.will_send());
+        r.source = Source::Staged;
+        assert_eq!(r.toggle_commit(), Effect::ReadOnly);
+        assert!(!r.commit);
     }
 
     #[test]

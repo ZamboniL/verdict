@@ -87,6 +87,8 @@ verdict note --summary "Proportional refill, plus tracing for the next step."
   question in the next review. Don't change the code for a question unless the
   answer shows it's wrong.
 - **New project rules** were added to CLAUDE.md. Follow them from now on.
+- **Commit**: the reviewer wants the work committed. Commit once everything
+  else in the review is addressed.
 
 `verdict notes` lists the notes waiting for the next review, and
 `verdict notes --reviewer --json` shows what the reviewer has decided so far in a

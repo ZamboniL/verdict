@@ -155,8 +155,13 @@ impl App {
                         (Icon::Check, "Submit", "Apply your decisions")
                     }
                 };
+                let commit = if self.r.commit {
+                    "\nThe agent will be asked to commit the work"
+                } else {
+                    ""
+                };
                 if icon_text_button(ui, icon, label, Look::Primary, true, true)
-                    .on_hover_text(format!("{tip}  (Ctrl+Enter)"))
+                    .on_hover_text(format!("{tip}  (Ctrl+Enter){commit}"))
                     .clicked()
                 {
                     self.submit(ui.ctx());
@@ -203,6 +208,20 @@ impl App {
                     .clicked()
                 {
                     self.show_agent = !self.show_agent;
+                }
+                if !self.r.source.read_only()
+                    && icon_button(
+                        ui,
+                        Icon::Commit,
+                        "Ask the agent to commit the work when you submit",
+                        Some("o"),
+                        Look::Toggle,
+                        self.r.commit,
+                        true,
+                    )
+                    .clicked()
+                {
+                    self.r.toggle_commit();
                 }
                 if icon_button(
                     ui,
