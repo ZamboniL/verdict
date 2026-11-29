@@ -10,6 +10,7 @@
 //! checks = ["cargo test"]         # run when a review opens, shown with the result
 //! rules_file = "CLAUDE.md"        # where "always" rules are added
 //! order = "risk"                  # or "path": the order git lists them in
+//! commit_when_approved = false    # true: ask for a commit when all is approved
 //! ```
 
 /// Shown as quick picks for a reason or comment when the config has none.
@@ -37,6 +38,9 @@ pub struct ReviewConfig {
     pub rules_file: String,
     /// Riskiest files first (the default), or git's order.
     pub risk_order: bool,
+    /// Ask the agent to commit when every hunk is approved and there's no other
+    /// feedback.
+    pub commit_when_approved: bool,
 }
 
 impl Default for ReviewConfig {
@@ -48,6 +52,7 @@ impl Default for ReviewConfig {
             checks: Vec::new(),
             rules_file: "CLAUDE.md".into(),
             risk_order: true,
+            commit_when_approved: false,
         }
     }
 }
@@ -96,6 +101,9 @@ pub fn parse(text: &str) -> ReviewConfig {
     if let Some(o) = t.get("order").and_then(|o| o.as_str()) {
         c.risk_order = o != "path";
     }
+    if let Some(b) = t.get("commit_when_approved").and_then(toml::Value::as_bool) {
+        c.commit_when_approved = b;
+    }
     c
 }
 
@@ -124,6 +132,7 @@ mod tests {
             check = "cargo test"
             rules_file = "AGENTS.md"
             order = "path"
+            commit_when_approved = true
             "#,
         );
         assert_eq!(c.noise, ["gen/**"]);
@@ -132,6 +141,7 @@ mod tests {
         assert_eq!(c.checks, ["cargo test"]);
         assert_eq!(c.rules_file, "AGENTS.md");
         assert!(!c.risk_order);
+        assert!(c.commit_when_approved);
         assert_eq!(parse("not toml ["), ReviewConfig::default());
         assert_eq!(parse("[ui]\nmode='gui'"), ReviewConfig::default());
     }

@@ -124,7 +124,7 @@ impl App {
         if let Some(s) = &self.r.session {
             spans.push(Span::styled(format!(" · session {s}"), fg(pal::ACCENT)));
         }
-        if self.r.commit {
+        if self.r.wants_commit() {
             spans.push(Span::styled(" · commit on submit (o)", fg(pal::GREEN)));
         }
         if !brief::sections(&self.r).is_empty() {
@@ -293,7 +293,7 @@ impl App {
             (Mode::Session, true) => "apply it and send the feedback to the agent's session",
             (Mode::Session, false) | (Mode::Manual, _) => "apply it",
         };
-        let what = if self.r.commit {
+        let what = if self.r.wants_commit() {
             format!("{what}, asking it to commit the work")
         } else {
             what.to_string()

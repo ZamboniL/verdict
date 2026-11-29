@@ -159,6 +159,20 @@ The file that rules made with `!` are added to, relative to the repository root.
 Default `"CLAUDE.md"`. verdict adds them under a `## Review rules` heading, which
 it creates if it's missing. An empty value counts as the default.
 
+### `commit_when_approved`
+
+Whether to [ask the agent to commit](reviewing.md#asking-for-a-commit) on its own
+when you approve every hunk and have nothing else to say. Default `false`.
+
+With `true`, the commit request turns on once no hunk is left undecided and the
+review has no rejection, edit, comment, question, general message or project rule.
+It turns off again as soon as one of those appears. Pressing `o` overrides it for
+the rest of the review, in either direction.
+
+```toml
+commit_when_approved = true
+```
+
 ## `[highlight]`
 
 ### `theme`

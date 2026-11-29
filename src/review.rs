@@ -104,8 +104,9 @@ pub struct Review {
     pub linked: Linked,
     /// Rules to add to the project's rules file on submit.
     pub rules: Vec<String>,
-    /// The reviewer wants the agent to commit the work.
-    pub commit: bool,
+    /// Whether the reviewer pressed `o` to ask for a commit, or to take the ask
+    /// back. `None` leaves it to `commit_when_approved`: see [`Review::wants_commit`].
+    pub commit: Option<bool>,
     pub cfg: ReviewConfig,
     /// The configured checks, running or done.
     pub checks: Checks,
@@ -140,7 +141,7 @@ impl Review {
             turn: None,
             prior: Vec::new(),
             rules: Vec::new(),
-            commit: false,
+            commit: None,
             cfg: ReviewConfig::default(),
             checks: Checks::default(),
             notes: notes::Placed::default(),
@@ -898,16 +899,32 @@ impl Review {
         if self.source.read_only() {
             return Effect::ReadOnly;
         }
-        self.commit = !self.commit;
+        self.commit = Some(!self.wants_commit());
         self.dirty = true;
         Effect::None
     }
 
+    /// Submitting asks the agent to commit: the reviewer asked with `o`, or
+    /// `commit_when_approved` is on and every hunk is approved with nothing else to
+    /// say. Never for a read-only review.
+    pub fn wants_commit(&self) -> bool {
+        if self.source.read_only() {
+            return false;
+        }
+        self.commit.unwrap_or_else(|| {
+            self.cfg.commit_when_approved && self.counts().pending == 0 && !self.has_feedback()
+        })
+    }
+
     /// Submitting would send the agent something to act on.
     pub fn will_send(&self) -> bool {
+        self.wants_commit() || self.has_feedback()
+    }
+
+    /// The review asks the agent to change, answer or remember something.
+    fn has_feedback(&self) -> bool {
         let c = self.counts();
-        self.commit
-            || c.reject + c.edit + c.comment + c.ask > 0
+        c.reject + c.edit + c.comment + c.ask > 0
             || !self.general.trim().is_empty()
             || self.rules.iter().any(|r| !r.trim().is_empty())
             || self.files.iter().any(|f| f.file_note().is_some())
@@ -959,7 +976,7 @@ impl Review {
             rules_file: &self.cfg.rules_file,
             rules_error,
             failed_checks,
-            commit: self.commit && !self.source.read_only(),
+            commit: self.wants_commit(),
         };
         // Failed checks alone don't send the agent back to work (the reviewer saw
         // them and approved): they only ride along with feedback that does.
@@ -1175,7 +1192,26 @@ mod tests {
         assert!(!r.will_send());
         r.source = Source::Staged;
         assert_eq!(r.toggle_commit(), Effect::ReadOnly);
-        assert!(!r.commit);
+        assert!(!r.wants_commit());
+    }
+
+    #[test]
+    fn commit_when_approved() {
+        let mut r = review();
+        r.cfg.commit_when_approved = true;
+        // Not while hunks are undecided.
+        assert!(!r.wants_commit());
+        r.approve_all_pending();
+        assert!(r.wants_commit() && r.will_send());
+        // Not when there's a change to make.
+        r.general = "rename it".into();
+        assert!(!r.wants_commit());
+        // `o` wins over the config, either way.
+        r.toggle_commit();
+        assert!(r.wants_commit());
+        r.general.clear();
+        r.toggle_commit();
+        assert!(!r.wants_commit() && !r.will_send());
     }
 
     #[test]

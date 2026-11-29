@@ -155,7 +155,7 @@ impl App {
                         (Icon::Check, "Submit", "Apply your decisions")
                     }
                 };
-                let commit = if self.r.commit {
+                let commit = if self.r.wants_commit() {
                     "\nThe agent will be asked to commit the work"
                 } else {
                     ""
@@ -216,7 +216,7 @@ impl App {
                         "Ask the agent to commit the work when you submit",
                         Some("o"),
                         Look::Toggle,
-                        self.r.commit,
+                        self.r.wants_commit(),
                         true,
                     )
                     .clicked()

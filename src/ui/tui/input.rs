@@ -149,7 +149,9 @@ impl App {
                 crate::review::Effect::ReadOnly => {
                     self.info("this review is feedback only: nothing to commit")
                 }
-                _ if self.r.commit => self.info("the agent will be asked to commit the work"),
+                _ if self.r.wants_commit() => {
+                    self.info("the agent will be asked to commit the work")
+                }
                 _ => self.info("the agent won't be asked to commit"),
             },
             Command::ScrollPage { down } => self.scroll_by(if down { page } else { -page }),

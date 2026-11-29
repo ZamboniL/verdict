@@ -117,6 +117,9 @@ changes and doesn't touch the code. If there's other feedback, the agent address
 it first and then commits everything, its fixes included. Those fixes go into the
 commit without another review, so leave `o` off when you want to see them first.
 
+To have the request turn on by itself when you approve everything, set
+[`commit_when_approved`](configuration.md#commit_when_approved).
+
 verdict doesn't commit anything itself. A [feedback-only
 review](feedback.md#feedback-only-reviews) has nothing of the agent's to commit, so
 `o` does nothing there.
