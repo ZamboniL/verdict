@@ -13,6 +13,7 @@ mod gui;
 mod highlighter;
 mod keys;
 mod launch;
+mod script;
 #[cfg(feature = "tui")]
 mod tui;
 
@@ -131,6 +132,9 @@ pub fn run(
     choice: Choice,
     cfg: &UiConfig,
 ) -> Result<Option<Outcome>, String> {
+    if let Some(dir) = script::dir() {
+        return script::run(repo, review, mode, dir);
+    }
     if !want_tui(choice) {
         return run_gui(repo, review, mode);
     }

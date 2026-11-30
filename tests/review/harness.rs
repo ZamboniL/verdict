@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What every workflow test shares: a repository with a home of its own, a
+//! scripted review of the built binary, and a simulated Claude Code session.
+
+pub use serde_json::{Value, json};
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+// ---------------------------------------------------------------- the world
+
+/// A repository, plus a home directory of its own so the user's config and git
+/// settings don't leak in.
+pub struct World {
+    pub root: PathBuf,
+    pub repo: PathBuf,
+    pub home: PathBuf,
+}
+
+impl World {
+    pub fn new(name: &str) -> World {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "verdict-it-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        std::fs::create_dir_all(root.join("home/.config")).unwrap();
+        // Canonical, so paths in transcripts match what verdict resolves.
+        let root = std::fs::canonicalize(&root).unwrap();
+        let w = World {
+            repo: root.join("repo"),
+            home: root.join("home"),
+            root,
+        };
+        w.git(&["init", "-q", "-b", "main"]);
+        w.git(&["config", "core.autocrlf", "false"]);
+        w
+    }
+
+    /// Environment shared by git and verdict.
+    pub fn env(&self, c: &mut Command) {
+        c.env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("APPDATA", self.home.join(".config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .env_remove("VERDICT_DISABLE")
+            .env_remove("VERDICT_UI")
+            .env_remove("CLAUDECODE")
+            .env_remove("TMUX")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE");
+    }
+
+    pub fn git(&self, args: &[&str]) -> String {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(&self.repo).args(args);
+        self.env(&mut c);
+        let out = c.output().unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    pub fn write(&self, path: &str, text: &str) {
+        let p = self.repo.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    pub fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.repo.join(path)).unwrap()
+    }
+
+    pub fn remove(&self, path: &str) {
+        std::fs::remove_file(self.repo.join(path)).unwrap();
+    }
+
+    pub fn commit_all(&self, msg: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", msg]);
+    }
+
+    /// A repository with `files` committed.
+    pub fn with(name: &str, files: &[(&str, &str)]) -> World {
+        let w = World::new(name);
+        for (p, t) in files {
+            w.write(p, t);
+        }
+        w.commit_all("init");
+        w
+    }
+
+    pub fn verdict(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_verdict"));
+        c.args(args).current_dir(&self.repo);
+        self.env(&mut c);
+        c
+    }
+
+    /// Start a scripted review of `verdict ARGS`.
+    pub fn review(&self, args: &[&str]) -> Review {
+        Review::start(self, self.verdict(args), None)
+    }
+
+    /// Run `verdict ARGS` expecting no review to open.
+    pub fn verdict_quiet(&self, args: &[&str]) -> Output {
+        let mut r = self.review(args);
+        assert!(r.open().is_none(), "a review opened for verdict {args:?}");
+        r.finish()
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- reviews
+
+/// A running review: what it shows, and the commands sent to it.
+pub struct Review {
+    pub child: Option<Child>,
+    pub dir: PathBuf,
+    pub seen: usize,
+    pub out: Option<Output>,
+}
+
+impl Review {
+    pub fn start(w: &World, mut c: Command, stdin: Option<String>) -> Review {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = w
+            .root
+            .join(format!("script-{}", N.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("commands"), "").unwrap();
+        c.env("VERDICT_SCRIPT", &dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        if let Some(s) = stdin {
+            input.write_all(s.as_bytes()).unwrap();
+        }
+        drop(input);
+        Review {
+            child: Some(child),
+            dir,
+            seen: 0,
+            out: None,
+        }
+    }
+
+    pub fn shown(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.join("shown.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// The next state the review shows, or `None` if verdict exits first.
+    pub fn next(&mut self) -> Option<Value> {
+        let start = Instant::now();
+        loop {
+            let shown = self.shown();
+            if let Some(v) = shown.get(self.seen) {
+                self.seen += 1;
+                if v["event"] == "error" {
+                    panic!("script error: {}", v["error"]);
+                }
+                return Some(v.clone());
+            }
+            if let Some(child) = self.child.as_mut()
+                && child.try_wait().unwrap().is_some()
+            {
+                let out = self.child.take().unwrap().wait_with_output().unwrap();
+                self.out = Some(out);
+                // It may have written its last state just before exiting.
+                return self.shown().get(self.seen).cloned().inspect(|_| {
+                    self.seen += 1;
+                });
+            }
+            self.child.as_ref()?;
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the review showed nothing new in 30s"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The review as it opens, or `None` when verdict decides there's nothing to
+    /// review.
+    pub fn open(&mut self) -> Option<Shown> {
+        let v = self.next()?;
+        assert_eq!(v["event"], "open", "{v}");
+        Some(Shown(v))
+    }
+
+    pub fn expect(&mut self, event: &str) -> Shown {
+        let v = self
+            .next()
+            .unwrap_or_else(|| panic!("no {event}: verdict exited"));
+        assert_eq!(v["event"], event, "{v}");
+        Shown(v)
+    }
+
+    pub fn send(&mut self, c: Value) {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.dir.join("commands"))
+            .unwrap();
+        writeln!(f, "{c}").unwrap();
+    }
+
+    pub fn decide(&mut self, what: &str, file: &str, hunk: usize, note: &str) {
+        self.send(json!({ "do": what, "file": file, "hunk": hunk, "note": note }));
+    }
+
+    pub fn approve(&mut self, file: &str, hunk: usize) {
+        self.decide("approve", file, hunk, "");
+    }
+
+    pub fn reject(&mut self, file: &str, hunk: usize, why: &str) {
+        self.decide("reject", file, hunk, why);
+    }
+
+    pub fn approve_all(&mut self) {
+        self.send(json!({ "do": "approve_all" }));
+    }
+
+    /// Submit; the feedback it sent, if any.
+    pub fn submit(&mut self) -> Option<String> {
+        self.send(json!({ "do": "submit" }));
+        let v = self.expect("submitted");
+        v.0["message"].as_str().map(String::from)
+    }
+
+    pub fn quit(&mut self) {
+        self.send(json!({ "do": "quit" }));
+        self.expect("closed");
+    }
+
+    /// Wait for verdict to exit, and return its output.
+    pub fn finish(&mut self) -> Output {
+        if let Some(child) = self.child.take() {
+            self.out = Some(child.wait_with_output().unwrap());
+        }
+        let out = self.out.take().expect("finished once");
+        assert!(
+            out.status.success(),
+            "verdict failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    }
+}
+
+impl Drop for Review {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// One state of a review.
+pub struct Shown(pub Value);
+
+impl Shown {
+    pub fn files(&self) -> Vec<String> {
+        self.0["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    pub fn file(&self, path: &str) -> &Value {
+        self.0["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == path)
+            .unwrap_or_else(|| panic!("{path} not shown; shown: {:?}", self.files()))
+    }
+
+    pub fn status(&self, path: &str) -> String {
+        self.file(path)["status"].as_str().unwrap().to_owned()
+    }
+
+    /// The file's old side, as the review compares it.
+    pub fn old(&self, path: &str) -> String {
+        self.file(path)["old"].as_str().unwrap().to_owned()
+    }
+
+    pub fn new_side(&self, path: &str) -> Option<String> {
+        self.file(path)["new"].as_str().map(String::from)
+    }
+
+    pub fn hunks(&self, path: &str) -> usize {
+        self.file(path)["hunks"].as_array().unwrap().len()
+    }
+
+    /// The changed lines of every hunk in `path`, `-old` and `+new`.
+    pub fn changes(&self, path: &str) -> Vec<String> {
+        self.file(path)["hunks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|h| h["lines"].as_array().unwrap().iter())
+            .map(|l| l.as_str().unwrap().to_owned())
+            .filter(|l| l.starts_with(['-', '+']))
+            .collect()
+    }
+
+    pub fn decision(&self, path: &str, hunk: usize) -> String {
+        self.file(path)["hunks"][hunk]["decision"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+}
+
+pub fn lines(text: &[&str]) -> String {
+    text.iter().map(|l| format!("{l}\n")).collect()
+}
+
+/// Ten numbered lines, far enough apart that edits to the first and last make two
+/// hunks.
+pub fn ten() -> String {
+    (1..=10).map(|i| format!("line {i}\n")).collect()
+}
+
+pub fn ten_with(edits: &[(usize, &str)]) -> String {
+    (1..=10)
+        .map(|i| match edits.iter().find(|e| e.0 == i) {
+            Some((_, t)) => format!("{t}\n"),
+            None => format!("line {i}\n"),
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- the agent
+
+/// A simulated Claude Code session working in `w`: its transcript and hook calls.
+pub struct Agent<'a> {
+    pub w: &'a World,
+    pub id: String,
+    pub transcript: PathBuf,
+}
+
+impl<'a> Agent<'a> {
+    pub fn new(w: &'a World, id: &str) -> Agent<'a> {
+        let transcript = w.root.join(format!("{id}.jsonl"));
+        std::fs::write(&transcript, "").unwrap();
+        Agent {
+            w,
+            id: id.to_owned(),
+            transcript,
+        }
+    }
+
+    pub fn log(&self, v: Value) {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.transcript)
+            .unwrap();
+        writeln!(f, "{v}").unwrap();
+    }
+
+    pub fn hook_input(&self, event: &str, extra: Value) -> String {
+        let mut v = json!({
+            "hook_event_name": event,
+            "session_id": self.id,
+            "cwd": self.w.repo,
+            "transcript_path": self.transcript,
+        });
+        if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
+            m.extend(e);
+        }
+        v.to_string()
+    }
+
+    /// The user sends a prompt. Returns what the hook printed (feedback queued for
+    /// this session, if any).
+    pub fn prompt(&self, text: &str) -> String {
+        self.log(json!({ "type": "user", "message": { "content": text } }));
+        let mut c = self.w.verdict(&["hook"]);
+        c.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                self.hook_input("UserPromptSubmit", json!({ "prompt": text }))
+                    .as_bytes(),
+            )
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    pub fn tool(&self, name: &str, input: Value) {
+        self.log(json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "tool_use", "name": name, "input": input }] }
+        }));
+        self.log(json!({
+            "type": "user",
+            "message": { "content": [{ "type": "tool_result", "content": "ok" }] }
+        }));
+    }
+
+    /// The agent writes `path` with its Write tool.
+    pub fn edit(&self, path: &str, text: &str) {
+        self.w.write(path, text);
+        self.tool(
+            "Write",
+            json!({ "file_path": self.w.repo.join(path), "content": text }),
+        );
+    }
+
+    /// The agent runs git through its Bash tool.
+    pub fn git(&self, args: &[&str]) {
+        self.w.git(args);
+        self.tool(
+            "Bash",
+            json!({ "command": format!("git {}", args.join(" ")) }),
+        );
+    }
+
+    pub fn says(&self, text: &str) {
+        self.log(json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "text", "text": text }] }
+        }));
+    }
+
+    /// The agent finishes its turn: the Stop hook runs.
+    pub fn stop(&self) -> Review {
+        let input = self.hook_input("Stop", json!({}));
+        Review::start(self.w, self.w.verdict(&["hook"]), Some(input))
+    }
+
+    /// The Stop hook's verdict on the turn: `Some(reason)` sends the agent back to
+    /// work, `None` lets it stop.
+    pub fn blocked(out: &Output) -> Option<String> {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let v: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(v["decision"], "block");
+        Some(v["reason"].as_str().unwrap().to_owned())
+    }
+}

@@ -73,10 +73,10 @@ when it isn't the `verdict` on your `PATH`.
 | `src/highlight.rs` | the language and theme registry, and user grammars, themes and extensions |
 | `src/langs.rs` | which file gets which grammar, beyond what giallo knows |
 | `src/tm.rs` | reading TextMate grammars and VS Code themes |
-| `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap and help (`keys.rs`), the background highlighter |
+| `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap and help (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
 | `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the bars and panels, `capture.rs` the scripted screenshots |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
-| `tests/` | `packs.rs` runs the language pack cases in `tests/packs/` against the built binary, and `workflows.rs` checks the actions lockfile |
+| `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, and `workflows.rs` checks the actions lockfile |
 
 ## Rules that keep it this way
 
@@ -108,6 +108,18 @@ touches git.
 Add tests when you change how diffs are parsed, how decisions are applied, the
 feedback message, session tracking or grammar conversion. A bug fix should come
 with a test that fails without it.
+
+`tests/review/` checks what a review shows and what submitting it records, end
+to end. Each workflow has its own file: `plain.rs` for `verdict` run by hand,
+`hook.rs` for the Claude Code hooks, and `watch.rs` for `--watch` and reloading.
+`cargo test --test review hook::` runs one of them. Each test builds a
+repository with its own home directory, plays the agent (it edits files, runs git
+and writes a transcript like Claude Code's), and runs the built `verdict` with
+`VERDICT_SCRIPT=DIR`. That variable swaps the window for a scripted review: verdict
+writes every state the review shows to `DIR/shown.jsonl` and takes its decisions
+from `DIR/commands`. The commands are listed in `src/ui/script.rs`. When you change
+which files or lines a review shows, or what an approval records, add a test to
+the workflow it belongs to.
 
 Each language pack has a file of cases in `tests/packs/`, named after it. A case
 is a change to one file and exactly the flags it should raise. The format is in

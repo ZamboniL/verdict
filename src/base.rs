@@ -197,13 +197,16 @@ fn holding(
         .collect())
 }
 
-/// Move the base to `to`. Approvals keep the content they approved: each is
-/// recorded against what `to` holds, or dropped once `to` holds that content.
+/// Move the base to `to`. An approval is dropped once `to` holds its content.
+/// Otherwise it's recorded against what `to` holds, except that with `absorb`, a
+/// file the commits up to `to` changed takes their version: those commits count
+/// as reviewed, and the approval was made against what came before them.
 fn advance(
     repo: &Path,
     approved: BTreeMap<String, Approval>,
     to: &str,
     pending: bool,
+    absorb: bool,
 ) -> git::Result<()> {
     let paths: Vec<&str> = approved.keys().map(String::as_str).collect();
     let at = items_at(repo, to, &paths)?;
@@ -216,7 +219,8 @@ fn advance(
             } else {
                 a.oid == now
             };
-            (!committed).then(|| {
+            let superseded = absorb && now != a.base;
+            (!committed && !superseded).then(|| {
                 now.clone_into(&mut a.base);
                 (p, a)
             })
@@ -243,7 +247,7 @@ pub fn start_turn(repo: &Path) {
     let pending = read::<State>(repo, "base.json").is_some_and(|s| s.pending);
     let head = head(repo);
     if !pending && b.commit != head {
-        let _ = advance(repo, b.approved, &head, false);
+        let _ = advance(repo, b.approved, &head, false, true);
     }
 }
 
@@ -289,7 +293,7 @@ pub fn record(
         }
     }
     if everything {
-        return advance(repo, approved, &head(repo), false);
+        return advance(repo, approved, &head(repo), false, false);
     }
     write(repo, "approved.json", &approved)?;
     write(
@@ -561,12 +565,17 @@ pub(crate) mod tests {
         assert!(changed(&dir).is_empty());
         assert_eq!(load(&dir).unwrap().commit, head(&dir));
         assert!(approved_paths(&dir).is_empty());
-        // The user's own commit between turns is taken as it is.
+        // The user's own commit between turns is taken as it is, even in a file
+        // with an approved change that isn't committed.
+        std::fs::write(dir.join("a.txt"), "two\napproved\n").unwrap();
+        approve(&dir, "a.txt", true);
+        std::fs::write(dir.join("a.txt"), "two\napproved\nmine\n").unwrap();
         std::fs::write(dir.join("c.txt"), "mine\n").unwrap();
         commit(&dir, "c3");
-        assert_eq!(changed(&dir), ["c.txt"]);
+        assert_eq!(changed(&dir), ["a.txt", "c.txt"]);
         start_turn(&dir);
         assert!(changed(&dir).is_empty());
+        assert!(approved_paths(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

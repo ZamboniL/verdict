@@ -72,8 +72,13 @@ it.
 An approval stays as long as the base commit still holds what it held when you
 approved. When the base commit moves and changes that file, the approval is
 dropped and the file is compared with the new base commit. If the move left the
-file just as the new commit has it, as a `git reset --hard` does, there's nothing
-left to review. Approved versions that are already committed are dropped too.
+file just as the new commit has it, as `git reset --hard HEAD~1` does, there's
+nothing left to review. Approved versions that are already committed are dropped
+too.
+
+A `git reset --hard` that doesn't move HEAD is different. It looks the same as the
+agent undoing a change you approved, so the next review shows the approved change
+being taken out.
 
 Commits you make while a review is unfinished show up in the next reviews of the
 files they touch, because verdict can't tell your commits from the agent's.
