@@ -25,9 +25,6 @@ config = [
 # Function names too common to search callers of by name.
 common_names = ["__init__", "__call__", "__enter__", "__exit__", "__str__", "__repr__", "__eq__", "__hash__", "__len__", "__iter__", "__getitem__"]
 
-# Words of a path that name nothing, for telling whether the prompt named a file.
-generic_path_words = ["init"]
-
 [roles]
 # After a comment marker: what reads as code rather than prose.
 code_like = [
@@ -48,7 +45,6 @@ swallow_body = ['^\s*pass\s*$']
 
 [signature]
 ends = ":"  # def f(x) -> int:
-
 
 # The commands of its tools, matched by whole words; installs run none of them.
 [commands]

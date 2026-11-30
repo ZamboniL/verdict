@@ -17,9 +17,6 @@ config = ["**/.golangci.y*ml"]
 # Function names too common to search callers of by name.
 common_names = ["String", "Error", "Len", "Less", "Swap", "ServeHTTP", "Close", "Read", "Write"]
 
-# Words of a path that name nothing, for telling whether the prompt named a file.
-generic_path_words = ["pkg", "internal", "cmd"]
-
 [roles]
 # After a comment marker: what reads as code rather than prose.
 code_like = [
@@ -33,7 +30,6 @@ test_def = ['\bfunc Test\w+\(']
 assert = ['\bt\.(Error|Fatal)f?\(', '\bassert\w*\s*[\(\s]']
 definition = ['^\s*func\s+(\([^)]*\)\s*)?(?<n>\w+)\s*\(']
 method = ['^\s*func\s*\(']
-
 
 # The commands of its tools, matched by whole words; installs run none of them.
 [commands]

@@ -96,7 +96,6 @@ If the agent left a note on the same hunk, it shows right under yours, marked
 again is listed under "Your last review" in the turn panel. A new prompt of your
 own starts fresh: the follow-ups from the last review are dropped.
 
-## Files from sub-agents and files out of scope
+## Files from sub-agents
 
-A file a sub-agent wrote says which sub-agent wrote it. A file your prompt doesn't
-name gets the `not named in your prompt` [flag](risk-flags.md#the-scope-check).
+A file a sub-agent wrote says which sub-agent wrote it.

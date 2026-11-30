@@ -241,15 +241,8 @@ fn note_rows(rows: &mut Rows, hi: Option<usize>, n: &crate::notes::Note, reply: 
 fn flag_rows(rows: &mut Rows, hi: Option<usize>, flag: &Flag) {
     let col = severity_color(flag.severity());
     let indent = if hi.is_some() { 4 } else { 2 };
-    let mut lines = flag.detail.lines();
-    let first = lines.next().unwrap_or("");
-    let head = if first.is_empty() {
-        format!("⚠ {}", flag.kind.label())
-    } else {
-        format!("⚠ {}: {first}", flag.kind.label())
-    };
-    rows.text(hi, indent, head, fg(col));
-    for l in lines.take(4) {
+    rows.text(hi, indent, format!("⚠ {}", flag.head()), fg(col));
+    for l in flag.detail.lines().skip(1).take(4) {
         rows.text(hi, indent + 4, l.to_owned(), fg(pal::DIM));
     }
 }

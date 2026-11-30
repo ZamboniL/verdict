@@ -32,9 +32,6 @@ config = [
 # Function names too common to search callers of by name.
 common_names = ["main", "init", "run", "get", "set", "update", "test", "setup", "teardown", "call", "apply", "load", "save", "open", "close", "read", "write", "start", "stop", "handle", "process", "execute", "create", "delete", "render", "build", "parse"]
 
-# Words of a path that name nothing, for telling whether the prompt named a file.
-generic_path_words = ["src", "lib", "test", "tests", "spec", "specs", "util", "utils", "common", "core", "index", "main", "shared", "helpers"]
-
 [commands]
 # What a failed run prints, to catch one a pipe hid from the exit code.
 failure = ['(?m)^FAILED\b', '(?m)^FAIL\s', '\b[1-9]\d* (failed|failing|errors?)\b', '(?m)^error:', '(?m)^Error:']

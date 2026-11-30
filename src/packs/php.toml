@@ -30,9 +30,6 @@ config = [
 # Function names too common to search callers of by name.
 common_names = ["__construct", "__destruct", "__get", "__set", "__call", "__invoke", "__toString", "boot", "register", "up", "down", "toArray", "authorize", "rules"]
 
-# Words of a path that name nothing, for telling whether the prompt named a file.
-generic_path_words = ["app", "http"]
-
 [roles]
 # After a comment marker: what reads as code rather than prose.
 code_like = [
@@ -59,7 +56,6 @@ method = ['^\s*((public|protected|private|static|abstract|final)\s+)+function\b'
 # A catch block opened and closed on the next line of code.
 swallow_open = ['\bcatch\s*\([^)]*\)\s*\{\s*$']
 swallow_body = ['^\s*\}']
-
 
 # The commands of its tools, matched by whole words; installs run none of them.
 [commands]

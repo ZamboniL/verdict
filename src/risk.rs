@@ -54,7 +54,6 @@ pub enum FlagKind {
     CiConfig,
     Dependency,
     Callers,
-    OutOfScope,
     EscapeHatch,
     LargeDeletion,
     Todo,
@@ -70,7 +69,7 @@ impl FlagKind {
             Secret | TestRemoved | TestSkipped | AssertWeakened | ErrorSwallowed | CiConfig => {
                 Severity::High
             }
-            Dependency | Callers | OutOfScope | EscapeHatch | LargeDeletion => Severity::Medium,
+            Dependency | Callers | EscapeHatch | LargeDeletion => Severity::Medium,
             Todo | Debug | CommentedOut => Severity::Low,
         }
     }
@@ -87,7 +86,6 @@ impl FlagKind {
             CiConfig => "CI or tooling config",
             Dependency => "dependencies changed",
             Callers => "callers not updated",
-            OutOfScope => "not named in your prompt",
             EscapeHatch => "escape hatch",
             LargeDeletion => "large deletion",
             Todo => "TODO left",
@@ -115,13 +113,15 @@ impl Flag {
         self.kind.severity()
     }
 
-    /// "test skipped: #[ignore]".
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
-    pub fn text(&self) -> String {
-        if self.detail.is_empty() {
-            self.kind.label().to_owned()
-        } else {
-            format!("{}: {}", self.kind.label(), self.detail)
+    /// The flag's one-line heading: "test skipped: #[ignore]", or for removed
+    /// assertions a count ("3 assertions removed"), since a quoted line or two of
+    /// them says little. Further lines of `detail` (a list of places) aren't in it.
+    pub fn head(&self) -> String {
+        let first = self.detail.lines().next().unwrap_or("");
+        match self.kind {
+            _ if first.is_empty() => self.kind.label().to_owned(),
+            FlagKind::AssertWeakened => first.to_owned(),
+            _ => format!("{}: {first}", self.kind.label()),
         }
     }
 }
@@ -184,10 +184,6 @@ static TODO: LazyLock<Regex> = LazyLock::new(|| {
         r"|\b(TODO|FIXME|XXX|HACK)\s*[:(]",
     ))
 });
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
 /// A lockfile, generated or vendored file: by path, or by a generated-code marker
 /// near its top.
 pub fn is_noise(f: &FileDiff, cfg: &ReviewConfig) -> bool {
@@ -625,16 +621,16 @@ fn hunk_flags(
         && asserts_del > asserts_add
     {
         let e = found.entry(FlagKind::AssertWeakened).or_default();
-        if e.first.is_none() {
-            let li = h
-                .lines
-                .iter()
-                .position(|l| l.kind == Kind::Del && p.assert.hit(&l.text));
-            if let Some(li) = li {
-                e.add(li, &h.lines[li].text);
-            }
-        }
         e.n = e.n.max(asserts_del - asserts_add);
+        // Anchored on the first removed assertion, and told as a count.
+        let li = h
+            .lines
+            .iter()
+            .position(|l| l.kind == Kind::Del && p.assert.hit(&l.text))
+            .or(e.first.as_ref().map(|f| f.0))
+            .unwrap_or(0);
+        let what = if e.n == 1 { "assertion" } else { "assertions" };
+        e.first = Some((li, format!("{} {what} removed", e.n)));
     }
     if del >= 30 && add * 3 < del {
         found
@@ -645,7 +641,10 @@ fn hunk_flags(
     }
     for (kind, fd) in found {
         let (line, detail) = match fd.first {
-            Some((li, t)) if fd.n > 1 && kind != FlagKind::LargeDeletion => {
+            Some((li, t))
+                if fd.n > 1
+                    && !matches!(kind, FlagKind::LargeDeletion | FlagKind::AssertWeakened) =>
+            {
                 (Some(li), format!("{t} (+{} more)", fd.n - 1))
             }
             Some((li, t)) => (Some(li), t),
@@ -765,7 +764,7 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
     }
 }
 
-/// Flags about the file as a whole: its path, or its being deleted.
+/// Flags about the file as a whole: its path, or its being a deleted test file.
 fn file_flags(f: &FileDiff, out: &mut Vec<Flag>) {
     if crate::packs::is_config(&f.path) {
         out.push(Flag {
@@ -805,226 +804,17 @@ fn file_flags(f: &FileDiff, out: &mut Vec<Flag>) {
             });
         }
     }
-    if f.status == Status::Deleted && !f.binary {
-        if crate::packs::is_test_path(&f.path) {
-            out.push(Flag {
-                kind: FlagKind::TestRemoved,
-                hunk: None,
-                line: None,
-                detail: "the whole test file was deleted".into(),
-            });
-        } else if f.old.len() >= 30 {
-            out.push(Flag {
-                kind: FlagKind::LargeDeletion,
-                hunk: None,
-                line: None,
-                detail: format!("file deleted ({} lines)", f.old.len()),
-            });
-        }
+    // A deleted file's removals (tests, assertions, many lines) are what deleting
+    // it means, so they aren't flagged one by one. Only a whole test file going
+    // away is worth a flag of its own.
+    if f.status == Status::Deleted && !f.binary && crate::packs::is_test_path(&f.path) {
+        out.push(Flag {
+            kind: FlagKind::TestRemoved,
+            hunk: None,
+            line: None,
+            detail: "the whole test file was deleted".into(),
+        });
     }
-}
-
-/// Words of a prompt that could name a place in the code.
-fn prompt_words(prompt: &str) -> HashSet<String> {
-    const STOP: &[&str] = &[
-        "this",
-        "that",
-        "with",
-        "from",
-        "have",
-        "make",
-        "sure",
-        "should",
-        "would",
-        "could",
-        "please",
-        "file",
-        "files",
-        "code",
-        "change",
-        "changes",
-        "update",
-        "fix",
-        "add",
-        "remove",
-        "test",
-        "tests",
-        "into",
-        "when",
-        "then",
-        "also",
-        "them",
-        "they",
-        "what",
-        "where",
-        "which",
-        "there",
-        "their",
-        "about",
-        "more",
-        "less",
-        "some",
-        "only",
-        "just",
-        "like",
-        "need",
-        "want",
-        "using",
-        "does",
-        "doesn",
-        "don't",
-        "will",
-        "it's",
-        "work",
-        "works",
-        "working",
-        "after",
-        "before",
-        "other",
-        "every",
-        "each",
-        "being",
-        "used",
-        "uses",
-        "made",
-        "same",
-        "here",
-        "your",
-        "mine",
-        "help",
-        "implement",
-        "implemented",
-        "ideas",
-        "these",
-        "those",
-        "both",
-        "src",
-        "lib",
-        "main",
-        "mod",
-        "index",
-        "utils",
-        "util",
-        "app",
-        "new",
-        // Short words, now that three letters can name a module (git, cli, api).
-        "the",
-        "and",
-        "for",
-        "but",
-        "not",
-        "all",
-        "any",
-        "can",
-        "use",
-        "way",
-        "bug",
-        "its",
-        "has",
-        "was",
-        "are",
-        "you",
-        "our",
-        "out",
-        "see",
-        "too",
-        "now",
-        "why",
-        "how",
-        "one",
-        "two",
-        "off",
-        "via",
-        "per",
-        "put",
-        "let",
-        "try",
-        "ask",
-        "own",
-        "few",
-        "got",
-        "did",
-        "etc",
-    ];
-    prompt
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .flat_map(split_ident)
-        .filter(|w| w.len() >= 3 && !STOP.contains(&w.as_str()))
-        .collect()
-}
-
-/// "parseHunkHeader" and "parse_hunk" into lowercase words, plus the whole.
-fn split_ident(s: &str) -> Vec<String> {
-    let mut out = vec![s.to_lowercase()];
-    let mut cur = String::new();
-    let mut prev_lower = false;
-    for c in s.chars() {
-        if c == '_' || c == '-' {
-            out.push(std::mem::take(&mut cur).to_lowercase());
-            prev_lower = false;
-            continue;
-        }
-        if c.is_uppercase() && prev_lower {
-            out.push(std::mem::take(&mut cur).to_lowercase());
-        }
-        prev_lower = c.is_lowercase();
-        cur.push(c);
-    }
-    out.push(cur.to_lowercase());
-    out.retain(|w| !w.is_empty());
-    out.dedup();
-    out
-}
-
-/// The words of a path that could name it, without those that name nothing
-/// (`src`, `internal`: each pack lists its layout's).
-fn path_words(path: &str) -> HashSet<String> {
-    path.split(['/', '.'])
-        .flat_map(split_ident)
-        .filter(|w| w.len() >= 3 && !crate::packs::is_generic_path_word(w))
-        .collect()
-}
-
-fn word_match(a: &str, b: &str) -> bool {
-    a == b || (a.len().min(b.len()) >= 4 && (a.starts_with(b) || b.starts_with(a)))
-}
-
-/// Which files the prompt doesn't point at by name (a file whose stem matches a
-/// named file's, like its test, counts as named). Says nothing when the prompt
-/// names none of the files: it's then too vague to judge.
-pub fn out_of_scope(paths: &[&str], prompt: &str, skip: &[bool]) -> Vec<bool> {
-    let words = prompt_words(prompt);
-    let named: Vec<bool> = paths
-        .iter()
-        .map(|p| {
-            let pw = path_words(p);
-            pw.iter().any(|a| words.iter().any(|b| word_match(a, b)))
-        })
-        .collect();
-    if !named.iter().any(|&n| n) {
-        return vec![false; paths.len()];
-    }
-    let stem = |p: &str| {
-        let n = file_name(p);
-        let n = n.split('.').next().unwrap_or(n).to_ascii_lowercase();
-        n.trim_start_matches("test_")
-            .trim_end_matches("_test")
-            .trim_end_matches("_spec")
-            .to_owned()
-    };
-    let named_stems: HashSet<String> = paths
-        .iter()
-        .zip(&named)
-        .filter(|(_, n)| **n)
-        .map(|(p, _)| stem(p))
-        .collect();
-    paths
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            !named[i] && !skip.get(i).copied().unwrap_or(false) && !named_stems.contains(&stem(p))
-        })
-        .collect()
 }
 
 fn def_name(line: &str, pack: &Pack) -> Option<String> {
@@ -1261,12 +1051,7 @@ fn caller_flags(
 /// Everything the review knows about each file. `repo` is given for a review of
 /// the working tree, where callers can be searched for; `prompt` is what the user
 /// asked for, when known.
-pub fn analyze(
-    repo: Option<&Path>,
-    files: &[FileDiff],
-    cfg: &ReviewConfig,
-    prompt: Option<&str>,
-) -> Vec<Insight> {
+pub fn analyze(repo: Option<&Path>, files: &[FileDiff], cfg: &ReviewConfig) -> Vec<Insight> {
     let noise: Vec<bool> = files.iter().map(|f| is_noise(f, cfg)).collect();
     let mut flags: Vec<Vec<Flag>> = vec![Vec::new(); files.len()];
     // Each file's grammar and language pack; none for noise, binaries and prose.
@@ -1289,7 +1074,7 @@ pub fn analyze(
             continue;
         }
         file_flags(f, &mut flags[fi]);
-        if !f.binary {
+        if !f.binary && f.status != Status::Deleted {
             let (lang, pack) = &langs[fi];
             let tests = TestRegion::of(f, *pack);
             let lexed = Lexed::of(f, lang.as_deref(), *pack);
@@ -1305,19 +1090,6 @@ pub fn analyze(
             }
             for (hi, h) in f.hunks.iter().enumerate() {
                 hunk_flags(f, hi, h, &tests, &lexed, &mut moved, &mut flags[fi]);
-            }
-        }
-    }
-    if let Some(p) = prompt {
-        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-        for (fi, out) in out_of_scope(&paths, p, &noise).into_iter().enumerate() {
-            if out {
-                flags[fi].push(Flag {
-                    kind: FlagKind::OutOfScope,
-                    hunk: None,
-                    line: None,
-                    detail: String::new(),
-                });
             }
         }
     }
@@ -1366,20 +1138,38 @@ mod tests {
     }
 
     fn kinds(f: &FileDiff) -> Vec<FlagKind> {
-        let mut k: Vec<FlagKind> = analyze(
-            None,
-            std::slice::from_ref(f),
-            &ReviewConfig::default(),
-            None,
-        )
-        .remove(0)
-        .flags
-        .iter()
-        .map(|f| f.kind)
-        .collect();
+        let mut k: Vec<FlagKind> = analyze(None, std::slice::from_ref(f), &ReviewConfig::default())
+            .remove(0)
+            .flags
+            .iter()
+            .map(|f| f.kind)
+            .collect();
         k.sort();
         k.dedup();
         k
+    }
+
+    #[test]
+    fn removed_assertions_are_counted() {
+        let heads = |old: &str, new: &str| -> Vec<String> {
+            analyze(
+                None,
+                &[file("src/a.rs", old, new)],
+                &ReviewConfig::default(),
+            )
+            .remove(0)
+            .flags
+            .iter()
+            .filter(|f| f.kind == FlagKind::AssertWeakened)
+            .map(Flag::head)
+            .collect()
+        };
+        let old = "#[test]\nfn t() {\n    assert_eq!(a(), 1);\n    assert_eq!(b(), 2);\n    assert!(c());\n    run();\n}\n";
+        let new = "#[test]\nfn t() {\n    run();\n}\n";
+        assert_eq!(heads(old, new), ["3 assertions removed"]);
+        let new =
+            "#[test]\nfn t() {\n    assert_eq!(a(), 1);\n    assert_eq!(b(), 2);\n    run();\n}\n";
+        assert_eq!(heads(old, new), ["1 assertion removed"]);
     }
 
     #[test]
@@ -1520,27 +1310,6 @@ mod tests {
     }
 
     #[test]
-    fn scope_from_the_prompt() {
-        let paths = [
-            "src/limiter.rs",
-            "src/limiter_test.rs",
-            "src/ui/config.rs",
-            "src/main.rs",
-        ];
-        let out = out_of_scope(&paths, "Fix the rate limiter's refill", &[false; 4]);
-        assert_eq!(out, [false, false, true, true]);
-        // A prompt that names no file says nothing about scope.
-        assert_eq!(
-            out_of_scope(&paths, "please fix the bug", &[false; 4]),
-            [false; 4]
-        );
-        assert_eq!(
-            split_ident("parseHunkHeader"),
-            ["parsehunkheader", "parse", "hunk", "header"]
-        );
-    }
-
-    #[test]
     fn finds_callers_of_changed_signatures() {
         use crate::testutil::git;
         let dir = crate::testutil::repo("callers");
@@ -1567,7 +1336,6 @@ mod tests {
                 Some(&dir),
                 std::slice::from_ref(&f),
                 &ReviewConfig::default(),
-                None,
             )
             .remove(0)
             .flags
@@ -1706,7 +1474,7 @@ mod tests {
                     list.iter()
                         .any(|g| glob_match(g.as_bytes(), c.path.as_bytes()))
                 };
-                let name = file_name(&c.path);
+                let name = c.path.rsplit('/').next().unwrap_or(&c.path);
                 let belongs = crate::packs::for_file(&c.path, grammar_of(&f).as_deref())
                     .is_some_and(|p| p.name == pack.name)
                     || pack
@@ -1962,82 +1730,10 @@ mod tests {
             deleted("tests/test_a.py", "def test_a():\n    run()\n"),
             [TestRemoved]
         );
-        assert_eq!(deleted("src/big.py", &py_lines("x", 40)), [LargeDeletion]);
-        assert_eq!(deleted("src/small.py", &py_lines("x", 5)), []);
-    }
-
-    #[test]
-    fn scope_cases() {
-        let scope =
-            |paths: &[&str], prompt: &str| out_of_scope(paths, prompt, &vec![false; paths.len()]);
-        // Named files, by name, plural, case or a directory; the rest is out.
-        assert_eq!(
-            scope(
-                &["README.md", "docs/src/install.md", "src/main.rs"],
-                "Update the README and the install docs"
-            ),
-            [false, false, true]
-        );
-        assert_eq!(
-            scope(&["src/notes.rs", "src/watch.rs"], "Fix the note command"),
-            [false, true]
-        );
-        assert_eq!(
-            scope(
-                &["src/ui/gui/panels.rs", "src/ui/tui/draw.rs"],
-                "Tweak the GUI panels"
-            ),
-            [false, true]
-        );
-        // A test of a named file is in scope, in any naming convention.
-        assert_eq!(
-            scope(
-                &[
-                    "src/limiter.ts",
-                    "src/limiter.test.ts",
-                    "tests/test_limiter.py",
-                    "src/x.ts"
-                ],
-                "Fix the limiter"
-            ),
-            [false, false, false, true]
-        );
-        // Noise isn't judged.
-        assert_eq!(
-            out_of_scope(
-                &["src/limiter.rs", "Cargo.lock"],
-                "Fix the limiter",
-                &[false, true]
-            ),
-            [false, false]
-        );
-        assert_eq!(
-            scope(&["src/api.rs", "src/cli.rs"], "Retry the api calls"),
-            [false, true]
-        );
-        // Layout folders name nothing: Go's internal/, Laravel's app/.
-        assert_eq!(
-            scope(
-                &["internal/cache/cache.go", "internal/db/conn.go"],
-                "Fix the internal cache eviction"
-            ),
-            [false, true]
-        );
-        assert_eq!(
-            scope(
-                &["app/Models/Cart.php", "app/Http/Kernel.php"],
-                "Fix the cart total in the app"
-            ),
-            [false, true]
-        );
-        // Short module names count as names.
-        assert_eq!(
-            scope(
-                &["src/git.rs", "src/watch.rs"],
-                "Make git calls in watch mode skip optional locks",
-            ),
-            [false, false]
-        );
+        // Removing a whole file isn't flagged for what it removes.
+        assert_eq!(deleted("src/big.py", &py_lines("x", 40)), []);
+        let tested = "fn f() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(1, 1);\n    }\n}\n";
+        assert_eq!(deleted("src/lib.rs", tested), []);
     }
 
     #[test]
@@ -2108,7 +1804,6 @@ mod tests {
                 Some(&dir),
                 &[file(path, old, new)],
                 &ReviewConfig::default(),
-                None,
             )
             .remove(0)
             .flags

@@ -27,12 +27,11 @@ Cargo.toml	dependency
 | `secret` | possible secret | high | an added line looks like a key or token: AWS and GitHub tokens, `sk-` and Slack tokens, private key headers, or a long quoted value assigned to a name like `api_key`, `secret`, `password` or `auth_token` |
 | `test_removed` | test removed | high | a test definition is removed, or a test file is deleted |
 | `test_skipped` | test skipped | high | a test is marked as skipped (`#[ignore]`, `.skip(`, and the like) |
-| `assert_weakened` | assertions removed | high | a hunk removes more assertions than it adds, or adds an assertion that can't fail |
+| `assert_weakened` | assertions removed | high | a hunk removes more assertions than it adds (shown with the count, such as "3 assertions removed"), or adds an assertion that can't fail |
 | `error_swallowed` | error swallowed | high | an error handler that does nothing is added (`except: pass`, an empty `catch`) |
 | `ci_config` | CI or tooling config | high | a CI file, or the config of a linter, formatter or type checker, changes |
 | `dependency` | dependencies changed | medium | a line is added in the dependency section of a manifest (`Cargo.toml`, `package.json`, `requirements.txt`, ...) |
 | `callers` | callers not updated | medium | a function's signature changes, and files without uncommitted changes still call it |
-| `out_of_scope` | not named in your prompt | medium | the turn's prompt names some of the changed files, and not this one |
 | `escape_hatch` | escape hatch | medium | an added line uses a way around the type checker or error handling (`unwrap()`, `any`, `@ts-ignore`, `#[allow(...)]`) |
 | `large_deletion` | large deletion | medium | a hunk removes at least 30 lines and adds fewer than a third as many |
 | `todo` | TODO left | low | an added comment has a `TODO`, `FIXME`, `XXX` or `HACK` marker |
@@ -43,7 +42,7 @@ Debug output and escape hatches in test files don't raise flags.
 
 ## Which files get which flags
 
-`secret`, `todo`, `large_deletion`, `out_of_scope`, deleted test files, CI files and
+`secret`, `todo`, `large_deletion`, deleted test files, CI files and
 dependency manifests are checked in every file. The other flags depend on what one
 language's code looks like, so they come from verdict's [language
 packs](language-packs.md), and a pack's patterns only run on its own language's
@@ -66,9 +65,9 @@ for (`new`, `default`, `__construct`), and skips a function when another functio
 has the same name, because their calls can't be told apart. It doesn't flag a
 signature that a formatter only spread over more lines.
 
-## The scope check
+## Deleted files
 
-A review of a Claude Code turn knows the prompt you gave. If the prompt names some
-of the changed files, by file name or by words of their path, each changed file it
-doesn't name gets `out_of_scope`. Test files that go with a named file count as
-named. If the prompt names none of the files, nothing gets this flag.
+A file deleted as a whole gets no flags for what it removes. Deleting a file
+removes its tests, its assertions and all of its lines, and the `D` next to its
+name already says so. The one exception is a deleted test file, which gets
+`test_removed`.

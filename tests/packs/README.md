@@ -55,8 +55,8 @@ and its tools' config (`phpstan.neon`), wherever they are.
 and lists what belongs to no language (`make`, `brew install`, `vendor/`).
 
 Flag names: `secret`, `test_removed`, `test_skipped`, `assert_weakened`,
-`error_swallowed`, `ci_config`, `dependency`, `callers`, `out_of_scope`,
-`escape_hatch`, `large_deletion`, `todo`, `debug`, `commented_out`.
+`error_swallowed`, `ci_config`, `dependency`, `callers`, `escape_hatch`,
+`large_deletion`, `todo`, `debug`, `commented_out`.
 
 A case that fails is a bug in the pack (or the engine): fix that, don't loosen the
 case.

@@ -74,7 +74,7 @@ fn flags(path: &Path) -> Result<Vec<String>, String> {
     let repo = git::toplevel(path)
         .ok_or_else(|| format!("{} is not inside a git repository", path.display()))?;
     let files = diff::load(&repo, &git::Source::Worktree, None)?;
-    let insight = risk::analyze(Some(&repo), &files, &config::load(), None);
+    let insight = risk::analyze(Some(&repo), &files, &config::load());
     Ok(files
         .iter()
         .zip(insight)

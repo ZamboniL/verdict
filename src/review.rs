@@ -173,8 +173,7 @@ impl Review {
     /// Set `turn`, `prior` and `cfg` first.
     pub fn prepare(&mut self, repo: &Path) {
         let search = (self.source == Source::Worktree).then_some(repo);
-        let prompt = self.turn.as_ref().and_then(|t| t.prompt.as_deref());
-        self.insight = risk::analyze(search, &self.files, &self.cfg, prompt);
+        self.insight = risk::analyze(search, &self.files, &self.cfg);
         if let Some(t) = &self.turn {
             for (f, ins) in self.files.iter().zip(&mut self.insight) {
                 ins.author = t.subagent_authors(&f.path);

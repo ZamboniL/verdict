@@ -10,9 +10,8 @@
 //! [`crate::turn::classify`]) and what they print when they fail, the manifests
 //! where its projects declare dependencies, the lockfiles and generated files to
 //! skim, its test files and tool configs, what reads as commented-out code,
-//! names too common to search callers of, and the words of its folder layout
-//! that name nothing. The `general`
-//! pack covers no source files: it lists what belongs to no language.
+//! and names too common to search callers of. The `general` pack covers no source
+//! files: it lists what belongs to no language.
 //!
 //! Patterns only run on the files of their own pack, so a JavaScript test-skip
 //! pattern never fires on Rust. Flags that don't depend on the language (secrets,
@@ -298,8 +297,6 @@ struct PackFile {
     config: Vec<String>,
     #[serde(default)]
     common_names: Vec<String>,
-    #[serde(default)]
-    generic_path_words: Vec<String>,
     #[serde(default, rename = "rule")]
     rules: Vec<RuleFile>,
 }
@@ -387,9 +384,6 @@ pub struct Pack {
     /// Function names too common to find callers of by grepping for the word
     /// (`__construct`, `new`).
     pub common_names: Vec<String>,
-    /// Words of a path that name nothing (`src`, `internal`), for telling whether
-    /// the prompt named a file.
-    pub generic_path_words: Vec<String>,
     /// After a comment marker: something that reads as code rather than prose.
     pub code_like: Patterns,
     pub rules: Vec<Rule>,
@@ -482,7 +476,6 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
         test_paths: f.test_paths,
         config: f.config,
         common_names: f.common_names,
-        generic_path_words: f.generic_path_words,
         rules,
     })
 }
@@ -562,13 +555,6 @@ pub fn is_test_path(path: &str) -> bool {
 /// Whether `path` is a CI file or a tool's config by some pack.
 pub fn is_config(path: &str) -> bool {
     any_glob(path, |p| &p.config)
-}
-
-/// Whether a word of a path names nothing, by some pack (`src`, `internal`).
-pub fn is_generic_path_word(word: &str) -> bool {
-    all()
-        .iter()
-        .any(|p| p.generic_path_words.iter().any(|w| w == word))
 }
 
 /// Whether `name` is too common a function name to search callers of, by `pack`

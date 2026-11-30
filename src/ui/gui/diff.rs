@@ -62,17 +62,11 @@ struct Card<'a> {
 }
 
 fn flag_note(f: &Flag) -> CardNote {
-    let mut lines = f.detail.lines();
-    let first = lines.next().unwrap_or("");
-    let more = lines.next().is_some();
+    let more = f.detail.lines().nth(1).is_some();
     CardNote {
         icon: Icon::Warning,
         color: severity_color(f.severity()),
-        text: if first.is_empty() {
-            f.kind.label().to_owned()
-        } else {
-            format!("{}: {first}", f.kind.label())
-        },
+        text: f.head(),
         tip: more.then(|| f.detail.clone()),
     }
 }
@@ -408,7 +402,7 @@ fn file_header(
                             .flags
                             .iter()
                             .filter(|f| f.severity() == sev)
-                            .map(|f| f.text().lines().next().unwrap_or("").to_owned())
+                            .map(|f| f.head())
                             .collect();
                         icon_pill(ui, Some(Icon::Warning), &n.to_string(), severity_color(sev))
                             .on_hover_text(format!("{} risk:\n{}", sev.label(), tip.join("\n")));

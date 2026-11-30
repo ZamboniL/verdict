@@ -148,7 +148,6 @@ pattern = '!important\b'
 | `test_paths` | globs | test files (`**/*_test.go`). Debug output and escape hatches in them don't raise flags, and deleting one raises `test_removed`. |
 | `config` | globs | the config files of its tools (`**/tsconfig*.json`), which raise `ci_config` when they change |
 | `common_names` | strings | function names too common to search for callers by name (`new`, `__construct`) |
-| `generic_path_words` | strings | words of a path that name nothing (`src`, `internal`), ignored when checking whether your prompt named a file |
 
 ### `[roles]`
 
