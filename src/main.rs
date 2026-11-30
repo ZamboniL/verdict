@@ -66,8 +66,8 @@ USAGE:
                          'verdict difftool \"$LOCAL\" \"$REMOTE\" \"$MERGED\"'
   verdict jj [REV]   Review a Jujutsu revision (default @)
 
-  Every review except a plain `verdict` is feedback only: nothing in git changes,
-  and hunks can't be edited.
+  Every review except a plain `verdict` is feedback only: approved hunks aren't
+  marked reviewed, and you can't ask the agent to commit.
 
 OPTIONS FOR ANY REVIEW:
   --gui              Review in the native window

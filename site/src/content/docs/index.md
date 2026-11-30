@@ -29,7 +29,8 @@ turns](sessions.md) describes how.
 
 verdict also reviews diffs that no agent wrote: staged changes, commit ranges,
 stashes, pull requests, patch files and Jujutsu revisions. Those reviews are
-feedback only. They build the message, but they don't touch git.
+feedback only. They build the message, but approving a hunk there doesn't mark it
+reviewed, and you can't ask the agent to commit.
 
 The same review runs as a native window or in your terminal, with the same keys.
 
