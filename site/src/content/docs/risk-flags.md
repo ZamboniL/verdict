@@ -27,7 +27,7 @@ Cargo.toml	dependency
 | `secret` | possible secret | high | an added line looks like a key or token: AWS and GitHub tokens, `sk-` and Slack tokens, private key headers, or a long quoted value assigned to a name like `api_key`, `secret`, `password` or `auth_token` |
 | `test_removed` | test removed | high | a test definition is removed, or a test file is deleted |
 | `test_skipped` | test skipped | high | a test is marked as skipped (`#[ignore]`, `.skip(`, and the like) |
-| `assert_weakened` | assertions removed | high | a hunk removes more assertions than it adds (shown with the count, such as "3 assertions removed"), or adds an assertion that can't fail |
+| `assert_weakened` | assertions removed | high | a hunk removes more assertions than it adds, or adds an assertion that can't fail |
 | `error_swallowed` | error swallowed | high | an error handler that does nothing is added (`except: pass`, an empty `catch`) |
 | `ci_config` | CI or tooling config | high | a CI file, or the config of a linter, formatter or type checker, changes |
 | `dependency` | dependencies changed | medium | a line is added in the dependency section of a manifest (`Cargo.toml`, `package.json`, `requirements.txt`, ...) |
