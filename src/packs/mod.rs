@@ -567,7 +567,10 @@ pub fn is_common_name(pack: &Pack, name: &str) -> bool {
 
 /// Whether a check's output shows a failure, by the patterns of any pack's tools.
 pub fn shows_failure(output: &str) -> bool {
-    all().iter().any(|p| p.commands.failure.hit(output))
+    // Tools on Windows end lines with CRLF, and `$` in a pattern doesn't match
+    // before the `\r`.
+    let output = output.replace("\r\n", "\n");
+    all().iter().any(|p| p.commands.failure.hit(&output))
 }
 
 /// The pack for the file at `path`: by its extension, else by the grammar it was
@@ -596,6 +599,14 @@ pub fn for_file(path: &str, grammar: Option<&str>) -> Option<&'static Pack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_failures_in_windows_output() {
+        let out = "In deploy.sh line 3:\nrm -rf $dir\n";
+        assert!(shows_failure(out));
+        assert!(shows_failure(&out.replace('\n', "\r\n")));
+        assert!(!shows_failure("all good\r\n"));
+    }
 
     #[test]
     fn builtin_packs_load_and_claim_distinct_files() {
