@@ -19,17 +19,16 @@ instead. Noise is still folded then.
 
 | Key | Decision | What happens on submit |
 |---|---|---|
-| `a` | approve | the hunk is staged |
-| `r` | reject, with a reason | the hunk is reverted, and the reason goes to the agent |
-| `e` | edit | your version replaces the hunk, staged |
-| `c` | comment | the hunk stays unstaged, and the comment goes to the agent |
-| `w` | ask a question | the hunk stays unstaged, and the agent is asked to answer |
+| `a` | approve | the hunk leaves the review, until its code changes again |
+| `r` | reject, with a reason | the reason goes to the agent, which undoes or redoes the hunk |
+| `c` | comment | the hunk stays under review, and the comment goes to the agent |
+| `w` | ask a question | the hunk stays under review, and the agent is asked to answer |
 | `x` | clear the decision | the hunk stays undecided |
 
 Pressing the key of the decision a hunk already has clears it. A hunk you leave
-undecided stays unstaged, and shows up again in the next review. [Reviews and the
-git index](how-it-works.md#what-submitting-does) explains what each decision does
-in git.
+undecided stays under review, and shows up again in the next review. [Reviews and
+the baseline](how-it-works.md#what-submitting-does) explains what each decision
+records.
 
 A reason for a rejection is optional. Without one, the agent is told to reconsider
 the approach.
@@ -54,14 +53,9 @@ wrote.
 
 The saved reasons come from `reasons` in [`[review]`](configuration.md#review).
 
-## Editing a hunk
-
-`e` starts from the hunk's new lines and lets you rewrite them. The window edits
-them in place. The terminal opens them in your editor. Your version replaces the agent's on
-submit, in the working tree and in the index, and the agent sees both versions in
-the [feedback](feedback.md).
-
-You can't edit binary files, or hunks in a feedback-only review.
+verdict has no way to edit a hunk yourself. To get different code, reject the
+hunk or comment on its lines and say what you want: the agent writes it, and you
+review the result next time.
 
 ## Commenting on lines
 
@@ -74,7 +68,7 @@ You can't edit binary files, or hunks in a feedback-only review.
 4. Press `Esc` to leave line mode.
 
 The agent gets your comment with the exact lines quoted. A line comment on an
-undecided hunk marks it as commented, so it stays unstaged. A line comment on an
+undecided hunk marks it as commented, so it stays under review. A line comment on an
 approved hunk keeps the approval, and the comment is still sent.
 
 ## Views
@@ -100,10 +94,11 @@ the box at the bottom. In the terminal, press `m`. It goes first in the feedback
 
 `!` turns the selected hunk's reason, comment or question into a project rule. If
 the hunk has none, verdict uses its last line comment, or the file's comment. You
-can change the text before you submit. On submit, verdict appends the rules to
-`CLAUDE.md` under a `## Review rules` heading, and the agent is told to follow
-them from now on. Set `rules_file` in [`[review]`](configuration.md#review) to use
-another file, such as `AGENTS.md`.
+can change the text before you submit. On submit, the feedback asks the agent to
+add the rules to `CLAUDE.md` under a `## Review rules` heading and to follow them
+from now on. verdict doesn't write the file itself, so the change shows up in your
+next review like any other. Set `rules_file` in
+[`[review]`](configuration.md#review) to use another file, such as `AGENTS.md`.
 
 ## Asking for a commit
 
@@ -112,10 +107,11 @@ request back. In the window, it's the commit button in the top bar, which stays
 lit while the request is on. In the terminal, the status line shows "commit on
 submit".
 
-If you approved everything and wrote nothing else, the agent commits the staged
-changes and doesn't touch the code. If there's other feedback, the agent addresses
-it first and then commits everything, its fixes included. Those fixes go into the
-commit without another review, so leave `o` off when you want to see them first.
+If you approved everything and wrote nothing else, the agent commits the work and
+doesn't touch the code. If there's other feedback, the agent addresses
+it first and then commits everything, its fixes included. The fixes are committed
+before you've seen them, but committing doesn't mark them reviewed: they show up in
+your next review like any other change.
 
 To have the request turn on by itself when you approve everything, set
 [`commit_when_approved`](configuration.md#commit_when_approved).

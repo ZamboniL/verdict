@@ -30,10 +30,10 @@ want it.
 
 ## Your editor
 
-An editor's source control panel and verdict both read and write the git index, so
-you can mix them. Hunks you stage in the editor count as approved in verdict, and
-drop out of the next review. Hunks you approve in verdict show as staged in the
-editor.
+Hunks you approve in verdict show as staged in your editor's source control panel.
+The other way doesn't work: staging a hunk in the editor doesn't approve it, because
+verdict keeps its own record of what you've reviewed. To mark files reviewed
+without a review, use [`verdict accept`](cli.md#verdict-accept).
 
 ## GitHub
 

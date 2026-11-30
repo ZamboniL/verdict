@@ -42,7 +42,7 @@ verdict pack flags
 Cargo.toml	dependency
 ```
 
-`verdict pack flags [PATH]` prints one line per flag on the unstaged changes of
+`verdict pack flags [PATH]` prints one line per flag on the unreviewed changes of
 the repository that holds `PATH`: the file, a tab, and the flag's name.
 
 ```sh

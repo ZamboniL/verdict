@@ -12,8 +12,9 @@ you review hours later.
 ## Which files a turn changed
 
 When you send a prompt, the `UserPromptSubmit` hook records a snapshot: the
-content hash of every file with unstaged changes, and of every untracked file git
-doesn't ignore. When the agent stops, the `Stop` hook takes a new snapshot and
+content hash of every file that differs from what you've
+[reviewed](how-it-works.md), new files that git doesn't ignore included. Staging or
+committing a file doesn't change this. When the agent stops, the `Stop` hook takes a new snapshot and
 compares the two. A file whose hash changed was changed during the turn.
 
 Several sessions can work in the same repository, so verdict also reads the
@@ -59,7 +60,7 @@ recently and prints a `verdict --session ID` line for each of the others.
 
 - `verdict --session ID` reviews that session's changes. The start of the id is
   enough when only one session starts with it.
-- `verdict --no-session` reviews every unstaged change and prints the feedback
+- `verdict --no-session` reviews every unreviewed change and prints the feedback
   instead of sending it anywhere.
 
 Records older than 14 days are forgotten.

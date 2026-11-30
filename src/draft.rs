@@ -52,13 +52,19 @@ struct FileDraft {
 struct HunkDraft {
     /// Checked on restore, as a guard against a changed diff algorithm.
     header: String,
+    #[serde(deserialize_with = "decision_or_pending")]
     decision: Decision,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     note: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    edit: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     comments: Vec<CommentDraft>,
+}
+
+/// A saved decision. One verdict no longer has (a hunk edited by the reviewer,
+/// before editing was removed) comes back undecided.
+fn decision_or_pending<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Decision, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or(Decision::Pending))
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -125,7 +131,6 @@ fn capture(f: &FileDiff, saved: u64) -> Option<FileDraft> {
             header: h.header.clone(),
             decision: h.decision,
             note: h.note.clone(),
-            edit: (h.decision == Decision::Edit).then(|| h.edit_buf.clone()),
             comments: h
                 .comments
                 .iter()
@@ -152,7 +157,7 @@ fn capture(f: &FileDiff, saved: u64) -> Option<FileDraft> {
 }
 
 /// Put a saved draft back into `f`. False if it doesn't fit the file's hunks.
-fn restore(f: &mut FileDiff, d: &FileDraft, read_only: bool) -> bool {
+fn restore(f: &mut FileDiff, d: &FileDraft) -> bool {
     let fits = d.hunks.len() == f.hunks.len()
         && d.hunks.iter().zip(&f.hunks).all(|(dh, h)| {
             dh.header == h.header
@@ -167,14 +172,8 @@ fn restore(f: &mut FileDiff, d: &FileDraft, read_only: bool) -> bool {
     f.file_mode = d.file_mode;
     f.note.clone_from(&d.note);
     for (h, dh) in f.hunks.iter_mut().zip(&d.hunks) {
-        h.decision = match dh.decision {
-            Decision::Edit if read_only || f.binary => Decision::Pending,
-            other => other,
-        };
+        h.decision = dh.decision;
         h.note.clone_from(&dh.note);
-        if let (Decision::Edit, Some(e)) = (h.decision, &dh.edit) {
-            h.edit_buf.clone_from(e);
-        }
         h.comments = dh
             .comments
             .iter()
@@ -300,14 +299,9 @@ impl Drafts {
             last: None,
         };
         let store = d.load();
-        let read_only = r.source.read_only();
         let mut restored = 0;
         for (f, k) in r.files.iter_mut().zip(&d.keys) {
-            if store
-                .files
-                .get(k)
-                .is_some_and(|fd| restore(f, fd, read_only))
-            {
+            if store.files.get(k).is_some_and(|fd| restore(f, fd)) {
                 restored += 1;
             }
         }
@@ -455,6 +449,14 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_from_an_older_verdict_comes_back_undecided() {
+        let h: HunkDraft =
+            serde_json::from_str(r#"{"header":"@@ -1 +1 @@","decision":"edit","edit":"x\n"}"#)
+                .unwrap();
+        assert_eq!(h.decision, Decision::Pending);
+    }
+
+    #[test]
     fn decisions_notes_and_comments_come_back() {
         let dir = repo();
         let mut r = review(vec![file("a.txt", OLD, NEW), file("b.txt", "x\n", "y\n")]);
@@ -462,8 +464,7 @@ mod tests {
         assert_eq!(n, 0);
         r.set_decision(Decision::Reject);
         r.files[0].hunks[0].note = "no capitals".into();
-        r.files[0].hunks[1].decision = Decision::Edit;
-        r.files[0].hunks[1].edit_buf = "Q\n".into();
+        r.files[0].hunks[1].decision = Decision::Ask;
         r.files[0].hunks[1].comments.push(LineComment {
             first: 3,
             last: 4,
@@ -480,8 +481,7 @@ mod tests {
         let h = &again.files[0].hunks;
         assert_eq!(h[0].decision, Decision::Reject);
         assert_eq!(h[0].note, "no capitals");
-        assert_eq!(h[1].decision, Decision::Edit);
-        assert_eq!(h[1].edit_buf, "Q\n");
+        assert_eq!(h[1].decision, Decision::Ask);
         assert_eq!(h[1].comments[0].text, "why?");
         assert_eq!(again.files[1].hunks[0].decision, Decision::Pending);
         assert_eq!(again.general, "thanks");

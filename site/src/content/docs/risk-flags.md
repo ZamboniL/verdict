@@ -10,7 +10,7 @@ never go to the agent.
 
 Flags show at the top of their file's card, colored by severity, and files with
 flags come first in the review. `verdict pack flags` prints the flags for your
-unstaged changes without opening a review:
+unreviewed changes without opening a review:
 
 ```sh
 verdict pack flags

@@ -10,15 +10,15 @@ with `--watch` (or `-w`):
 verdict --watch
 ```
 
-Once a second, verdict hashes the files under review and checks what the index
-holds for them. When something changed, it reloads the diff. Decisions on hunks
+Once a second, verdict hashes the files under review and checks what its
+[baseline](how-it-works.md) holds for them. Staging doesn't count as a change. When something changed, it reloads the diff. Decisions on hunks
 whose lines are exactly the same as before carry over, and new or changed hunks
 come in undecided. So you can approve what's settled, comment on what isn't, and
 look at each new hunk as it arrives.
 
 A reload keeps:
 
-- each decision, edit, note and comment on a hunk whose lines didn't change;
+- each decision, note and comment on a hunk whose lines didn't change;
 - whole-file comments, folded files and the selected file;
 - your general message and the project rules you're writing.
 
@@ -33,11 +33,11 @@ Notes the agent writes with `verdict note` show up live too, with or without
 
 ## What you can watch
 
-`--watch` works for your unstaged changes and for `--staged`. Commit ranges,
+`--watch` works for a plain `verdict` and for `--staged`. Commit ranges,
 commits, stashes, pull requests and patches don't change, so verdict refuses:
 
 ```text
-verdict: --watch follows unstaged or staged changes; HEAD~1.. doesn't change
+verdict: --watch follows the working tree or staged changes; HEAD~1.. doesn't change
 ```
 
 To watch part of the repository, add paths after `--`. They're relative to the

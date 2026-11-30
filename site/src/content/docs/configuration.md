@@ -155,9 +155,10 @@ lines of output go in the feedback, if the review sends any. Other reviews, like
 
 ### `rules_file`
 
-The file that rules made with `!` are added to, relative to the repository root.
-Default `"CLAUDE.md"`. verdict adds them under a `## Review rules` heading, which
-it creates if it's missing. An empty value counts as the default.
+The file the agent is asked to add rules made with `!` to, relative to the
+repository root. Default `"CLAUDE.md"`. The feedback tells the agent to add them
+under a `## Review rules` heading, creating it if it's missing. verdict doesn't
+write the file itself. An empty value counts as the default.
 
 ### `commit_when_approved`
 
@@ -165,7 +166,7 @@ Whether to [ask the agent to commit](reviewing.md#asking-for-a-commit) on its ow
 when you approve every hunk and have nothing else to say. Default `false`.
 
 With `true`, the commit request turns on once no hunk is left undecided and the
-review has no rejection, edit, comment, question, general message or project rule.
+review has no rejection, comment, question, general message or project rule.
 It turns off again as soon as one of those appears. Pressing `o` overrides it for
 the rest of the review, in either direction.
 

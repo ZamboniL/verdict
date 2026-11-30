@@ -2,10 +2,10 @@
 //! Per-session turn tracking, so a session only reviews what *it* changed.
 //!
 //! On `UserPromptSubmit` we snapshot the working tree (content hash of every file
-//! that differs from the index, plus untracked files). On `Stop` we snapshot again
+//! that differs from the reviewed baseline, new files included). On `Stop` we snapshot again
 //! and review only files whose content changed during the turn. A session that
 //! only chatted changes nothing, so it never opens a review, even if the repo has
-//! unstaged changes from someone else.
+//! unreviewed changes from someone else.
 //!
 //! A turn lasts from a prompt to the `Stop` that ends it. `UserPromptSubmit` also
 //! fires in the middle of a turn, for prompts queued while the agent works (a
@@ -24,7 +24,8 @@ pub type Snapshot = BTreeMap<String, String>;
 
 /// The content hash of every changed file in `repo`, as the hooks record it.
 pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
-    let entries = git::changed(repo)?;
+    let base = crate::baseline::path(repo)?;
+    let entries = git::changed(repo, git::Index::File(&base))?;
     let mut snap = Snapshot::new();
     let mut present = Vec::new();
     for e in entries {

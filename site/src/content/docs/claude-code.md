@@ -32,7 +32,7 @@ feedback.
 3. When the agent finishes its turn, the review opens with the files it changed.
    The top bar shows the prompt you gave.
 
-4. Review and submit. If you didn't reject, edit, comment, ask or write anything,
+4. Review and submit. If you didn't reject, comment, ask or write anything,
    the agent finishes its turn as usual. Otherwise the agent gets your review as
    its next instruction and keeps working. When it stops again, the next review
    shows only the files it changed in response.
@@ -94,8 +94,9 @@ It tells the agent to:
   with `verdict note`;
 - answer your questions by noting the answer on the lines you asked about, so it
   shows under the question in your next review;
-- read your feedback correctly: rejected hunks are already reverted, edited hunks
-  are your version, and commented hunks are still there, unstaged.
+- read your feedback correctly: approved hunks stay as they are, and the agent
+  undoes or redoes rejected hunks and adjusts commented ones itself, since the
+  review changes nothing on disk.
 
 Pass `--no-skill` to `setup` to install only the hooks.
 

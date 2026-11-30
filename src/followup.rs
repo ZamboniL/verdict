@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 pub enum AskKind {
     Reject,
     Comment,
+    /// An edited hunk, from a review made when the reviewer could still edit.
     Edit,
     Ask,
     /// A note on the whole file.
@@ -91,7 +92,6 @@ pub fn collect(files: &[FileDiff], general: &str) -> Vec<Asked> {
                 Decision::Reject => Some(AskKind::Reject),
                 Decision::Comment if !note.is_empty() => Some(AskKind::Comment),
                 Decision::Ask => Some(AskKind::Ask),
-                Decision::Edit if !note.is_empty() => Some(AskKind::Edit),
                 _ => None,
             };
             if let Some(kind) = kind

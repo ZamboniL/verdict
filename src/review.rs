@@ -33,11 +33,9 @@ pub enum Effect {
     HunkNote(usize, usize),
     /// Ask for the whole-file note.
     FileNote(usize),
-    /// Open the hunk's editor.
-    EditHunk(usize, usize),
-    /// Binary files can't be edited or shown in full.
+    /// Binary files can't be shown in full.
     Binary,
-    /// Editing needs the working tree; this review is feedback only.
+    /// Asking for a commit needs the working tree; this review is feedback only.
     ReadOnly,
     /// Ask for the text of a line comment: file, hunk, comment index.
     LineNote(usize, usize, usize),
@@ -417,13 +415,8 @@ impl Review {
                 };
                 used[i] = true;
                 let oh = &of.hunks[i];
-                h.decision = if oh.decision == Decision::Edit && f.binary {
-                    Decision::Pending
-                } else {
-                    oh.decision
-                };
+                h.decision = oh.decision;
                 h.note.clone_from(&oh.note);
-                h.edit_buf.clone_from(&oh.edit_buf);
                 h.comments.clone_from(&oh.comments);
             }
         }
@@ -439,13 +432,6 @@ impl Review {
     /// The index of the selected hunk's file.
     pub fn cur_file(&self) -> Option<usize> {
         self.sel_pair().map(|p| p.0)
-    }
-
-    /// The selected hunk.
-    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
-    pub fn sel_hunk(&self) -> Option<&Hunk> {
-        let (fi, hi) = self.sel_pair()?;
-        self.files.get(fi)?.hunks.get(hi)
     }
 
     /// Whether the selection moved since the last call; the interface scrolls to it.
@@ -546,12 +532,6 @@ impl Review {
         let Some((fi, hi)) = self.sel_pair() else {
             return Effect::None;
         };
-        if d == Decision::Edit && self.source.read_only() {
-            return Effect::ReadOnly;
-        }
-        if self.files[fi].binary && d == Decision::Edit {
-            return Effect::Binary;
-        }
         let h = &mut self.files[fi].hunks[hi];
         h.decision = if h.decision == d {
             Decision::Pending
@@ -561,7 +541,6 @@ impl Review {
         self.dirty = true;
         match h.decision {
             Decision::Reject | Decision::Comment | Decision::Ask => Effect::HunkNote(fi, hi),
-            Decision::Edit => Effect::EditHunk(fi, hi),
             Decision::Approve => {
                 self.next_pending();
                 Effect::None
@@ -570,35 +549,12 @@ impl Review {
         }
     }
 
-    /// Back to undecided, dropping any edit.
+    /// Back to undecided.
     pub fn clear(&mut self) {
         let Some((fi, hi)) = self.sel_pair() else {
             return;
         };
-        let f = &mut self.files[fi];
-        let h = &mut f.hunks[hi];
-        h.decision = Decision::Pending;
-        h.edit_buf = f.new[h.new.clone()].concat();
-    }
-
-    /// Store an edit made outside the review (in $EDITOR). Returns false, leaving the
-    /// hunk undecided, if the text is the agent's version unchanged.
-    #[cfg_attr(not(feature = "tui"), allow(dead_code))]
-    pub fn finish_edit(&mut self, fi: usize, hi: usize, text: String) -> bool {
-        let f = &mut self.files[fi];
-        let h = &mut f.hunks[hi];
-        let orig = f.new[h.new.clone()].concat();
-        let norm = |s: &str| s.trim_end_matches(['\n', '\r']).to_owned();
-        if norm(&text) == norm(&orig) {
-            h.edit_buf = orig;
-            h.decision = Decision::Pending;
-            false
-        } else {
-            h.edit_buf = text;
-            h.decision = Decision::Edit;
-            self.dirty = true;
-            true
-        }
+        self.files[fi].hunks[hi].decision = Decision::Pending;
     }
 
     /// Whole-file actions. Approve/Reject set every hunk (doing it again clears them);
@@ -775,7 +731,7 @@ impl Review {
     }
 
     /// Comment on the picked lines: a new comment, or the one already on exactly those
-    /// lines. An undecided hunk becomes commented, so its change stays unstaged.
+    /// lines. An undecided hunk becomes commented, so its change stays under review.
     pub fn comment_lines(&mut self) -> Effect {
         let Some(l) = self.lines.take() else {
             return Effect::None;
@@ -924,21 +880,16 @@ impl Review {
     /// The review asks the agent to change, answer or remember something.
     fn has_feedback(&self) -> bool {
         let c = self.counts();
-        c.reject + c.edit + c.comment + c.ask > 0
+        c.reject + c.comment + c.ask > 0
             || !self.general.trim().is_empty()
             || self.rules.iter().any(|r| !r.trim().is_empty())
             || self.files.iter().any(|f| f.file_note().is_some())
             || diff::has_line_comments(&self.files)
     }
 
-    /// Apply every decision to the index and working tree (unless the review is
-    /// read only), add the rules to the project's rules file, and return the
-    /// feedback.
-    ///
-    /// Rules go last: the rules file may be in the review itself, and applying a
-    /// decision on it writes the whole file, which would drop rules added before.
-    /// If they can't be written then, the decisions stand and the agent is asked to
-    /// add the rules itself.
+    /// Record the approvals in the reviewed baseline (unless the review is read
+    /// only), and return the feedback. Project rules go in it too, for the agent to
+    /// add to the rules file.
     pub fn submit(&self, repo: &Path) -> Result<Submitted, String> {
         let rules: Vec<String> = self
             .rules
@@ -958,11 +909,6 @@ impl Review {
                 .collect();
             let _ = notes::update(repo, |n| n.forget(&paths));
         }
-        let rules_error = if rules.is_empty() {
-            None
-        } else {
-            crate::rules::append(repo, &self.cfg.rules_file, &rules).err()
-        };
         let failed_checks = self
             .checks
             .failed()
@@ -974,7 +920,6 @@ impl Review {
         let extra = diff::Extra {
             rules: &rules,
             rules_file: &self.cfg.rules_file,
-            rules_error,
             failed_checks,
             commit: self.wants_commit(),
         };
@@ -1070,27 +1015,19 @@ mod tests {
     }
 
     #[test]
-    fn edit_effects() {
+    fn binary_files_have_no_full_view() {
         let mut r = review();
-        assert_eq!(r.set_decision(Edit), Effect::EditHunk(0, 0));
         r.files[1].binary = true;
-        r.last();
-        assert_eq!(r.set_decision(Edit), Effect::Binary);
         assert_eq!(r.toggle_full(1), Effect::Binary);
     }
 
     #[test]
-    fn finish_edit_unchanged_goes_back_to_pending() {
+    fn clear_goes_back_to_pending() {
         let mut r = review();
-        assert!(!r.finish_edit(0, 0, "B".into())); // same text, minus the newline
-        assert_eq!(r.files[0].hunks[0].decision, Pending);
-        assert!(r.finish_edit(0, 0, "Q\n".into()));
-        assert_eq!(r.files[0].hunks[0].decision, Edit);
-        assert_eq!(r.files[0].hunks[0].edit_buf, "Q\n");
+        r.set_decision(Approve);
         r.select(0);
         r.clear();
         assert_eq!(r.files[0].hunks[0].decision, Pending);
-        assert_eq!(r.files[0].hunks[0].edit_buf, "B\n");
     }
 
     #[test]
@@ -1156,10 +1093,9 @@ mod tests {
     }
 
     #[test]
-    fn read_only_reviews_refuse_edits_and_say_so() {
+    fn read_only_reviews_say_so() {
         let mut r = review();
         r.source = Source::Staged;
-        assert_eq!(r.set_decision(Edit), Effect::ReadOnly);
         r.set_decision(Reject);
         r.files[0].hunks[0].note = "no".into();
         // Submitting doesn't touch git (this path isn't a repo at all).
@@ -1305,7 +1241,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_from_notes_are_written_and_sent() {
+    fn rules_from_notes_go_to_the_agent() {
         let dir = crate::testutil::repo("rules");
         let mut r = Review::new(vec![file("a.txt", "x\n", "y\n")], false, Source::Staged);
         r.set_decision(Reject);
@@ -1316,9 +1252,10 @@ mod tests {
         let s = r.submit(&dir).unwrap();
         let m = s.message.unwrap();
         assert!(m.contains("## New project rules"), "{m}");
-        assert!(m.contains("`AGENTS.md`"), "{m}");
-        let written = std::fs::read_to_string(dir.join("AGENTS.md")).unwrap();
-        assert_eq!(written, "## Review rules\n\n- never use y\n");
+        assert!(m.contains("Add these to `AGENTS.md`"), "{m}");
+        assert!(m.contains("- never use y\n"), "{m}");
+        // verdict doesn't write the file: the agent does.
+        assert!(!dir.join("AGENTS.md").exists());
         assert_eq!(s.asked[0].kind, crate::followup::AskKind::Reject);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1338,35 +1275,6 @@ mod tests {
         assert!(m.contains("## Questions (answer them"), "{m}");
         assert!(m.contains("**Question:** why capital B?"), "{m}");
         assert!(m.contains("1 asked about"), "{m}");
-    }
-
-    /// The rules file in the review itself, with a hunk rejected: applying the
-    /// rejection rewrites the file, and the rules must survive it.
-    #[test]
-    fn rules_survive_a_decision_on_the_rules_file() {
-        let dir = crate::testutil::repo("rules-in-review");
-        std::fs::write(dir.join("CLAUDE.md"), "# P\n").unwrap();
-        crate::testutil::git(&dir, &["add", "."]);
-        crate::testutil::git(&dir, &["commit", "-qm", "init"]);
-        std::fs::write(dir.join("CLAUDE.md"), "# P\nagent note\n").unwrap();
-        let files = diff::load(&dir, &Source::Worktree, None).unwrap();
-        let mut r = Review::new(files, false, Source::Worktree);
-        r.set_decision(Reject);
-        r.files[0].hunks[0].note = "don't edit CLAUDE.md".into();
-        r.rules = vec!["Never edit CLAUDE.md".into()];
-        let m = r.submit(&dir).unwrap().message.unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
-            "# P\n\n## Review rules\n\n- Never edit CLAUDE.md\n"
-        );
-        assert!(m.contains("The reviewer added these"), "{m}");
-
-        // A rules file that can't be written: the agent is asked to add them.
-        r.cfg.rules_file = "no/such/dir/RULES.md".into();
-        r.files[0].hunks[0].decision = Pending;
-        let m = r.submit(&dir).unwrap().message.unwrap();
-        assert!(m.contains("Add them yourself"), "{m}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

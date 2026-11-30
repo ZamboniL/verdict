@@ -42,7 +42,6 @@ struct View {
     /// The visible width of the diff area.
     view_w: f32,
     split: bool,
-    read_only: bool,
     shift: bool,
     sel: Option<(usize, usize)>,
     lines: Option<LineSel>,
@@ -188,7 +187,6 @@ impl App {
             char_w,
             view_w: 0.0,
             split: self.r.split,
-            read_only: self.r.source.read_only(),
             shift: ui.input(|i| i.modifiers.shift),
             sel: self.r.sel_pair(),
             lines: self.r.lines,
@@ -606,12 +604,9 @@ fn file_hunks(
         .map(|h| max_chars(h.lines.iter()))
         .chain(gaps.into_iter().flatten().map(|g| max_chars(g.iter())))
         .fold(0.0, f32::max);
-    let FileDiff {
-        hunks, hl, binary, ..
-    } = f;
+    let FileDiff { hunks, hl, .. } = f;
     let gap_ctx = HunkCtx {
         hl: hl.as_ref(),
-        editable: !*binary && !view.read_only,
         selected: false,
         row_h: view.row_h,
         char_w: view.char_w,
@@ -622,7 +617,6 @@ fn file_hunks(
         label: None,
         file_reason,
         focus_note: false,
-        focus_edit: false,
         split: view.split,
         gap: true,
         picked: None,
@@ -657,7 +651,6 @@ fn file_hunks(
             selected,
             label,
             focus_note: selected && std::mem::take(&mut focus.hunk_note),
-            focus_edit: selected && std::mem::take(&mut focus.hunk_edit),
             gap: false,
             picked: here.map(|l| l.range()),
             cursor: here.map(|l| l.cursor),

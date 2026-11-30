@@ -5,16 +5,19 @@ slug: docs
 
 verdict is a code review tool for changes an AI agent wrote. It shows you the
 agent's diff one hunk at a time (a hunk is one block of changed lines), and you
-approve, reject, edit, comment on or ask about each one. When you submit, verdict
-applies your decisions with git and turns the rest into a message for the agent.
+approve, reject, comment on or ask about each one. When you submit, verdict turns
+your review into a message for the agent, which makes the changes you asked for.
 
 ![verdict reviewing a change: agent notes over the hunks, a debug println rejected with a reason](images/agent-notes.png)
 
-Approving a hunk stages it, so the git index is the record of what you've
-accepted. Rejecting a hunk reverts it in your working tree and sends your reason to
-the agent. Comments and questions leave the code where it is and go to the agent
-too. Nothing on disk changes until you submit. [Reviews and the git
-index](how-it-works.md) explains this model, and most of verdict follows from it.
+verdict keeps its own record of the code you've reviewed, called the baseline, and
+each review shows what changed since. Changes the agent stages or commits stay in
+the review until you decide on them. Approving a hunk adds it to the baseline.
+Rejecting a hunk sends your reason to the agent, which undoes or redoes it, and the
+next review shows what it did. Comments and questions go to the agent too. A review
+never changes your files, git's index or your commits. [Reviews and the
+baseline](how-it-works.md) explains this model, and most of verdict follows from
+it.
 
 With the Claude Code hooks set up, verdict opens on its own when the agent finishes
 a turn. It shows only the files that session changed, next to the prompt you gave

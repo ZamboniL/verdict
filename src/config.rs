@@ -8,7 +8,7 @@
 //! noise_defaults = true           # false: only your own patterns
 //! reasons = ["Needs a test", "Too clever: simplify"]
 //! checks = ["cargo test"]         # run when a review opens, shown with the result
-//! rules_file = "CLAUDE.md"        # where "always" rules are added
+//! rules_file = "CLAUDE.md"        # where the agent adds project rules
 //! order = "risk"                  # or "path": the order git lists them in
 //! commit_when_approved = false    # true: ask for a commit when all is approved
 //! ```
@@ -34,7 +34,8 @@ pub struct ReviewConfig {
     pub reasons: Vec<String>,
     /// Shell commands run when a review of the working tree opens.
     pub checks: Vec<String>,
-    /// Where rules made from review comments are appended, relative to the repo.
+    /// Where the agent is asked to add rules made from review comments, relative
+    /// to the repo.
     pub rules_file: String,
     /// Riskiest files first (the default), or git's order.
     pub risk_order: bool,

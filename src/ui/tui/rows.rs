@@ -6,7 +6,7 @@ use super::App;
 use super::theme::{decision_color, fg, pal, severity_color};
 use crate::diff::{self, Decision, FileDiff, Hunk};
 use crate::risk::Flag;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Style};
 
 pub(super) enum RowKind {
     FileHeader,
@@ -254,7 +254,7 @@ fn flag_rows(rows: &mut Rows, hi: Option<usize>, flag: &Flag) {
     }
 }
 
-/// The reason, comment or replacement under a decided hunk.
+/// The reason, comment or question under a decided hunk.
 fn decision_rows(rows: &mut Rows, hi: usize, h: &Hunk, file_reason: bool) {
     let col = decision_color(h.decision);
     let hi = Some(hi);
@@ -266,21 +266,6 @@ fn decision_rows(rows: &mut Rows, hi: usize, h: &Hunk, file_reason: bool) {
         Decision::Reject => rows.note(hi, 4, "Why: ", &h.note, col),
         Decision::Comment => rows.note(hi, 4, "Comment: ", &h.note, col),
         Decision::Ask => rows.note(hi, 4, "Question: ", &h.note, col),
-        Decision::Edit => {
-            let bold = fg(col).add_modifier(Modifier::BOLD);
-            rows.text(hi, 4, "Replaced with:".into(), bold);
-            let body = if h.edit_buf.is_empty() {
-                "(removed)"
-            } else {
-                &h.edit_buf
-            };
-            for l in body.lines() {
-                rows.text(hi, 6, l.replace('\t', "    "), fg(pal::TEXT));
-            }
-            if !h.note.trim().is_empty() {
-                rows.note(hi, 4, "Note: ", &h.note, col);
-            }
-        }
         Decision::Pending | Decision::Approve => {}
     }
 }

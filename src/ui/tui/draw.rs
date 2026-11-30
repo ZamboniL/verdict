@@ -93,7 +93,6 @@ impl App {
         for (n, label, col) in [
             (c.approve, "approved", pal::GREEN),
             (c.reject, "rejected", pal::RED),
-            (c.edit, "edited", pal::BLUE),
             (c.comment, "commented", pal::AMBER),
             (c.ask, "asked", pal::VIOLET),
             (c.pending, "pending", pal::DIM),
@@ -340,7 +339,7 @@ impl App {
     fn key_line(&self) -> Line<'static> {
         let Some(l) = self.r.lines else {
             return hint(
-                " j/k move · a/r/e/c/w hunk · A/R/C file · x clear · Enter note · ! rule · v lines · f full · s split · t turn · z noise · o commit · ? help · S submit · q quit",
+                " j/k move · a/r/c/w hunk · A/R/C file · x clear · Enter note · ! rule · v lines · f full · s split · t turn · z noise · o commit · ? help · S submit · q quit",
             );
         };
         let (a, b) = l.range();
@@ -351,7 +350,7 @@ impl App {
                 Style::new().fg(Color::Black).bg(pal::ACCENT),
             ),
             Span::styled(
-                " j/k move · J/K extend · c/Enter comment · Esc done · a/r/e hunk",
+                " j/k move · J/K extend · c/Enter comment · Esc done · a/r hunk",
                 fg(pal::DIM),
             ),
         ])
@@ -382,7 +381,6 @@ impl App {
                         format!("Extra detail for hunk{n} (optional): ")
                     }
                     Decision::Reject => format!("Why reject hunk{n}? "),
-                    Decision::Edit => format!("Why you edited hunk{n} (optional): "),
                     Decision::Ask => format!("Question about hunk{n}: "),
                     _ => format!("Comment on hunk{n}: "),
                 }

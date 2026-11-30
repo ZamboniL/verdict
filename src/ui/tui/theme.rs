@@ -71,7 +71,6 @@ pub(super) fn decision_color(d: Decision) -> Color {
         Decision::Pending => pal::DIM,
         Decision::Approve => pal::GREEN,
         Decision::Reject => pal::RED,
-        Decision::Edit => pal::BLUE,
         Decision::Comment => pal::AMBER,
         Decision::Ask => pal::VIOLET,
     }
@@ -82,7 +81,6 @@ pub(super) fn decision_label(d: Decision) -> &'static str {
         Decision::Pending => "pending",
         Decision::Approve => "approved",
         Decision::Reject => "rejected",
-        Decision::Edit => "edited",
         Decision::Comment => "commented",
         Decision::Ask => "asked",
     }

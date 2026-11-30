@@ -19,10 +19,12 @@ for a commit named `--help`.
 verdict [OPTIONS] [PATH] [-- PATH...]
 ```
 
-Reviews the unstaged changes in the repository that contains `PATH`, including
-untracked files. On submit, approved hunks are staged, rejected hunks are
-reverted, and edited hunks get your version. See [Reviews and the git
-index](how-it-works.md).
+Reviews the changes you haven't reviewed yet in the repository that contains
+`PATH`, new files included. These are the differences between verdict's baseline
+and the working tree, so changes that are staged or committed but not reviewed
+show up too. On submit, approved hunks are recorded as reviewed, and everything
+else goes to the agent as feedback. Your files and git's index don't change. See
+[Reviews and the baseline](how-it-works.md).
 
 When the Claude Code hooks have recorded sessions in this repository, verdict
 reviews the files of the session whose changes are still on disk, and sends the
@@ -39,7 +41,35 @@ verdict
 ```
 
 ```text
-verdict: no unstaged changes to review
+verdict: no unreviewed changes
+```
+
+### `verdict accept`
+
+```text
+verdict accept [PATH...]
+```
+
+Marks changes as reviewed without opening a review. verdict takes the working
+tree's version of every changed file under the given paths as reviewed, and they
+leave the review until they change again. Git's index isn't touched.
+
+Use it for changes you've checked some other way, such as your own commits. See
+[Marking changes as reviewed](how-it-works.md#marking-changes-as-reviewed).
+
+`PATH...`
+: Files or directories, relative to the current directory. Without any, verdict
+  accepts every change under the current directory.
+
+**Example**
+
+```sh
+verdict accept src/limiter.rs
+verdict
+```
+
+```text
+verdict: no unreviewed changes
 ```
 
 ### `verdict --staged`
@@ -194,8 +224,8 @@ See [Jujutsu](jujutsu.md).
   `verdict --tui > review.md`.
 
 `--watch`, `-w`
-: Follow the diff while the review is open. Only for unstaged and staged
-  changes. See [Watch mode](watch.md).
+: Follow the diff while the review is open. Only for a plain `verdict` and
+  `--staged`. See [Watch mode](watch.md).
 
 `-- PATH...`
 : Only review files under these paths, relative to the current directory. It has
@@ -207,10 +237,10 @@ See [Jujutsu](jujutsu.md).
 
 `--session ID`, `--session=ID`
 : Review this Claude Code session's changes and send the feedback to it. The start
-  of the id is enough when only one session matches. Only for unstaged changes.
+  of the id is enough when only one session matches. Only for a plain `verdict`.
 
 `--no-session`
-: Review every unstaged change and print the feedback, even when a session's
+: Review every unreviewed change and print the feedback, even when a session's
   changes are on disk.
 
 Without `--gui` or `--tui`, verdict uses `VERDICT_UI`, then `mode` in
@@ -415,7 +445,7 @@ verdict pack command COMMAND...
 verdict pack output
 ```
 
-Shows what the [language packs](language-packs.md) make of the unstaged changes,
+Shows what the [language packs](language-packs.md) make of the unreviewed changes,
 a shell command, or a check's output on stdin. Any other subcommand prints the
 help and exits with status 1.
 

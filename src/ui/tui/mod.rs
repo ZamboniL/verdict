@@ -68,7 +68,6 @@ enum State {
 
 enum Action {
     None,
-    EditHunk(usize, usize),
     EditInput,
 }
 
@@ -142,7 +141,6 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         }
         match app.handle(event::read().map_err(io)?) {
             Action::None => {}
-            Action::EditHunk(fi, hi) => app.edit_hunk(&mut tty, fi, hi),
             Action::EditInput => app.edit_input(&mut tty),
         }
     }
@@ -151,16 +149,6 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
 }
 
 impl App {
-    /// Edit hunk `hi` of file `fi` in $EDITOR.
-    fn edit_hunk(&mut self, tty: &mut Tty, fi: usize, hi: usize) {
-        let text = self.r.files[fi].hunks[hi].edit_buf.clone();
-        let ext = self.r.files[fi].ext().to_owned();
-        match run_editor(tty, &text, &ext) {
-            Ok(t) => self.finish_hunk_edit(fi, hi, t),
-            Err(e) => self.error(e),
-        }
-    }
-
     /// Move the open text box's text to $EDITOR, and save what comes back.
     fn edit_input(&mut self, tty: &mut Tty) {
         let State::Input(inp) = std::mem::replace(&mut self.state, State::Normal) else {
@@ -273,42 +261,25 @@ impl App {
         self.open_input(Target::Rules);
     }
 
-    /// Turn what the review asks for next into a text box, an editor or a message.
+    /// Turn what the review asks for next into a text box or a message.
     fn effect(&mut self, e: Effect) -> Action {
         match e {
             Effect::None => {}
             Effect::HunkNote(fi, hi) => self.open_input(Target::Hunk(fi, hi)),
             Effect::FileNote(fi) => self.open_input(Target::File(fi)),
-            Effect::EditHunk(fi, hi) => return Action::EditHunk(fi, hi),
             Effect::LineNote(fi, hi, ci) => self.open_input(Target::Line(fi, hi, ci)),
             Effect::NoLines => self.info("this hunk has no lines to comment on"),
-            Effect::Binary => self.info("binary file: it can't be edited or shown in full"),
-            Effect::ReadOnly => self.info("this review is feedback only, so hunks can't be edited"),
+            Effect::Binary => self.info("binary file: it can't be shown in full"),
+            Effect::ReadOnly => {
+                self.info("this review is feedback only: there's nothing to commit")
+            }
         }
         Action::None
     }
 
     fn set_decision(&mut self, d: Decision) -> Action {
-        // Pressing e again reopens the editor; x clears an edit.
-        if d == Decision::Edit
-            && self
-                .r
-                .sel_hunk()
-                .is_some_and(|h| h.decision == Decision::Edit)
-            && let Some((fi, hi)) = self.r.sel_pair()
-        {
-            return Action::EditHunk(fi, hi);
-        }
         let e = self.r.set_decision(d);
         self.effect(e)
-    }
-
-    fn finish_hunk_edit(&mut self, fi: usize, hi: usize, text: String) {
-        if self.r.finish_edit(fi, hi, text) {
-            self.info("edited. Enter adds a note about why");
-        } else {
-            self.info("unchanged, so the hunk is back to pending");
-        }
     }
 
     fn file_action(&mut self, d: Decision) -> Action {
@@ -325,7 +296,7 @@ impl App {
             return;
         };
         match self.r.files[fi].hunks[hi].decision {
-            Decision::Reject | Decision::Comment | Decision::Edit | Decision::Ask => {
+            Decision::Reject | Decision::Comment | Decision::Ask => {
                 self.open_input(Target::Hunk(fi, hi));
             }
             _ if self.r.files[fi].file_mode.is_some() => self.open_input(Target::File(fi)),

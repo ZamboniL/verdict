@@ -29,12 +29,10 @@ fn lines_diff(lines: &[DLine]) -> String {
 /// What else goes in the message besides the decisions.
 #[derive(Default)]
 pub struct Extra<'a> {
-    /// Rules the reviewer added to the project's rules file.
+    /// Rules the reviewer wants in the project's rules file.
     pub rules: &'a [String],
-    /// Where they went, relative to the repo.
+    /// Where they go, relative to the repo.
     pub rules_file: &'a str,
-    /// Why they couldn't be written there, if they couldn't.
-    pub rules_error: Option<String>,
     /// Checks that failed on the agent's version: command and the end of its output.
     pub failed_checks: Vec<(String, String)>,
     /// The reviewer wants the work committed. Ignored for a read-only source.
@@ -66,7 +64,7 @@ pub fn feedback_with(
         .collect();
     let read_only = source.read_only();
     let commit = extra.commit && !read_only;
-    let to_address = c.reject + c.edit + c.comment + c.ask + file_notes > 0
+    let to_address = c.reject + c.comment + c.ask + file_notes > 0
         || !general.is_empty()
         || has_line_comments(files)
         || !rules.is_empty();
@@ -78,26 +76,14 @@ pub fn feedback_with(
         let _ = writeln!(s, "## General feedback\n\n{general}\n");
     }
     if !rules.is_empty() {
-        match &extra.rules_error {
-            None => {
-                let _ = writeln!(
-                    s,
-                    "## New project rules\n\nThe reviewer added these to `{}`. Follow them \
-                     from now on, in this task and later ones:\n",
-                    extra.rules_file
-                );
-            }
-            Some(e) => {
-                let _ = writeln!(
-                    s,
-                    "## New project rules\n\nThe reviewer wants these added to `{}`, under a \
-                     \"{}\" heading, but they couldn't be written ({e}). Add them yourself, \
-                     and follow them from now on:\n",
-                    extra.rules_file,
-                    crate::rules::HEADING.trim_start_matches('#').trim()
-                );
-            }
-        }
+        let _ = writeln!(
+            s,
+            "## New project rules\n\nAdd these to `{}`, one bullet each, under a \"Review \
+             rules\" heading (create the heading at the end of the file if it isn't there, and \
+             skip any rule already listed). Follow them from now on, in this task and later \
+             ones:\n",
+            extra.rules_file
+        );
         for r in &rules {
             let _ = writeln!(
                 s,
@@ -115,12 +101,11 @@ pub fn feedback_with(
         ]
     } else {
         &[
-            ("Rejected (reverted in the working tree)", Decision::Reject),
-            ("Edited by the reviewer (already applied)", Decision::Edit),
             (
-                "Comments (kept changes are still unstaged; adjust as asked)",
-                Decision::Comment,
+                "Rejected (still in your code: undo or redo each as its reason says)",
+                Decision::Reject,
             ),
+            ("Comments (adjust as asked)", Decision::Comment),
             (QUESTIONS, Decision::Ask),
         ]
     };
@@ -137,8 +122,8 @@ pub fn feedback_with(
     }
     if !extra.failed_checks.is_empty() {
         s.push_str(
-            "## Checks that failed\n\nThe reviewer's checks ran on your version, before the \
-             decisions above were applied:\n\n",
+            "## Checks that failed\n\nThe reviewer's checks ran on your version, as the \
+             reviewer saw it:\n\n",
         );
         for (cmd, out) in &extra.failed_checks {
             let body = format!("{}\n", out.trim_end());
@@ -149,12 +134,10 @@ pub fn feedback_with(
     if commit {
         s.push_str(if to_address {
             "## Commit\n\nThe reviewer wants this work committed. Once you've addressed \
-             everything above, stage your fixes and commit all of it, the approved changes \
-             already in the index included, with a message that describes the work.\n"
+             everything above, commit all of it, with a message that describes the work.\n"
         } else {
-            "## Commit\n\nThe reviewer approved your changes and wants them committed. They \
-             are staged in the git index: commit them now, with a message that describes the \
-             work. Don't change the code.\n"
+            "## Commit\n\nThe reviewer approved your changes and wants them committed. Commit \
+             them now, with a message that describes the work. Don't change the code.\n"
         });
     }
     Some(s)
@@ -183,17 +166,16 @@ fn intro(c: &Counts, source: &git::Source) -> String {
     } else {
         s.push_str("# Code review of your changes\n\n");
         s.push_str(
-            "The reviewer went through your diff hunk by hunk. Approved hunks are now staged \
-             in the git index: keep them as they are. Rejected hunks have been reverted in the \
-             working tree. Hunks the reviewer edited already contain their version, which is \
-             staged. Address everything below.\n\n",
+            "The reviewer went through your diff hunk by hunk. The review changed nothing in \
+             your files or in git: every change it asks for is yours to make. Keep the approved \
+             hunks as they are. Undo or redo each rejected hunk as its reason says, and if you \
+             already committed it, commit the fix too. Address everything below.\n\n",
         );
         let _ = writeln!(
             s,
-            "Summary: {} approved, {} rejected, {} edited by reviewer, {} commented, {}{} not reviewed yet.\n",
+            "Summary: {} approved, {} rejected, {} commented, {}{} not reviewed yet.\n",
             c.approve,
             c.reject,
-            c.edit,
             c.comment,
             asked(c),
             c.pending
@@ -288,10 +270,15 @@ fn file_entry(
             let _ = writeln!(s, "### `{}`{scope}\n", f.path);
         }
     }
-    if want == Decision::Reject && !read_only && f.old_path.is_some() && whole {
+    if want == Decision::Reject
+        && !read_only
+        && whole
+        && let Some(from) = &f.old_path
+    {
         let _ = writeln!(
             s,
-            "The rename was reverted too: the file is back at its old path.\n"
+            "The move is rejected too: put the file back at `{from}`, unless the reason \
+             says otherwise.\n"
         );
     }
     if let Some(n) = note {
@@ -303,26 +290,16 @@ fn file_entry(
         let _ = writeln!(s, "**{label}:** {n}\n");
     }
     for &(i, h) in hunks {
-        hunk_entry(s, f, i, h, note.is_some(), want, read_only);
+        hunk_entry(s, f, i, h, note.is_some(), want);
     }
 }
 
-/// One hunk in a section: its header, its diff (and the reviewer's version for an
-/// edit), its note and its line comments. `file_note` says the file's own note
-/// already explains it.
-fn hunk_entry(
-    s: &mut String,
-    f: &FileDiff,
-    i: usize,
-    h: &Hunk,
-    file_note: bool,
-    want: Decision,
-    read_only: bool,
-) {
+/// One hunk in a section: its header, its diff, its note and its line comments.
+/// `file_note` says the file's own note already explains it.
+fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool, want: Decision) {
     let total = f.hunks.len();
     let state = match (want, h.decision) {
-        (Decision::Comment, Decision::Approve) if read_only => " (approved)",
-        (Decision::Comment, Decision::Approve) => " (approved and staged)",
+        (Decision::Comment, Decision::Approve) => " (approved)",
         (Decision::Comment, Decision::Pending) => " (not reviewed yet)",
         _ => "",
     };
@@ -333,29 +310,10 @@ fn hunk_entry(
     }
     let diff = hunk_diff(h);
     let fe = fence(&diff);
-    if want == Decision::Edit {
-        let _ = writeln!(s, "Your version:\n{fe}diff\n{diff}{fe}\n");
-        let mut body = if h.edit_buf.is_empty() {
-            "(removed)\n".to_owned()
-        } else {
-            h.edit_buf.clone()
-        };
-        if !body.ends_with('\n') {
-            body.push('\n');
-        }
-        let fe2 = fence(&body);
-        let _ = writeln!(
-            s,
-            "Replaced by the reviewer with:\n{fe2}{}\n{body}{fe2}\n",
-            f.ext()
-        );
-    } else {
-        let _ = writeln!(s, "{fe}diff\n{diff}{fe}\n");
-    }
+    let _ = writeln!(s, "{fe}diff\n{diff}{fe}\n");
     let note = h.note.trim();
     let label = match want {
         Decision::Reject => "Why it was rejected",
-        Decision::Edit => "Reviewer's note",
         Decision::Ask => "Question",
         _ => "Comment",
     };
@@ -448,10 +406,7 @@ mod tests {
             text: "not here".into(),
         });
         let m = feedback(std::slice::from_ref(&f), "", &git::Source::Worktree).unwrap();
-        assert!(
-            m.contains("Hunk 1/2 @@ -1,5 +1,5 @@ (approved and staged)"),
-            "{m}"
-        );
+        assert!(m.contains("Hunk 1/2 @@ -1,5 +1,5 @@ (approved)"), "{m}");
         assert!(m.contains("**On line 2:** nice\n```diff\n+B\n```"), "{m}");
         assert!(m.contains("**On lines 9-11:** not here"), "{m}");
         assert!(!m.contains("no reason given"), "{m}");
@@ -467,16 +422,15 @@ mod tests {
     }
 
     /// Every kind of feedback at once: a hunk rejected with a reason and one without,
-    /// an edit, a rename rejected as a whole, a whole-file comment, and line comments
+    /// a question, a rename rejected as a whole, a whole-file comment, and line comments
     /// on approved and undecided hunks.
     fn feedback_fixture() -> Vec<FileDiff> {
         let mut a = file(OLD, NEW);
         a.path = "src/a.rs".into();
         a.hunks[0].decision = Decision::Reject;
         a.hunks[0].note = "keep b lowercase".into();
-        a.hunks[1].decision = Decision::Edit;
-        a.hunks[1].edit_buf = "j\nk\nl2\nm\nn".into();
-        a.hunks[1].note = "use l2".into();
+        a.hunks[1].decision = Decision::Ask;
+        a.hunks[1].note = "why not l2?".into();
 
         let mut b = file("one\ntwo\n", "one\n2\n");
         b.path = "new/b.txt".into();
@@ -508,13 +462,19 @@ mod tests {
         vec![a, b, c, d]
     }
 
-    /// The whole message, word for word, for changes applied to git and for a
-    /// read-only review. To update after an intended change, write the new output
-    /// over the files in src/testdata/ and check the diff.
+    /// The whole message, word for word, for a review of the working tree and for a
+    /// read-only review. To update after an intended change, run this test with
+    /// VERDICT_WRITE_SNAPSHOTS=1, which writes the new output over the files in
+    /// src/testdata/, and check the diff.
     #[test]
     fn feedback_snapshots() {
         let files = feedback_fixture();
         let w = feedback(&files, " be careful ", &git::Source::Worktree).unwrap();
+        if std::env::var_os("VERDICT_WRITE_SNAPSHOTS").is_some() {
+            let r = feedback(&files, "", &git::Source::Staged).unwrap();
+            std::fs::write("src/testdata/feedback_worktree.md", &w).unwrap();
+            std::fs::write("src/testdata/feedback_read_only.md", r).unwrap();
+        }
         assert_eq!(w, include_str!("../testdata/feedback_worktree.md"));
         let r = feedback(&files, "", &git::Source::Staged).unwrap();
         assert_eq!(r, include_str!("../testdata/feedback_read_only.md"));
@@ -553,10 +513,10 @@ mod tests {
             ..Extra::default()
         };
         let files = std::slice::from_ref(&f);
-        // Alone, it makes a message: commit what's staged.
+        // Alone, it makes a message: commit the work now.
         let m = feedback_with(files, "", &git::Source::Worktree, &extra).unwrap();
         assert!(m.contains("## Commit"), "{m}");
-        assert!(m.contains("commit them now"), "{m}");
+        assert!(m.contains("Commit them now"), "{m}");
         // With feedback, commit after addressing it.
         let m = feedback_with(files, "rename it", &git::Source::Worktree, &extra).unwrap();
         assert!(m.contains("Once you've addressed everything above"), "{m}");

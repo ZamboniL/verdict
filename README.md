@@ -1,10 +1,11 @@
 # verdict
 
 verdict is a code review tool for changes an AI agent wrote. It shows the agent's
-diff one hunk at a time, and you approve, reject, edit, comment on or ask about
-each one. Approving a hunk stages it, so the git index is the record of what
-you've accepted. Rejecting a hunk reverts it in your working tree. Everything you
-wrote becomes one message for the agent.
+diff one hunk at a time, and you approve, reject, comment on or ask about each one.
+verdict keeps its own record of what you've reviewed, so changes the agent stages
+or commits stay in the review until you decide on them. A review never changes your
+files or git: everything you wrote becomes one message for the agent, which makes
+the changes, and the next review shows whether it did.
 
 With Claude Code, verdict opens on its own when the agent finishes a turn, shows
 only the files that session changed, and sends your review back as the agent's
@@ -25,7 +26,7 @@ Then connect it to Claude Code:
 verdict setup
 ```
 
-Or run `verdict` in any git repository with unstaged changes to review them by
+Or run `verdict` in any git repository with uncommitted changes to review them by
 hand.
 
 ## Documentation

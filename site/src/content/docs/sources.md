@@ -3,10 +3,10 @@ title: "Commits, ranges and stashes"
 slug: docs/sources
 ---
 
-Besides your unstaged changes, verdict reviews anything git can diff. These
+Besides the changes you haven't reviewed yet, verdict reviews anything git can diff. These
 reviews are feedback only: you decide on hunks and write comments as usual, but
 submitting only builds the [feedback message](feedback.md#feedback-only-reviews).
-Nothing in git changes, and you can't edit hunks.
+Submitting builds the feedback message and records no approvals.
 
 | Command | Reviews |
 |---|---|

@@ -25,9 +25,11 @@ Go through these in order:
 
 ## The review is empty, or a change is missing
 
-- Staged changes don't show in a plain `verdict`, because the index holds what
-  you've approved. Run `verdict --staged` to review them, or `git restore --staged
-  PATH` to unstage them. See [Reviews and the git index](how-it-works.md).
+- A plain `verdict` only shows changes you haven't reviewed. A change you
+  approved, or marked reviewed with `verdict accept`, stays out until it changes
+  again. Changes that were staged before verdict first ran in the repository
+  count as reviewed too. `verdict --staged` reviews everything staged. See
+  [Reviews and the baseline](how-it-works.md).
 - After a Claude Code session, `verdict` only shows the files that session
   changed. `verdict --no-session` shows every change.
 - `-- PATH...` only shows files under those paths, relative to the current

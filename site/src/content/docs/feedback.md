@@ -28,15 +28,15 @@ about the refill rule, added a line comment to it, and left a general message:
 ````markdown
 # Code review of your changes
 
-The reviewer went through your diff hunk by hunk. Approved hunks are now staged in the git index: keep them as they are. Rejected hunks have been reverted in the working tree. Hunks the reviewer edited already contain their version, which is staged. Address everything below.
+The reviewer went through your diff hunk by hunk. The review changed nothing in your files or in git: every change it asks for is yours to make. Keep the approved hunks as they are. Undo or redo each rejected hunk as its reason says, and if you already committed it, commit the fix too. Address everything below.
 
-Summary: 1 approved, 1 rejected, 0 edited by reviewer, 0 commented, 1 asked about, 0 not reviewed yet.
+Summary: 1 approved, 1 rejected, 0 commented, 1 asked about, 0 not reviewed yet.
 
 ## General feedback
 
 Add a test for the proportional refill.
 
-## Rejected (reverted in the working tree)
+## Rejected (still in your code: undo or redo each as its reason says)
 
 ### `src/limiter.rs` (1 of 2 hunks)
 
@@ -98,22 +98,18 @@ empty:
   the bottom of the window).
 
 `## New project rules`
-: The rules you made with `!`, which verdict added to `CLAUDE.md` (or your
-  `rules_file`). The agent is told to follow them from now on. If verdict couldn't
-  write the file, this section asks the agent to add the rules itself.
+: The rules you made with `!`. The agent is asked to add them to `CLAUDE.md` (or
+  your `rules_file`) under a "Review rules" heading, and to follow them from now
+  on.
 
-`## Rejected (reverted in the working tree)`
-: Each rejected hunk, with your reason. A rejected hunk with no reason gets
+`## Rejected (still in your code: undo or redo each as its reason says)`
+: Each rejected hunk, with your reason. The agent makes the change itself. A rejected hunk with no reason gets
   "(no reason given; reconsider the approach)". A file you rejected as a whole
   shows your reason once, as "Why the file was rejected".
 
-`## Edited by the reviewer (already applied)`
-: Each hunk you edited: the agent's version, then "Replaced by the reviewer
-  with:" and yours, plus your note if you wrote one.
-
-`## Comments (kept changes are still unstaged; adjust as asked)`
+`## Comments (adjust as asked)`
 : Hunks you commented on, whole-file comments, and line comments on hunks you
-  approved or left undecided. Those hunks are marked "(approved and staged)" or
+  approved or left undecided. Those hunks are marked "(approved)" or
   "(not reviewed yet)".
 
 `## Questions (...)`
@@ -129,9 +125,8 @@ empty:
 
 `## Commit`
 : Added when you pressed `o`. With nothing else in the message, it tells the
-  agent to commit the staged changes now and leave the code alone. Otherwise it
-  tells the agent to address everything above first, then stage its fixes and
-  commit all of the work.
+  agent to commit the work now and leave the code alone. Otherwise it tells the
+  agent to address everything above first, then commit all of the work.
 
 Every hunk is headed by its file, how much of the file the section covers (such as
 `(1 of 2 hunks)` or `(whole file)`), its number and its `@@` line. A line comment
@@ -139,8 +134,8 @@ quotes the lines it's about, as in the example above.
 
 ## Feedback-only reviews
 
-A review of anything other than your working tree changes nothing in git, and its
-message says so. It starts with `# Code review of` and what you reviewed, such as
+A review of anything other than your working tree records no approvals, and its
+message says it's feedback only. It starts with `# Code review of` and what you reviewed, such as
 `# Code review of staged changes`, `# Code review of HEAD~3..` or
 `# Code review of a patch from stdin`:
 
@@ -152,8 +147,7 @@ The reviewer went through this diff hunk by hunk. Nothing was changed in git: th
 Summary: 0 approved, 1 rejected, 0 commented, 1 not reviewed.
 ```
 
-Its sections are named `## Rejected`, `## Comments` and `## Questions`, and there's
-no edited section, since you can't edit hunks in these reviews.
+Its sections are named `## Rejected`, `## Comments` and `## Questions`.
 
 For a pull request, `verdict pr N --post` also posts the review to GitHub. See
 [Pull requests](pull-requests.md#post-the-review-to-github).

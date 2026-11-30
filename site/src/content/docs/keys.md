@@ -24,9 +24,8 @@ in the terminal shows the key list. On macOS, `Cmd` works in place of `Ctrl`.
 
 | Key | Does | Where |
 |---|---|---|
-| `a` | approve the hunk (stage it) | |
-| `r` | reject the hunk (revert it) and give a reason | |
-| `e` | edit the hunk | |
+| `a` | approve the hunk | |
+| `r` | reject the hunk and give a reason | |
 | `c` | comment on the hunk | |
 | `w` | ask about the hunk: the agent answers, and the code stays | |
 | `x` | clear the hunk's decision | |

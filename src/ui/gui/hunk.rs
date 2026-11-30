@@ -2,20 +2,18 @@
 //! One hunk: its header with the decision buttons, its rows with line comments
 //! under them, and the note or editor its decision asks for.
 
-use super::code::{editor_job, rows_ui};
+use super::code::rows_ui;
 use super::icons::{self, Icon};
 use super::theme::{decision_color, pal, tint};
 use super::widgets::{
     Look, beside_icon, decision_button, icon_button, info_line, note_box, reason_chips,
 };
 use crate::diff::{self, Decision, FileHl, Hunk};
-use eframe::egui::{self, Align, FontId, Rect, RichText, Sense, Stroke, TextEdit, UiBuilder, vec2};
+use eframe::egui::{self, Align, FontId, Rect, RichText, Sense, Stroke, UiBuilder, vec2};
 
 #[derive(Clone)]
 pub(super) struct HunkCtx<'a> {
     pub hl: Option<&'a FileHl>,
-    /// The Edit button works: not a binary file, not a read-only review.
-    pub editable: bool,
     pub selected: bool,
     pub row_h: f32,
     pub char_w: f32,
@@ -31,7 +29,6 @@ pub(super) struct HunkCtx<'a> {
     /// The file is rejected as a whole, so its reason covers this hunk.
     pub file_reason: bool,
     pub focus_note: bool,
-    pub focus_edit: bool,
     /// Side-by-side: old on the left, new on the right.
     pub split: bool,
     /// Unchanged code between hunks (full-file view): drawn quieter.
@@ -206,7 +203,6 @@ fn hunk_header(ui: &mut egui::Ui, h: &Hunk, c: &HunkCtx, action: &mut Option<Dec
                             "w",
                             true,
                         ),
-                        (Decision::Edit, "Edit this hunk", "e", c.editable),
                         (Decision::Reject, "Reject this hunk", "r", true),
                         (Decision::Approve, "Approve this hunk", "a", true),
                     ] {
@@ -313,45 +309,9 @@ fn hunk_note(ui: &mut egui::Ui, h: &mut Hunk, c: &HunkCtx) {
                         r.request_focus();
                     }
                 }
-                Decision::Edit => {
-                    let tip = "Your replacement for the + lines";
-                    beside_icon(ui, icon, col, tip, |ui| {
-                        let r = edit_box(ui, h, c);
-                        if c.focus_edit {
-                            r.request_focus();
-                        }
-                        ui.add_space(2.0);
-                        note_box(ui, &mut h.note, "Optional: why you changed it", col, 1);
-                    });
-                }
                 Decision::Pending | Decision::Approve => {}
             }
         });
-}
-
-/// The highlighted code editor for an edited hunk's replacement.
-fn edit_box(ui: &mut egui::Ui, h: &mut Hunk, c: &HunkCtx) -> egui::Response {
-    let syn_name = c.hl.map(|hl| hl.lang.clone());
-    let mono = c.mono.clone();
-    let mut layouter = move |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-        let mut job = editor_job(buf.as_str(), syn_name.as_deref(), &mono);
-        job.wrap.max_width = wrap;
-        ui.painter().layout_job(job)
-    };
-    let frame = egui::Frame::new()
-        .fill(pal::BG)
-        .stroke(Stroke::new(1.0, tint(pal::BG, pal::BLUE, 0.4)))
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(10, 7));
-    ui.add(
-        TextEdit::multiline(&mut h.edit_buf)
-            .code_editor()
-            .layouter(&mut layouter)
-            .desired_rows(h.new.len().clamp(3, 30))
-            .desired_width(f32::INFINITY)
-            .lock_focus(true)
-            .frame(frame),
-    )
 }
 
 /// The header's background (into `bg_idx`, a shape added before the hunk so it's

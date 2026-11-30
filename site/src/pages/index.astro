@@ -36,10 +36,11 @@ const sources = [
 
 const feedback = `<span class="c-head"># Code review of your changes</span>
 
-Summary: 1 approved, 1 rejected, 0 edited by reviewer,
-0 commented, 1 asked about, 0 not reviewed yet.
+Summary: 1 approved, 1 rejected, 0 commented,
+1 asked about, 0 not reviewed yet.
 
-<span class="c-head">## Rejected (reverted in the working tree)</span>
+<span class="c-head">## Rejected (still in your code: undo or redo
+each as its reason says)</span>
 
 <span class="c-head">### \`src/limiter.rs\` (1 of 2 hunks)</span>
 
@@ -58,7 +59,6 @@ use the tracing crate if you need logs here.
 Duration itself?`;
 
 const compare = [
-	['Decisions change git', 'stage, revert, edit', 'notes only', '—'],
 	['Feedback reaches the agent by itself', 'hooks, resume, queue', 'agent polls a session', '—'],
 	['Agent notes on hunks', "live, Hunk's format too", 'live', '—'],
 	["Checks on the agent's work", 'tests, risk flags, scope', '—', '—'],
@@ -71,7 +71,7 @@ const compare = [
 
 <Site
 	title="verdict: review AI-written code, hunk by hunk"
-	description="verdict opens when your coding agent finishes a turn. Approve, reject, edit or ask about each hunk. Decisions are real git operations, and your review becomes the agent's next instruction."
+	description="verdict opens when your coding agent finishes a turn. Approve, reject, comment on or ask about each hunk, and your review becomes the agent's next instruction."
 >
 	<!-- Hero -->
 	<section class="hero">
@@ -88,9 +88,9 @@ const compare = [
 				<span class="grad">hunk by hunk.</span>
 			</h1>
 			<p class="lede">
-				verdict opens when your coding agent finishes a turn. Approve, reject, edit or ask about each
-				hunk. Your decisions are real git operations, and your review goes back to the session that
-				wrote the code as its next instruction.
+				verdict opens when your coding agent finishes a turn. Approve, reject, comment on or ask about
+				each hunk. Your review goes back to the session that wrote the code as its next instruction,
+				and the agent makes every change you asked for.
 			</p>
 			<div class="cta">
 				<a class="btn btn-solid" href={docs('install')}>Get started <span aria-hidden="true">→</span></a>
@@ -170,13 +170,12 @@ const compare = [
 					<span class="step">03</span>
 					<h3>You decide</h3>
 					<p>
-						Approve stages. Reject reverts. Edit applies your version. Nothing touches disk until
-						you submit.
+						Approve, reject, comment or ask. The review never touches your files or git: the agent
+						makes every change you ask for.
 					</p>
 					<div class="mini mini-keys">
 						<span class="k k-green">✓ approve</span>
 						<span class="k k-red">✕ reject</span>
-						<span class="k k-blue">✎ edit</span>
 						<span class="k k-violet">? ask</span>
 						<span class="k k-amber">✉ comment</span>
 					</div>
@@ -208,8 +207,9 @@ Summary: 1 approved, 1 rejected,
 					which line you meant.
 				</p>
 				<p>
-					Approved hunks are already staged. Rejected ones are already reverted. If you only
-					approved, there's no message, and the agent finishes its turn.
+					The agent undoes what you rejected and adjusts what you commented on, and the next review
+					shows what it did. If you only approved, there's no message, and the agent finishes its
+					turn.
 				</p>
 				<a class="more" href={docs('feedback')}>See the full message format →</a>
 			</div>
@@ -262,15 +262,16 @@ Summary: 1 approved, 1 rejected,
 				</article>
 
 				<article class="card">
-					<h3>Decisions are git</h3>
+					<h3>Its own record of what you reviewed</h3>
 					<p>
-						The index is the approved state. No database, and an unsubmitted review survives a crash.
+						Approvals go into a baseline only verdict writes, so the agent's <code>git add</code> and
+						<code>git commit</code> can't sneak a change past you.
 					</p>
-					<pre class="mini mini-term"><code><span class="c-dim">$</span> git diff --cached
-<span class="c-dim"># everything you approved</span>
-<span class="c-dim">$</span> git diff
-<span class="c-dim"># everything still in review</span></code></pre>
-					<a class="more" href={docs('how-it-works')}>Reviews and the git index →</a>
+					<pre class="mini mini-term"><code><span class="c-dim">$</span> git diff refs/verdict/baseline
+<span class="c-dim"># everything still in review</span>
+<span class="c-dim">$</span> verdict accept src/
+<span class="c-dim"># mark changes reviewed by hand</span></code></pre>
+					<a class="more" href={docs('how-it-works')}>Reviews and the baseline →</a>
 				</article>
 
 				<article class="card">

@@ -75,7 +75,6 @@ pub(super) fn decision_color(d: Decision) -> Color32 {
         Decision::Pending => pal::FAINT,
         Decision::Approve => pal::GREEN,
         Decision::Reject => pal::RED,
-        Decision::Edit => pal::BLUE,
         Decision::Comment => pal::AMBER,
         Decision::Ask => pal::VIOLET,
     }

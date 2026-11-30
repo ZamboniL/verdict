@@ -48,9 +48,10 @@ description: Explain your code changes to the human reviewer with `verdict note`
 # Working under verdict
 
 verdict is the reviewer's tool. When you finish a turn, it shows them your
-changes hunk by hunk. They approve (stages the hunk), reject (reverts it, with a
-reason), edit, comment, or ask a question. Their decisions come back to you as a
-message starting with "# Code review of your changes".
+changes hunk by hunk. They approve, reject (with a reason), comment, or ask a
+question. The review never changes your files or git's index: every change it
+asks for is yours to make. Their decisions come back to you as a message starting
+with "# Code review of your changes".
 
 ## Explain what isn't obvious
 
@@ -78,15 +79,16 @@ verdict note --summary "Proportional refill, plus tracing for the next step."
 
 ## When the review comes back
 
-- **Rejected** hunks are already reverted. Redo them as the reason says; don't
-  reapply the old version.
-- **Edited** hunks are the reviewer's version, already applied. Keep it.
-- **Comments**: the change is still there, unstaged. Adjust as asked.
+- **Approved** hunks are done. Leave them as they are.
+- **Rejected** hunks are still in your code. Undo or redo each one as its reason
+  says. If you already committed one, commit the fix too.
+- **Comments**: adjust as asked.
 - **Questions**: answer in your reply, and also put the answer on the question's
   lines with `verdict note PATH:LINE "answer"`, so it shows right under the
   question in the next review. Don't change the code for a question unless the
   answer shows it's wrong.
-- **New project rules** were added to CLAUDE.md. Follow them from now on.
+- **New project rules**: add them to the rules file the message names, under a
+  "Review rules" heading, and follow them from now on.
 - **Commit**: the reviewer wants the work committed. Commit once everything
   else in the review is addressed.
 

@@ -4,8 +4,8 @@
 //! - [`load`] reads the changed files from git.
 //! - [`hunks`] cuts a file's two versions into hunks and marks the words that
 //!   changed in each line.
-//! - [`apply`] carries out the decisions: approved hunks are staged, rejected ones
-//!   reverted in the working tree.
+//! - [`apply`] records the approvals in the reviewed baseline. Nothing else in git
+//!   or the working tree changes.
 //! - [`feedback`] writes the message handed back to the agent.
 
 mod apply;
@@ -75,7 +75,6 @@ pub enum Decision {
     Pending,
     Approve,
     Reject,
-    Edit,
     Comment,
     /// A question: the agent answers it and leaves the code alone.
     Ask,
@@ -103,7 +102,6 @@ pub struct Hunk {
     pub lines: Vec<DLine>,
     pub decision: Decision,
     pub note: String,
-    pub edit_buf: String,
     /// Comments on single lines or line ranges, kept in the order they were added.
     pub comments: Vec<LineComment>,
 }
@@ -121,7 +119,6 @@ impl Hunk {
             lines: vec![DLine::new(Kind::Ctx, None, None, text)],
             decision: Decision::Pending,
             note: String::new(),
-            edit_buf: String::new(),
             comments: Vec::new(),
         }
     }
@@ -256,7 +253,6 @@ pub struct Counts {
     pub pending: usize,
     pub approve: usize,
     pub reject: usize,
-    pub edit: usize,
     pub comment: usize,
     pub ask: usize,
 }
@@ -270,7 +266,6 @@ pub fn counts(files: &[FileDiff]) -> Counts {
             Decision::Pending => c.pending += 1,
             Decision::Approve => c.approve += 1,
             Decision::Reject => c.reject += 1,
-            Decision::Edit => c.edit += 1,
             Decision::Comment => c.comment += 1,
             Decision::Ask => c.ask += 1,
         }

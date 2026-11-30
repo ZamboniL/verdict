@@ -5,7 +5,7 @@ slug: docs/quick-start
 
 This walk-through reviews a small change by hand, without any agent connected. It
 uses a repository where someone added a dependency, a debug `println!` and a new
-refill rule to a rate limiter. Any repository with unstaged changes works the same
+refill rule to a rate limiter. Any repository with uncommitted changes works the same
 way.
 
 1. Check what's changed:
@@ -19,8 +19,9 @@ way.
     M src/limiter.rs
    ```
 
-   verdict reviews the changes git hasn't staged yet, so both files show up. New
-   files that git doesn't track yet show up too.
+   verdict reviews every change you haven't reviewed yet, so both files show up.
+   New files that git doesn't track yet show up too. The first time verdict runs
+   in a repository, anything already staged counts as reviewed.
 
 2. Start the review:
 
@@ -57,20 +58,22 @@ way.
 7. Submit. In the window, press `Ctrl+Enter` or click **Submit**. In the
    terminal, press `Ctrl+S` to submit at once, or `S` to be asked first.
 
-8. Look at what happened in git:
+8. Check git:
 
    ```sh
    git status --short
    ```
 
    ```text
-   M  Cargo.toml
+    M Cargo.toml
     M src/limiter.rs
    ```
 
-   `Cargo.toml` is staged, because you approved it. The `println!` line is gone
-   from `src/limiter.rs`, because you rejected it. The refill rule is still there,
-   unstaged, waiting for the agent's answer.
+   Nothing changed. A review never touches your files or git's index. verdict
+   recorded your approval of `Cargo.toml` in its own baseline, so the next
+   `verdict` won't show it again. The `println!` line and the refill rule are
+   still in `src/limiter.rs`, waiting for the agent: it removes the line you
+   rejected and answers your question.
 
 9. Read the feedback. verdict printed it when it closed, and saved a copy in
    `.git/verdict-feedback.md`. It starts like this:
@@ -78,9 +81,9 @@ way.
    ```text
    # Code review of your changes
 
-   The reviewer went through your diff hunk by hunk. Approved hunks are now staged in the git index: keep them as they are. Rejected hunks have been reverted in the working tree. Hunks the reviewer edited already contain their version, which is staged. Address everything below.
+   The reviewer went through your diff hunk by hunk. The review changed nothing in your files or in git: every change it asks for is yours to make. Keep the approved hunks as they are. Undo or redo each rejected hunk as its reason says, and if you already committed it, commit the fix too. Address everything below.
 
-   Summary: 1 approved, 1 rejected, 0 edited by reviewer, 0 commented, 1 asked about, 0 not reviewed yet.
+   Summary: 1 approved, 1 rejected, 0 commented, 1 asked about, 0 not reviewed yet.
    ```
 
    Paste it into whichever agent made the change. [What the agent

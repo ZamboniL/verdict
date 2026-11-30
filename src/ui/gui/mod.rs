@@ -132,8 +132,6 @@ struct Focus {
     scroll_to_sel: bool,
     /// The selected hunk's note.
     hunk_note: bool,
-    /// The selected hunk's editor.
-    hunk_edit: bool,
     /// This file's note.
     file_note: Option<usize>,
     /// This line comment's text box: file, hunk, comment.
@@ -173,19 +171,16 @@ impl App {
         }
     }
 
-    /// Focus the text box or editor the review asks for next.
+    /// Focus the text box the review asks for next.
     fn effect(&mut self, e: Effect) {
         match e {
             Effect::HunkNote(..) => self.focus.hunk_note = true,
-            Effect::EditHunk(..) => self.focus.hunk_edit = true,
             Effect::FileNote(fi) => self.focus.file_note = Some(fi),
             Effect::LineNote(fi, hi, ci) => self.focus.line = Some((fi, hi, ci)),
             Effect::NoLines => self.notice = Some("This hunk has no lines to comment on.".into()),
             Effect::Binary => {
-                self.notice = Some(
-                    "Binary file: it can't be edited, shown in full or commented on by line."
-                        .into(),
-                );
+                self.notice =
+                    Some("Binary file: it can't be shown in full or commented on by line.".into());
             }
             Effect::None | Effect::ReadOnly => {}
         }

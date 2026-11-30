@@ -14,7 +14,7 @@ verdict pack: what the language packs make of a change, a command or an output
 
 USAGE:
   verdict pack flags [PATH]
-      The flags a review would raise on the unstaged changes of the repo holding
+      The flags a review would raise on the unreviewed changes of the repo holding
       PATH (default .), one per line: the file, a tab, the flag (escape_hatch,
       test_removed, ...). A file with no flags prints nothing.
   verdict pack command COMMAND...
@@ -68,7 +68,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// `path<TAB>flag` for each flag on the unstaged changes of the repo holding `path`,
+/// `path<TAB>flag` for each flag on the unreviewed changes of the repo holding `path`,
 /// analyzed as a review of them would be.
 fn flags(path: &Path) -> Result<Vec<String>, String> {
     let repo = git::toplevel(path)

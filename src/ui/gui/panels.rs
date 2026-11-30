@@ -39,8 +39,8 @@ impl App {
                 ui.add_space(4.0);
                 icon_pill(ui, Some(Icon::Eye), &self.r.source.describe(), pal::ACCENT)
                     .on_hover_text(
-                        "Feedback only: nothing in git changes when you submit, \
-                         and hunks can't be edited",
+                        "Feedback only: submitting builds the message and \
+                         records no approvals",
                     );
             }
             ui.add_space(18.0);
@@ -54,8 +54,8 @@ impl App {
             )
             .on_hover_text(format!(
                 "{decided} of {} hunks decided\n\
-                 {} approved · {} rejected · {} edited · {} commented · {} pending",
-                c.total, c.approve, c.reject, c.edit, c.comment, c.pending
+                 {} approved · {} rejected · {} commented · {} pending",
+                c.total, c.approve, c.reject, c.comment, c.pending
             ));
             ui.add_space(6.0);
             line_stats(ui, self.r.line_stats(), 12.0);
@@ -314,7 +314,7 @@ impl App {
                     ui,
                     Icon::Rule,
                     &format!(
-                        "Add a project rule to {}, from the selected note",
+                        "Ask the agent to add a project rule to {}, from the selected note",
                         self.r.cfg.rules_file
                     ),
                     Some("!"),
@@ -338,7 +338,8 @@ impl App {
         });
     }
 
-    /// The rules being added to the project's rules file, each editable.
+    /// The rules the agent will be asked to add to the project's rules file, each
+    /// editable.
     fn rules_editor(&mut self, ui: &mut egui::Ui) {
         if self.r.rules.is_empty() {
             return;

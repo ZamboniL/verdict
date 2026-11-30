@@ -79,7 +79,7 @@ impl Owner {
     }
 
     /// Record `files` as left in `snap`: the content each is in now, or forgotten
-    /// when it's no longer changed (fully approved, or reverted).
+    /// when it's no longer changed (fully approved, or undone).
     pub fn track<'a>(&mut self, files: impl IntoIterator<Item = &'a String>, snap: &Snapshot) {
         for f in files {
             match snap.get(f) {

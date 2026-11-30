@@ -22,13 +22,6 @@ pub enum Error {
     /// Something git said that we can't use, or input that isn't valid, such as a
     /// range that isn't one.
     Invalid(String),
-    /// Submitting stopped partway: the index was updated and the working tree was
-    /// changed for `done` but not for `left`.
-    Partial {
-        err: Box<Error>,
-        done: Vec<String>,
-        left: Vec<String>,
-    },
 }
 
 impl std::fmt::Display for Error {
@@ -38,13 +31,6 @@ impl std::fmt::Display for Error {
             Error::Git { args, stderr } => write!(f, "git {args}: {stderr}"),
             Error::Io { path, err } => write!(f, "{path}: {err}"),
             Error::Invalid(m) => f.write_str(m),
-            Error::Partial { err, done, left } => {
-                write!(f, "{err}\nThe index was updated. ")?;
-                if !done.is_empty() {
-                    write!(f, "The working tree was changed for {}; ", done.join(", "))?;
-                }
-                write!(f, "not yet for {}.", left.join(", "))
-            }
         }
     }
 }
@@ -67,9 +53,21 @@ impl Error {
     }
 }
 
-fn git(repo: &Path) -> Command {
+/// Which index file a git command reads and writes.
+#[derive(Clone, Copy, Debug)]
+pub enum Index<'a> {
+    /// The repository's own index: what `git add` stages.
+    Git,
+    /// Another index file: verdict's reviewed baseline (see `baseline.rs`).
+    File(&'a Path),
+}
+
+fn git_in(repo: &Path, index: Index) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(repo);
+    if let Index::File(f) = index {
+        c.env("GIT_INDEX_FILE", f);
+    }
     // No optional locks: `git status` would otherwise rewrite the index to refresh
     // its stat data, holding index.lock while it does. Watch mode runs it every
     // second, and the agent's own `git add` or `git commit` would then fail on
@@ -91,7 +89,15 @@ fn check(args: &[&str], out: std::process::Output) -> Result<Vec<u8>> {
 
 /// Run `git ARGS` in `repo` and return its stdout, or an error with its stderr.
 pub fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = git(repo).args(args).output().map_err(Error::Spawn)?;
+    run_in(repo, Index::Git, args)
+}
+
+/// [`run`], with `index` as the index.
+pub fn run_in(repo: &Path, index: Index, args: &[&str]) -> Result<Vec<u8>> {
+    let out = git_in(repo, index)
+        .args(args)
+        .output()
+        .map_err(Error::Spawn)?;
     check(args, out)
 }
 
@@ -99,7 +105,12 @@ pub fn run(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// the output is read: git may fill the stdout pipe before it has read all of its
 /// input, and writing everything first would then wait on it forever.
 pub fn run_stdin(repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
-    let mut child = git(repo)
+    run_stdin_in(repo, Index::Git, args, input)
+}
+
+/// [`run_stdin`], with `index` as the index.
+fn run_stdin_in(repo: &Path, index: Index, args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+    let mut child = git_in(repo, index)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -197,19 +208,30 @@ fn arg_chunks<'a>(paths: &'a [&'a str]) -> impl Iterator<Item = &'a [&'a str]> {
     })
 }
 
-/// The entries for `paths` in `rev` ("" is the index), in a few git calls however
-/// many paths there are. Paths that aren't there are left out.
-pub fn items(repo: &Path, rev: &str, paths: &[&str]) -> Result<HashMap<String, Item>> {
+/// Where to read a file's version from: an index or a commit.
+#[derive(Clone, Copy, Debug)]
+pub enum Rev<'a> {
+    Index(Index<'a>),
+    /// A commit or tree.
+    Tree(&'a str),
+}
+
+/// The entries for `paths` in `rev`, in a few git calls however many paths there
+/// are. Paths that aren't there are left out.
+pub fn items(repo: &Path, rev: Rev, paths: &[&str]) -> Result<HashMap<String, Item>> {
     let mut found = HashMap::new();
+    let (index, tree) = match rev {
+        Rev::Index(i) => (i, None),
+        Rev::Tree(t) => (Index::Git, Some(t)),
+    };
     for chunk in arg_chunks(paths) {
         let mut args = vec!["--literal-pathspecs"];
-        if rev.is_empty() {
-            args.extend(["ls-files", "--stage", "-z", "--"]);
-        } else {
-            args.extend(["ls-tree", "-r", "-z", "--full-tree", rev, "--"]);
+        match tree {
+            None => args.extend(["ls-files", "--stage", "-z", "--"]),
+            Some(t) => args.extend(["ls-tree", "-r", "-z", "--full-tree", t, "--"]),
         }
         args.extend_from_slice(chunk);
-        let out = run(repo, &args)?;
+        let out = run_in(repo, index, &args)?;
         for rec in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
             // ls-files: "<mode> <oid> <stage>\t<path>"; ls-tree: "<mode> <type> <oid>\t<path>".
             let rec = String::from_utf8_lossy(rec);
@@ -218,7 +240,7 @@ pub fn items(repo: &Path, rev: &str, paths: &[&str]) -> Result<HashMap<String, I
             };
             let f: Vec<&str> = meta.split(' ').collect();
             // The index lists mode, oid and stage; a tree lists mode, type and oid.
-            let ((true, [mode, oid, _]) | (false, [mode, _, oid])) = (rev.is_empty(), f.as_slice())
+            let ((true, [mode, oid, _]) | (false, [mode, _, oid])) = (tree.is_none(), f.as_slice())
             else {
                 continue;
             };
@@ -299,10 +321,11 @@ pub struct Entry {
     pub status: Status,
 }
 
-/// Files whose working-tree content differs from the index (plus untracked files).
-pub fn changed(repo: &Path) -> Result<Vec<Entry>> {
-    let out = run(
+/// Files whose working-tree content differs from `index` (plus files not in it).
+pub fn changed(repo: &Path, index: Index) -> Result<Vec<Entry>> {
+    let out = run_in(
         repo,
+        index,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
     let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
@@ -330,7 +353,8 @@ pub fn changed(repo: &Path) -> Result<Vec<Entry>> {
 /// What a review compares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// Index -> working tree, plus untracked files. Decisions are applied to git.
+    /// verdict's reviewed baseline -> working tree, new files included. Approvals
+    /// are recorded in the baseline; nothing else changes.
     Worktree,
     /// HEAD -> index. Feedback only.
     Staged,
@@ -356,19 +380,19 @@ impl Source {
     /// Short description for headers and the feedback message.
     pub fn describe(&self) -> String {
         match self {
-            Source::Worktree => "unstaged changes".into(),
+            Source::Worktree => "unreviewed changes".into(),
             Source::Staged => "staged changes".into(),
             Source::Range { label, .. } | Source::Patch { label } => label.clone(),
         }
     }
 
-    /// The old and new side as revisions for `blob` / `mode_at`: "" means the index.
-    pub fn revs(&self) -> (&str, &str) {
+    /// Where the old and new sides are read from, for the sources read from git
+    /// other than the working tree.
+    pub fn revs(&self) -> Option<(Rev<'_>, Rev<'_>)> {
         match self {
-            Source::Worktree => ("", ""),
-            Source::Staged => ("HEAD", ""),
-            Source::Range { old, new, .. } => (old, new),
-            Source::Patch { .. } => ("", ""),
+            Source::Staged => Some((Rev::Tree("HEAD"), Rev::Index(Index::Git))),
+            Source::Range { old, new, .. } => Some((Rev::Tree(old), Rev::Tree(new))),
+            Source::Worktree | Source::Patch { .. } => None,
         }
     }
 }
@@ -407,7 +431,8 @@ pub fn parse_range(repo: &Path, spec: &str) -> Result<Source> {
     })
 }
 
-/// Files that differ between the two sides of `source`.
+/// Files that differ between the two sides of `source`, other than the working
+/// tree (see [`changed`]).
 pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
     let mut args = vec![
         "diff",
@@ -418,7 +443,11 @@ pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
         "--no-ext-diff",
     ];
     match source {
-        Source::Worktree => return changed(repo),
+        Source::Worktree => {
+            return Err(Error::Invalid(
+                "the working tree is compared with the baseline".into(),
+            ));
+        }
         Source::Staged => args.push("--cached"),
         Source::Range { old, new, .. } => {
             args.push(old);
@@ -456,11 +485,6 @@ pub fn git_dir(repo: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 pub fn index_blob(repo: &Path, path: &str) -> Result<Vec<u8>> {
     run(repo, &["cat-file", "blob", &format!(":{path}")])
-}
-
-/// Mode of the path in the index.
-pub fn index_mode(repo: &Path, path: &str) -> Option<Mode> {
-    items(repo, "", &[path]).ok()?.remove(path).map(|i| i.mode)
 }
 
 /// Write `content` to the object database; return its object id. Nothing refers to
@@ -522,17 +546,8 @@ pub fn hash_files(repo: &Path, paths: &[&str], how: Hash) -> Result<Vec<String>>
     Ok(oids)
 }
 
-/// `content`, in the form git stores, as it would be checked out at `path`: with the
-/// line endings and smudge filters that apply there.
-pub fn checkout_form(repo: &Path, path: &str, content: &[u8]) -> Result<Vec<u8>> {
-    let oid = hash_object(repo, content)?;
-    run(
-        repo,
-        &["cat-file", "--filters", &format!("--path={path}"), &oid],
-    )
-}
-
 /// A change to one index entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IndexOp {
     /// Set `path` to the blob `oid`.
     Set {
@@ -544,9 +559,9 @@ pub enum IndexOp {
     Remove { path: String },
 }
 
-/// Make every change in `ops` to the index in one git call: git writes the new index
+/// Make every change in `ops` to `index` in one git call: git writes the new index
 /// only if it can make all of them.
-pub fn update_index(repo: &Path, ops: &[IndexOp]) -> Result<()> {
+pub fn update_index(repo: &Path, index: Index, ops: &[IndexOp]) -> Result<()> {
     if ops.is_empty() {
         return Ok(());
     }
@@ -570,8 +585,9 @@ pub fn update_index(repo: &Path, ops: &[IndexOp]) -> Result<()> {
         };
         input.push_str(&format!("{mode} {oid}\t{path}\0"));
     }
-    run_stdin(
+    run_stdin_in(
         repo,
+        index,
         &["update-index", "-z", "--index-info"],
         input.as_bytes(),
     )?;
@@ -601,7 +617,7 @@ mod tests {
             .unwrap();
         let index = dir.join(".git/index");
         let before = std::fs::read(&index).unwrap();
-        assert!(changed(&dir).unwrap().is_empty());
+        assert!(changed(&dir, Index::Git).unwrap().is_empty());
         assert_eq!(std::fs::read(&index).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }

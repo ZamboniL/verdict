@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 /// What changes when the diff under review does.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Print {
-    /// The changed files' content, and what the index holds for them (staging part
-    /// of a file changes its unstaged diff). Not the index's modification time:
-    /// `git status` rewrites the index without changing what's in it.
+    /// The changed files' content, and what the reviewed baseline holds for them
+    /// (a review approving part of a file changes its diff). Git's own index
+    /// doesn't matter: staging changes nothing under review.
     Worktree(crate::session::Snapshot, Vec<u8>),
     /// `git diff --cached --raw`.
     Staged(Vec<u8>),
@@ -27,9 +27,10 @@ fn print(repo: &Path, source: &Source) -> Option<Print> {
             let index = if snap.is_empty() {
                 Vec::new()
             } else {
+                let base = crate::baseline::path(repo).ok()?;
                 let mut args = vec!["ls-files", "-s", "-z", "--"];
                 args.extend(snap.keys().map(String::as_str));
-                git::run(repo, &args).ok()?
+                git::run_in(repo, git::Index::File(&base), &args).ok()?
             };
             Some(Print::Worktree(snap, index))
         }
@@ -113,7 +114,7 @@ mod tests {
     use crate::testutil::{self, git};
 
     #[test]
-    fn notices_edits_and_staging() {
+    fn notices_edits_but_not_staging() {
         let dir = testutil::repo("watch");
         std::fs::write(dir.join("a.txt"), "one\n").unwrap();
         git(&dir, &["add", "."]);
@@ -126,14 +127,14 @@ mod tests {
         assert!(w.changed(&Source::Worktree));
         w.next = Instant::now();
         assert!(!w.changed(&Source::Worktree));
-        // Staging part of the change counts.
-        std::fs::write(dir.join("a.txt"), "two\nthree\n").unwrap();
-        w.next = Instant::now();
-        assert!(w.changed(&Source::Worktree));
+        // Staging changes nothing under review; approving part of it does.
         git(&dir, &["add", "a.txt"]);
-        std::fs::write(dir.join("a.txt"), "two\nthree\nfour\n").unwrap();
+        w.next = Instant::now();
+        assert!(!w.changed(&Source::Worktree));
+        crate::baseline::accept(&dir, &[]).unwrap();
         w.next = Instant::now();
         assert!(w.changed(&Source::Worktree));
+        std::fs::write(dir.join("a.txt"), "two\nthree\n").unwrap();
         // Rate limited: a second look within the second doesn't run.
         std::fs::write(dir.join("a.txt"), "five\n").unwrap();
         assert!(!w.changed(&Source::Worktree));

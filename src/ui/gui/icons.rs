@@ -10,7 +10,6 @@ pub(super) enum Icon {
     /// Two checks: approve everything that's left.
     CheckAll,
     Cross,
-    Pencil,
     /// A speech bubble: a comment.
     Bubble,
     /// A speech bubble with dots: what the agent said.
@@ -80,16 +79,6 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
         Icon::Cross => {
             line(&[(-4.0, -4.0), (4.0, 4.0)]);
             line(&[(-4.0, 4.0), (4.0, -4.0)]);
-        }
-        Icon::Pencil => {
-            closed(&[
-                (-5.0, 5.0),
-                (-4.5, 2.0),
-                (2.5, -5.0),
-                (5.0, -2.5),
-                (-2.0, 4.5),
-            ]);
-            line(&[(0.5, -3.0), (3.0, -0.5)]);
         }
         Icon::Bubble => bubble(),
         Icon::Message => {
@@ -218,7 +207,6 @@ pub(super) fn decision(d: crate::diff::Decision) -> Icon {
     match d {
         Approve => Icon::Check,
         Reject => Icon::Cross,
-        Edit => Icon::Pencil,
         Comment => Icon::Bubble,
         Ask => Icon::Question,
         Pending => Icon::Lines,

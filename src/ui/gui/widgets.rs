@@ -272,7 +272,6 @@ pub(super) fn progress_bar(ui: &mut egui::Ui, c: &diff::Counts, width: f32) {
     let mut x = rect.left();
     for (n, col) in [
         (c.approve, pal::GREEN),
-        (c.edit, pal::BLUE),
         (c.comment, pal::AMBER),
         (c.reject, pal::RED),
     ] {

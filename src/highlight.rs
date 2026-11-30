@@ -138,7 +138,7 @@ layout = "unified"
 # Commands run when a review of your working tree opens. Failures are shown and
 # go in the feedback you send.
 # checks = ["cargo test"]
-# Where rules made with `!` are added, under a "Review rules" heading.
+# Where the agent is asked to add rules made with `!`, under a "Review rules" heading.
 # rules_file = "CLAUDE.md"
 
 [highlight]

@@ -3,22 +3,40 @@
 //! renames.
 
 use super::{FileDiff, Hunk, compute_hunks, is_binary, split_lines};
-use crate::git::{self, Mode, Status};
+use crate::git::{self, Index, Mode, Rev, Status};
 use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 use std::collections::HashMap;
 use std::path::Path;
 
 /// Load the files changed in `source`, restricted to `only` (repo-relative paths)
-/// when given. For unstaged changes the new side is the working tree; otherwise
-/// both sides are read from git.
+/// when given. For the working tree, the old side is verdict's reviewed baseline
+/// and the new side is read from disk; otherwise both sides are read from git.
 pub fn load(
     repo: &Path,
     source: &git::Source,
     only: Option<&std::collections::HashSet<String>>,
 ) -> git::Result<Vec<FileDiff>> {
     let worktree = *source == git::Source::Worktree;
-    let (old_rev, new_rev) = source.revs();
-    let entries: Vec<git::Entry> = git::changed_in(repo, source)?
+    let base = if worktree {
+        Some(crate::baseline::path(repo)?)
+    } else {
+        None
+    };
+    let (old_rev, new_rev) = match (&base, source.revs()) {
+        (Some(b), _) => (Rev::Index(Index::File(b)), Rev::Index(Index::File(b))),
+        (None, Some(r)) => r,
+        (None, None) => {
+            return Err(git::Error::Invalid(format!(
+                "{} isn't read from git",
+                source.describe()
+            )));
+        }
+    };
+    let changed = match &base {
+        Some(b) => git::changed(repo, Index::File(b))?,
+        None => git::changed_in(repo, source)?,
+    };
+    let entries: Vec<git::Entry> = changed
         .into_iter()
         .filter(|e| only.is_none_or(|o| o.contains(&e.path)))
         .collect();
@@ -37,8 +55,12 @@ pub fn load(
     } else {
         git::items(repo, new_rev, &paths(Status::Deleted))?
     };
-    let missing = |rev: &str, p: &str| {
-        let rev = if rev.is_empty() { "the index" } else { rev };
+    let missing = |rev: Rev, p: &str| {
+        let rev = match rev {
+            Rev::Index(Index::Git) => "the index",
+            Rev::Index(Index::File(_)) => "the reviewed baseline",
+            Rev::Tree(t) => t,
+        };
         git::Error::Invalid(format!("{p}: not in {rev}"))
     };
 
@@ -60,7 +82,7 @@ pub fn load(
             {
                 continue; // symlinks & submodules: out of scope
             }
-            // A tracked file keeps its mode from the index; a new one gets it from disk.
+            // A tracked file keeps its mode from the baseline; a new one gets it from disk.
             let mode = old.map_or_else(|| disk_mode(meta.as_ref()), |i| i.mode);
             (meta.map(|_| New::Disk), mode)
         } else {
@@ -127,7 +149,7 @@ pub fn load(
 /// The working-tree files among `paths` that git stores differently from how they
 /// are on disk, with the form it stores: line endings converted (`core.autocrlf`,
 /// `eol` attributes) or a clean filter run (Git LFS, ...). That's the form the index
-/// side is in, so it's the one to diff against it and to stage. Files stored as they
+/// side is in, so it's the one to diff against it and to approve. Files stored as they
 /// are aren't listed: their bytes on disk are that form already.
 fn stored_forms(repo: &Path, paths: &[&str]) -> git::Result<HashMap<String, Vec<u8>>> {
     if paths.is_empty() {
@@ -403,14 +425,15 @@ mod tests {
             "{m}"
         );
 
-        // Approving stages the move.
+        // Approving approves the move.
         let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
         files[1].hunks[0].decision = Decision::Approve;
         apply(&dir, &files).unwrap();
-        assert!(git::index_blob(&dir, "old.txt").is_err());
+        use crate::baseline::tests::blob;
+        assert_eq!(blob(&dir, "old.txt"), None);
         assert_eq!(
-            git::index_blob(&dir, "sub/new.txt").unwrap(),
-            BODY.replace("four", "FOUR").as_bytes()
+            blob(&dir, "sub/new.txt").unwrap(),
+            BODY.replace("four", "FOUR")
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
