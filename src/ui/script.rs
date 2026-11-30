@@ -16,6 +16,7 @@
 //! - `{"do":"commit"}`: ask the agent to commit.
 //! - `{"do":"reload"}`: read the diff again now (Ctrl+R).
 //! - `{"do":"wait_reload","timeout_ms":N}`: wait for watch mode to reload.
+//! - `{"do":"sync"}`: write a `synced` state, once every command before it is done.
 //! - `{"do":"submit"}` or `{"do":"quit"}`.
 //!
 //! A review that gets no command for 30 seconds closes, so a broken test doesn't
@@ -209,6 +210,7 @@ pub fn run(
                 let ms = c["timeout_ms"].as_u64().unwrap_or(10_000);
                 waiting = Some(Instant::now() + Duration::from_millis(ms));
             }
+            "sync" => run.emit("synced", &review, json!({})),
             "submit" => {
                 let s = review.submit(&repo)?;
                 drafts.discard();

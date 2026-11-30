@@ -240,8 +240,17 @@ impl Review {
         writeln!(f, "{c}").unwrap();
     }
 
+    /// Wait until the review has done every command sent so far. Without it, a
+    /// file written right after a decision can reach watch mode first, and the
+    /// reload it shows doesn't have the decision yet.
+    pub fn sync(&mut self) {
+        self.send(json!({ "do": "sync" }));
+        self.expect("synced");
+    }
+
     pub fn decide(&mut self, what: &str, file: &str, hunk: usize, note: &str) {
         self.send(json!({ "do": what, "file": file, "hunk": hunk, "note": note }));
+        self.sync();
     }
 
     pub fn approve(&mut self, file: &str, hunk: usize) {
@@ -254,6 +263,7 @@ impl Review {
 
     pub fn approve_all(&mut self) {
         self.send(json!({ "do": "approve_all" }));
+        self.sync();
     }
 
     /// Submit; the feedback it sent, if any.

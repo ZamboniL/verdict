@@ -955,7 +955,8 @@ fn a_hunk_index_out_of_range_is_an_error_not_a_crash() {
     w.write("a.txt", "a2\n");
     let mut r = w.review(&[]);
     r.open().unwrap();
-    r.approve("a.txt", 5);
+    // Sent raw: `approve` waits for the review to sync, and the error comes first.
+    r.send(json!({ "do": "approve", "file": "a.txt", "hunk": 5 }));
     let v = r.next_raw();
     assert_eq!(v["event"], "error", "{v}");
     r.quit();
