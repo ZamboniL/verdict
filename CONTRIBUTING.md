@@ -42,7 +42,7 @@ cargo run -- --tui .   # the same, in the terminal
 ```
 
 To try the Claude Code hooks with your build, run `cargo install --path .` and
-then `verdict setup`. `setup` writes the full path of the binary into the hooks
+then `verdict setup --hooks`. `setup` writes the full path of the binary into the hooks
 when it isn't the `verdict` on your `PATH`.
 
 ## How the code is organized
@@ -50,7 +50,7 @@ when it isn't the `verdict` on your `PATH`.
 | Path | What it does |
 |---|---|
 | `src/main.rs` | argument parsing, the `--help` text, dispatch to a command |
-| `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `pack.rs` (`pack`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
+| `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `wizard.rs` (the questions `setup` asks in a terminal), `pack.rs` (`pack`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
 | `src/git.rs` | a thin wrapper over the `git` CLI |
 | `src/base.rs` | what the working tree is compared with: the base commit (`.git/verdict/base.json`), when it moves, and the approved versions of files (`.git/verdict/approved.json`) |
 | `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), recording approvals (`apply.rs`), the feedback message (`feedback.rs`) |

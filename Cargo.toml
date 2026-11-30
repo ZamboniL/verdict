@@ -22,6 +22,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 similar = "3.2.1"
 toml = "1.2.3"
+# Already built by eframe; edits config.toml in place for `verdict configure`.
+toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 winit = { version = "0.30", default-features = false, features = ["x11"], optional = true }
 
 [features]

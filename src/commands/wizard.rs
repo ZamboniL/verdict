@@ -1,0 +1,580 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The questions `verdict setup` asks in a terminal: the reviewer's preferences,
+//! written to config.toml, then where to add the Claude Code hooks.
+//!
+//! It edits the config in place: keys it doesn't ask about, comments and layout
+//! stay as they are, and a key is written only when its answer differs from what
+//! the config already says.
+
+use std::io::{BufRead, Write};
+use toml_edit::{DocumentMut, Item, Value};
+
+/// The preferences the wizard asks about, as config.toml spells them.
+#[derive(Clone, Debug, PartialEq)]
+struct Prefs {
+    mode: String,
+    layout: String,
+    tmux: String,
+    terminal: Vec<String>,
+    theme: String,
+    order: String,
+    checks: Vec<String>,
+    rules_file: String,
+    commit_when_approved: bool,
+}
+
+/// What the questions depend on besides the config.
+struct Ctx {
+    /// Every theme `verdict themes` lists.
+    themes: Vec<String>,
+    /// Running inside tmux, where the hook's terminal interface opens in a popup,
+    /// pane or window.
+    in_tmux: bool,
+}
+
+/// The preferences `text` (a whole config.toml) sets, with defaults for the rest.
+/// `theme` is the theme in use, which is the default when the config's is unknown.
+fn current(text: &str, theme: &str) -> Prefs {
+    let review = crate::config::parse(text);
+    let table = text.parse::<toml::Table>().unwrap_or_default();
+    let ui = table.get("ui").and_then(|u| u.as_table());
+    let ui_str = |key: &str, ok: &[&str], default: &str| {
+        let v = ui
+            .and_then(|u| u.get(key))
+            .and_then(|v| v.as_str())
+            .map(|v| v.trim().to_ascii_lowercase());
+        match v.as_deref() {
+            Some("window") if key == "mode" => "gui".to_owned(),
+            Some("terminal") if key == "mode" => "tui".to_owned(),
+            Some(v) if ok.contains(&v) => v.to_owned(),
+            _ => default.to_owned(),
+        }
+    };
+    let terminal = match ui.and_then(|u| u.get("terminal")) {
+        Some(toml::Value::String(s)) => s.split_whitespace().map(String::from).collect(),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect(),
+        _ => Vec::new(),
+    };
+    Prefs {
+        mode: ui_str("mode", &["auto", "gui", "tui"], "auto"),
+        layout: ui_str("layout", &["unified", "split", "auto"], "unified"),
+        tmux: ui_str("tmux", &["popup", "split", "window"], "popup"),
+        terminal,
+        theme: theme.to_owned(),
+        order: if review.risk_order { "risk" } else { "path" }.to_owned(),
+        checks: review.checks,
+        rules_file: review.rules_file,
+        commit_when_approved: review.commit_when_approved,
+    }
+}
+
+/// Reads answers from `input` and writes the questions to `output`.
+struct Prompt<R, W> {
+    input: R,
+    output: W,
+}
+
+/// The reader ran out (Ctrl+D) before the wizard was done.
+struct Eof;
+
+type Answer<T> = Result<T, Eof>;
+
+impl<R: BufRead, W: Write> Prompt<R, W> {
+    fn say(&mut self, text: &str) {
+        let _ = writeln!(self.output, "{text}");
+    }
+
+    /// One line of input, trimmed.
+    fn line(&mut self, prompt: &str) -> Answer<String> {
+        let _ = write!(self.output, "{prompt}");
+        let _ = self.output.flush();
+        let mut s = String::new();
+        match self.input.read_line(&mut s) {
+            Ok(0) | Err(_) => Err(Eof),
+            Ok(_) => Ok(s.trim().to_owned()),
+        }
+    }
+
+    /// Pick one of `options` (value, explanation) by number or by value.
+    fn choose(&mut self, question: &str, options: &[(&str, &str)], cur: &str) -> Answer<String> {
+        self.say(&format!("\n{question}"));
+        for (i, (v, what)) in options.iter().enumerate() {
+            self.say(&format!("  {}) {v:<8} {what}", i + 1));
+        }
+        loop {
+            let a = self.line(&format!("> [{cur}] "))?.to_ascii_lowercase();
+            if a.is_empty() {
+                return Ok(cur.to_owned());
+            }
+            if let Some((v, _)) = a
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|i| options.get(i))
+                .or_else(|| options.iter().find(|(v, _)| *v == a))
+            {
+                return Ok((*v).to_owned());
+            }
+            self.say(&format!("  Type a number from 1 to {}.", options.len()));
+        }
+    }
+
+    fn yes_no(&mut self, question: &str, cur: bool) -> Answer<bool> {
+        self.say(&format!("\n{question}"));
+        loop {
+            let a = self.line(if cur { "> [Y/n] " } else { "> [y/N] " })?;
+            match a.to_ascii_lowercase().as_str() {
+                "" => return Ok(cur),
+                "y" | "yes" => return Ok(true),
+                "n" | "no" => return Ok(false),
+                _ => self.say("  Type y or n."),
+            }
+        }
+    }
+
+    /// A free answer. Enter keeps `cur`, and `none` clears it when `clearable`.
+    fn text(&mut self, question: &str, cur: &str, clearable: bool) -> Answer<String> {
+        self.say(&format!("\n{question}"));
+        let a = self.line(&format!(
+            "> [{}] ",
+            if cur.is_empty() { "none" } else { cur }
+        ))?;
+        Ok(match a.as_str() {
+            "" => cur.to_owned(),
+            "none" if clearable => String::new(),
+            _ => a,
+        })
+    }
+
+    /// A list, one item per line, ended by an empty line. An empty first line
+    /// keeps `cur`, and `none` clears it.
+    fn list(&mut self, question: &str, cur: &[String]) -> Answer<Vec<String>> {
+        self.say(&format!("\n{question}"));
+        if cur.is_empty() {
+            self.say("  Now: none");
+        } else {
+            self.say("  Now:");
+            for c in cur {
+                self.say(&format!("    {c}"));
+            }
+        }
+        self.say("  One per line, then an empty line. Enter alone keeps them; none clears them.");
+        let mut out = Vec::new();
+        loop {
+            let a = self.line("> ")?;
+            match a.as_str() {
+                "" if out.is_empty() => return Ok(cur.to_vec()),
+                "" => return Ok(out),
+                "none" if out.is_empty() => return Ok(Vec::new()),
+                _ => out.push(a),
+            }
+        }
+    }
+
+    /// The theme, by name. `?` lists them.
+    fn theme(&mut self, cur: &str, themes: &[String]) -> Answer<String> {
+        self.say("\nWhich syntax theme? Type its name, or ? to list them.");
+        loop {
+            let a = self.line(&format!("> [{cur}] "))?;
+            if a.is_empty() {
+                return Ok(cur.to_owned());
+            }
+            if a == "?" {
+                for chunk in themes.chunks(4) {
+                    let row: Vec<String> = chunk.iter().map(|t| format!("{t:<26}")).collect();
+                    self.say(&format!("  {}", row.join("").trim_end()));
+                }
+                continue;
+            }
+            if let Some(t) = themes.iter().find(|t| t.eq_ignore_ascii_case(&a)) {
+                return Ok(t.clone());
+            }
+            self.say(&format!("  No theme called \"{a}\". Type ? to list them."));
+        }
+    }
+
+    /// Every question, in order, starting from `cur`.
+    fn ask(&mut self, cur: &Prefs, ctx: &Ctx) -> Answer<Prefs> {
+        let mut p = cur.clone();
+        let mut modes = vec![(
+            "auto",
+            "the window when there's a display, else the terminal",
+        )];
+        if cfg!(feature = "gui") {
+            modes.push(("gui", "the native window"));
+        }
+        if cfg!(feature = "tui") {
+            modes.push(("tui", "the terminal"));
+        }
+        p.mode = self.choose("Which interface should reviews open in?", &modes, &p.mode)?;
+        p.layout = self.choose(
+            "How should hunks be drawn when a review opens? (s switches while you review)",
+            &[
+                ("unified", "one column, removed and added lines interleaved"),
+                ("split", "the old and new versions side by side"),
+                ("auto", "split when there's room, unified otherwise"),
+            ],
+            &p.layout,
+        )?;
+        if p.mode != "gui" {
+            if ctx.in_tmux {
+                p.tmux = self.choose(
+                    "Inside tmux, where should the hook open the terminal interface?",
+                    &[
+                        ("popup", "over Claude Code's pane (tmux 3.2 or newer)"),
+                        ("split", "a pane next to Claude Code's"),
+                        ("window", "a new tmux window"),
+                    ],
+                    &p.tmux,
+                )?;
+            }
+            let terminal = self.text(
+                "Outside tmux, which command opens a terminal emulator for the hook's terminal\n\
+                 interface? It gets the program to run appended, e.g. wezterm start --\n\
+                 (none: only the window opens from the hook outside tmux)",
+                &p.terminal.join(" "),
+                true,
+            )?;
+            p.terminal = terminal.split_whitespace().map(String::from).collect();
+        }
+        p.theme = self.theme(&p.theme, &ctx.themes)?;
+        p.order = self.choose(
+            "In which order should files be shown?",
+            &[
+                ("risk", "files with risk flags first, the most severe first"),
+                ("path", "git's order"),
+            ],
+            &p.order,
+        )?;
+        p.checks = self.list(
+            "Which commands should run when a review of your working tree opens?\n\
+             Failures show in the turn panel and go in the feedback (e.g. cargo test).",
+            &p.checks,
+        )?;
+        p.rules_file = self.text(
+            "Which file should the agent add the project rules you make with ! to?",
+            &p.rules_file,
+            false,
+        )?;
+        p.commit_when_approved = self.yes_no(
+            "Ask the agent to commit when you approve every hunk and have nothing else to say?",
+            p.commit_when_approved,
+        )?;
+        Ok(p)
+    }
+}
+
+/// Set `key` in the table at `table` (created if missing), keeping the comments
+/// around the value it replaces.
+fn set(doc: &mut DocumentMut, table: &str, key: &str, v: Value) -> Result<(), String> {
+    let t = doc
+        .entry(table)
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .ok_or_else(|| format!("[{table}] in config.toml isn't a table"))?;
+    match t.get_mut(key).and_then(Item::as_value_mut) {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = v;
+            *old.decor_mut() = decor;
+        }
+        None => {
+            t.insert(key, Item::Value(v));
+        }
+    }
+    Ok(())
+}
+
+fn array(items: &[String]) -> Value {
+    Value::Array(items.iter().map(String::as_str).collect())
+}
+
+/// `text` with every preference that differs between `old` and `new` written.
+fn apply(text: &str, old: &Prefs, new: &Prefs) -> Result<String, String> {
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e| format!("config.toml isn't valid TOML ({e}); fix it first"))?;
+    let strs = [
+        ("ui", "mode", &old.mode, &new.mode),
+        ("ui", "layout", &old.layout, &new.layout),
+        ("ui", "tmux", &old.tmux, &new.tmux),
+        ("highlight", "theme", &old.theme, &new.theme),
+        ("review", "order", &old.order, &new.order),
+        ("review", "rules_file", &old.rules_file, &new.rules_file),
+    ];
+    for (table, key, o, n) in strs {
+        if o != n {
+            set(&mut doc, table, key, n.as_str().into())?;
+        }
+    }
+    if old.terminal != new.terminal {
+        if new.terminal.is_empty() {
+            if let Some(t) = doc.get_mut("ui").and_then(Item::as_table_like_mut) {
+                t.remove("terminal");
+            }
+        } else {
+            set(&mut doc, "ui", "terminal", array(&new.terminal))?;
+        }
+    }
+    if old.checks != new.checks {
+        set(&mut doc, "review", "checks", array(&new.checks))?;
+        // `check` is the other spelling; `checks` would win anyway, but two keys
+        // that disagree are confusing.
+        if let Some(t) = doc.get_mut("review").and_then(Item::as_table_like_mut) {
+            t.remove("check");
+        }
+    }
+    if old.commit_when_approved != new.commit_when_approved {
+        set(
+            &mut doc,
+            "review",
+            "commit_when_approved",
+            new.commit_when_approved.into(),
+        )?;
+    }
+    Ok(doc.to_string())
+}
+
+/// Ask for the preferences and write them, then ask where to add the hooks and
+/// add them. `dry` prints what it would write instead.
+pub fn run(dry: bool) -> Result<(), String> {
+    let dir = crate::highlight::config_dir();
+    let file = dir.join("config.toml");
+    let existing = std::fs::read_to_string(&file).ok();
+    let text = existing
+        .clone()
+        .unwrap_or_else(|| crate::highlight::EXAMPLE_CONFIG.to_owned());
+    // Refuse a broken config before asking anything, rather than after.
+    text.parse::<DocumentMut>().map_err(|e| {
+        format!(
+            "{} isn't valid TOML ({e}); fix it first, verdict won't overwrite it",
+            file.display()
+        )
+    })?;
+    let reg = crate::highlight::Registry::load();
+    let ctx = Ctx {
+        themes: reg.themes.iter().map(|(t, _)| t.clone()).collect(),
+        in_tmux: std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()),
+    };
+    let old = current(&text, &reg.theme_name);
+    let stdin = std::io::stdin();
+    let mut p = Prompt {
+        input: stdin.lock(),
+        output: std::io::stdout(),
+    };
+    p.say("verdict setup: a few questions about how you like to review.");
+    p.say("Enter keeps the value in [brackets]. Ctrl+D stops without saving.");
+    p.say(&format!("Your answers go in {}.", file.display()));
+    let Ok(new) = p.ask(&old, &ctx) else {
+        p.say("\nStopped; nothing was written.");
+        return Ok(());
+    };
+    let out = apply(&text, &old, &new)?;
+    if dry {
+        p.say(&format!("\n--dry-run: would write {}:\n", file.display()));
+        let _ = write!(p.output, "{out}");
+    } else if existing.as_deref() == Some(out.as_str()) {
+        p.say(&format!("\nNothing changed in {}.", file.display()));
+    } else {
+        for sub in ["grammars", "themes", "extensions", "plugins"] {
+            std::fs::create_dir_all(dir.join(sub))
+                .map_err(|e| format!("{}: {e}", dir.join(sub).display()))?;
+        }
+        crate::store::write_atomic(&file, &out).map_err(|e| format!("{}: {e}", file.display()))?;
+        p.say(&format!("\nWrote {}.", file.display()));
+    }
+    let in_repo = std::env::current_dir()
+        .ok()
+        .and_then(|d| crate::git::toplevel(&d))
+        .is_some();
+    let mut where_ = vec![
+        ("user", "for every project (~/.claude/settings.json)"),
+        ("no", "not now"),
+    ];
+    if in_repo {
+        where_.insert(
+            1,
+            (
+                "project",
+                "for this repository only (.claude/settings.json)",
+            ),
+        );
+    }
+    let Ok(hooks) = p.choose(
+        "Connect verdict to Claude Code, so a review opens when the agent finishes a turn?",
+        &where_,
+        "user",
+    ) else {
+        return Ok(());
+    };
+    let project = match hooks.as_str() {
+        "no" => {
+            p.say("Run `verdict setup --hooks` when you want them.");
+            return Ok(());
+        }
+        h => h == "project",
+    };
+    p.say("");
+    drop(p);
+    super::setup::run_setup(project, dry, false, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> Ctx {
+        Ctx {
+            themes: vec!["dark-plus".into(), "github-light".into(), "nord".into()],
+            in_tmux: false,
+        }
+    }
+
+    /// The wizard's answers to `input`, starting from `text`.
+    fn answers(text: &str, input: &str, ctx: &Ctx) -> (Option<Prefs>, String) {
+        let mut out = Vec::new();
+        let mut p = Prompt {
+            input: input.as_bytes(),
+            output: &mut out,
+        };
+        let a = p.ask(&current(text, "dark-plus"), ctx).ok();
+        (a, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn reads_the_current_preferences() {
+        let p = current(
+            "[ui]\nmode = \"Terminal\"\nlayout = \"bogus\"\nterminal = \"kitty --single\"\n\
+             [review]\norder = \"path\"\ncheck = \"make\"\ncommit_when_approved = true\n",
+            "nord",
+        );
+        assert_eq!(p.mode, "tui");
+        assert_eq!(p.layout, "unified");
+        assert_eq!(p.tmux, "popup");
+        assert_eq!(p.terminal, ["kitty", "--single"]);
+        assert_eq!(p.theme, "nord");
+        assert_eq!(p.order, "path");
+        assert_eq!(p.checks, ["make"]);
+        assert_eq!(p.rules_file, "CLAUDE.md");
+        assert!(p.commit_when_approved);
+    }
+
+    #[test]
+    fn enter_keeps_everything() {
+        let text = "[review]\nchecks = [\"cargo test\"]\n";
+        let (a, _) = answers(text, "\n\n\n\n\n\n\n\n", &ctx());
+        let a = a.unwrap();
+        assert_eq!(a, current(text, "dark-plus"));
+        assert_eq!(apply(text, &a, &a).unwrap(), text);
+    }
+
+    #[cfg(feature = "tui")]
+    #[test]
+    fn takes_numbers_names_and_lists_and_retries_bad_answers() {
+        let input = "9\ntui\n2\nwezterm start --\n?\nsolarized\nNORD\npath\n\
+                     cargo test\ncargo clippy\n\nAGENTS.md\nmaybe\ny\n";
+        let (a, out) = answers("", input, &ctx());
+        let a = a.unwrap();
+        assert_eq!(a.mode, "tui");
+        assert_eq!(a.layout, "split");
+        assert_eq!(a.terminal, ["wezterm", "start", "--"]);
+        assert_eq!(a.theme, "nord");
+        assert_eq!(a.order, "path");
+        assert_eq!(a.checks, ["cargo test", "cargo clippy"]);
+        assert_eq!(a.rules_file, "AGENTS.md");
+        assert!(a.commit_when_approved);
+        assert!(out.contains("Type a number from 1 to"));
+        assert!(out.contains("github-light"), "? lists the themes");
+        assert!(out.contains("No theme called \"solarized\""));
+        assert!(out.contains("Type y or n."));
+        // Not in tmux: no tmux question.
+        assert!(!out.contains("Inside tmux"));
+    }
+
+    #[cfg(feature = "tui")]
+    #[test]
+    fn asks_about_tmux_only_inside_it_and_not_for_the_window() {
+        let tmux = Ctx {
+            in_tmux: true,
+            ..ctx()
+        };
+        let (a, _) = answers("", "tui\n\nwindow\n\n\n\n\n\n\n", &tmux);
+        assert_eq!(a.unwrap().tmux, "window");
+        if cfg!(feature = "gui") {
+            let (a, out) = answers("", "gui\n\n\n\n\n\n\n", &tmux);
+            assert!(a.is_some());
+            assert!(!out.contains("tmux") && !out.contains("terminal emulator"));
+        }
+    }
+
+    #[cfg(feature = "tui")]
+    #[test]
+    fn stops_on_end_of_input() {
+        let (a, _) = answers("", "tui\n", &ctx());
+        assert!(a.is_none());
+    }
+
+    #[test]
+    fn writes_only_what_changed_and_keeps_the_rest() {
+        let text = "# mine\n[ui]\nmode = \"auto\" # the default\nlayout = \"unified\"\n\
+                    terminal = [\"kitty\"]\n\n[review]\ncheck = \"make\"\nreasons = [\"x\"]\n\n\
+                    [languages]\n\"*.mdx\" = \"markdown\"\n";
+        let old = current(text, "dark-plus");
+        let new = Prefs {
+            mode: "tui".into(),
+            terminal: Vec::new(),
+            checks: vec!["cargo test".into()],
+            theme: "nord".into(),
+            commit_when_approved: true,
+            ..old.clone()
+        };
+        let out = apply(text, &old, &new).unwrap();
+        assert!(out.contains("# mine"));
+        assert!(out.contains("mode = \"tui\" # the default"), "{out}");
+        assert!(out.contains("layout = \"unified\""));
+        assert!(!out.contains("terminal"));
+        assert!(!out.contains("check ="), "the old spelling goes: {out}");
+        assert!(out.contains("checks = [\"cargo test\"]"));
+        assert!(out.contains("reasons = [\"x\"]"));
+        assert!(out.contains("\"*.mdx\" = \"markdown\""));
+        assert!(out.contains("[highlight]\ntheme = \"nord\""), "{out}");
+        assert_eq!(current(&out, "nord"), new);
+        let review = crate::config::parse(&out);
+        assert!(review.commit_when_approved);
+        assert_eq!(review.reasons, ["x"]);
+    }
+
+    #[test]
+    fn edits_inline_tables_and_refuses_broken_configs() {
+        let text = "ui = { mode = \"gui\" }\n";
+        let old = current(text, "dark-plus");
+        let new = Prefs {
+            mode: "tui".into(),
+            ..old.clone()
+        };
+        let out = apply(text, &old, &new).unwrap();
+        assert_eq!(current(&out, "dark-plus").mode, "tui");
+        assert!(apply("ui = 3\n", &old, &new).is_err());
+        assert!(apply("[ui\n", &old, &new).is_err());
+    }
+
+    #[test]
+    fn the_example_config_round_trips() {
+        let text = crate::highlight::EXAMPLE_CONFIG;
+        let old = current(text, "dark-plus");
+        assert_eq!(apply(text, &old, &old).unwrap(), text);
+        let new = Prefs {
+            order: "path".into(),
+            ..old.clone()
+        };
+        let out = apply(text, &old, &new).unwrap();
+        assert!(!crate::config::parse(&out).risk_order);
+        // The example's comments are all still there.
+        for line in text.lines().filter(|l| l.starts_with('#')) {
+            assert!(out.contains(line), "lost {line}");
+        }
+    }
+}

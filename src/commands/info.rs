@@ -152,5 +152,6 @@ pub fn init() -> ExitCode {
         dir.display()
     );
     println!("or verdict plugins in {}/plugins", dir.display());
+    println!("`verdict setup` asks for your preferences and writes them for you");
     ExitCode::SUCCESS
 }

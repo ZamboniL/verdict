@@ -16,6 +16,10 @@ feedback.
    verdict setup
    ```
 
+   It first asks about your preferences, like which interface reviews open in
+   and which checks to run. Enter keeps each default. Then it asks where to add
+   the hooks. Answer `user` for every project, and it prints:
+
    ```text
    verdict: saved the old settings to /home/you/.claude/settings.json.bak-verdict
    verdict: added verdict's hooks to /home/you/.claude/settings.json
@@ -37,7 +41,8 @@ feedback.
    its next instruction and keeps working. When it stops again, the next review
    shows only the files it changed in response.
 
-Running `verdict setup` again changes nothing:
+Adding the hooks again changes nothing. To skip the questions, run
+`verdict setup --hooks`:
 
 ```text
 verdict: /home/you/.claude/settings.json already has verdict's hooks

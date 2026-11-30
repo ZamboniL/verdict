@@ -14,6 +14,10 @@ verdict reads `config.toml` from its config directory:
 with an example `config.toml` and empty `grammars/`, `themes/`, `extensions/` and
 `plugins/` folders. The [plugins](plugins.md) page covers `plugins/`. It never overwrites a `config.toml` you already have.
 
+To set the common keys without editing the file, run
+[`verdict setup`](cli.md#verdict-setup) in a terminal. It asks about each one,
+shows the current value, and changes only the keys you answer differently.
+
 Every setting is optional, and a key that takes a list also takes a single string.
 A file that isn't valid TOML is ignored as a whole, and `verdict langs` prints the
 parse error. Here's a config with every key set:

@@ -20,11 +20,15 @@ Download the archive for your system from the
 `verdict` on your `PATH`. To build it from source instead, see
 [Install](https://zambonil.github.io/verdict/docs/install/#build-from-source).
 
-Then connect it to Claude Code:
+Then set it up:
 
 ```sh
 verdict setup
 ```
+
+It asks a few questions about how you like to review (the interface, layout,
+theme, checks and a few more), saves the answers in your config, and connects
+verdict to Claude Code.
 
 Or run `verdict` in any git repository with uncommitted changes to review them by
 hand.

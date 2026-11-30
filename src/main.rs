@@ -89,9 +89,11 @@ OPTIONS FOR ANY REVIEW:
   the terminal.
 
 CLAUDE CODE:
-  verdict setup      Add verdict's hooks to ~/.claude/settings.json (--project:
-                     this repo's .claude/settings.json) and install the skill that
-                     teaches the agent `verdict note` (see verdict setup --help)
+  verdict setup      Ask for your preferences (interface, layout, theme, checks...)
+                     and write them to config.toml, then add verdict's hooks to
+                     ~/.claude/settings.json (or this repo's .claude/) and install
+                     the skill that teaches the agent `verdict note`. --hooks skips
+                     the questions (see verdict setup --help)
   verdict hook       The hook entry point for UserPromptSubmit, Stop and
                      SessionEnd (reads the hook's JSON on stdin)
   verdict skill      Print the skill (see verdict skill --help)

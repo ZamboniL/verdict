@@ -1,27 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict setup` and `verdict skill`: wire verdict into Claude Code, and teach
-//! the agent to explain its changes.
+//! `verdict setup` and `verdict skill`: ask for the reviewer's preferences, wire
+//! verdict into Claude Code, and teach the agent to explain its changes.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// `verdict setup --help`, also printed on an unknown option.
 pub const SETUP_HELP: &str = "\
-verdict setup: connect verdict to Claude Code
+verdict setup: choose your preferences and connect verdict to Claude Code
 
 USAGE:
-  verdict setup [--project] [--dry-run] [--no-skill]
+  verdict setup [--dry-run]
+      In a terminal, ask for your preferences one question at a time: which
+      interface reviews open in, their layout, the syntax theme, the order of
+      files, the checks to run, the rules file and whether to ask for a commit
+      when everything is approved. Enter keeps the value in [brackets], which is
+      what your config says now. The answers go in config.toml, whose other
+      settings and comments stay as they are. Then ask whether to add the hooks
+      and the skill below, for every project or for this repo only.
+  verdict setup --hooks [--project] [--dry-run] [--no-skill]
       Add verdict's hooks (UserPromptSubmit, Stop, SessionEnd) to
       ~/.claude/settings.json, or to .claude/settings.json in this repo with
       --project, and install the verdict skill next to it, which teaches the agent
       to explain its changes with `verdict note`. Settings you already have are
       kept, and the old file is saved as settings.json.bak-verdict. Running it
-      again changes nothing.
+      again changes nothing. --project and --no-skill imply --hooks, and so does
+      running setup without a terminal.
   verdict setup --remove [--project]
       Take verdict's hooks out again. The skill stays; delete its folder
       (`verdict skill path`) to remove it.
 
 OPTIONS:
+  --hooks      Skip the questions: add only the hooks and the skill
   --project    Use this repo's .claude/ instead of ~/.claude/
   --dry-run    Print what would be written, and change nothing
   --no-skill   Add only the hooks, not the skill
@@ -217,19 +228,34 @@ pub fn setup(args: &[String]) -> ExitCode {
         print!("{SETUP_HELP}");
         return ExitCode::SUCCESS;
     }
-    if let Some(a) = args
-        .iter()
-        .find(|a| !["--project", "--dry-run", "--no-skill", "--remove"].contains(&a.as_str()))
-    {
+    if let Some(a) = args.iter().find(|a| {
+        ![
+            "--hooks",
+            "--project",
+            "--dry-run",
+            "--no-skill",
+            "--remove",
+        ]
+        .contains(&a.as_str())
+    }) {
         eprintln!("verdict setup: unknown option {a}\n\n{SETUP_HELP}");
         return ExitCode::FAILURE;
     }
-    match run_setup(
-        has("--project"),
-        has("--dry-run"),
-        has("--no-skill"),
-        has("--remove"),
-    ) {
+    let questions = !["--hooks", "--project", "--no-skill", "--remove"]
+        .iter()
+        .any(|f| has(f))
+        && std::io::stdin().is_terminal();
+    let done = if questions {
+        super::wizard::run(has("--dry-run"))
+    } else {
+        run_setup(
+            has("--project"),
+            has("--dry-run"),
+            has("--no-skill"),
+            has("--remove"),
+        )
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("verdict setup: {e}");
@@ -238,7 +264,12 @@ pub fn setup(args: &[String]) -> ExitCode {
     }
 }
 
-fn run_setup(project: bool, dry: bool, no_skill: bool, remove: bool) -> Result<(), String> {
+pub(super) fn run_setup(
+    project: bool,
+    dry: bool,
+    no_skill: bool,
+    remove: bool,
+) -> Result<(), String> {
     let dir = claude_dir(project)?;
     let file = dir.join("settings.json");
     let text = std::fs::read_to_string(&file).unwrap_or_default();

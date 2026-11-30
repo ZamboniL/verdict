@@ -3548,6 +3548,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -3716,6 +3717,7 @@ dependencies = [
  "serde_json",
  "similar",
  "toml",
+ "toml_edit",
  "winit",
 ]
 

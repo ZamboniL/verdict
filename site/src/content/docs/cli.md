@@ -313,21 +313,51 @@ With nothing to show, it prints `verdict: no notes from the agent` or
 ### `verdict setup`
 
 ```text
-verdict setup [--project] [--dry-run] [--no-skill]
+verdict setup [--dry-run]
+verdict setup --hooks [--project] [--dry-run] [--no-skill]
 verdict setup --remove [--project]
 ```
 
-Adds verdict's `UserPromptSubmit`, `Stop` and `SessionEnd` hooks to
-`~/.claude/settings.json` and installs the verdict skill in
-`~/.claude/skills/verdict/SKILL.md`. Your other settings are kept, and the old file
-is saved as `settings.json.bak-verdict`. Running it again changes nothing. See
+Asks for your preferences one question at a time and writes them to
+`config.toml`, then asks whether to connect verdict to Claude Code. Each question
+shows what your config says now in brackets, and Enter keeps it. A choice takes
+its number or its value. The questions, in order, set these keys:
+
+| Question | Key |
+|---|---|
+| Which interface reviews open in | [`mode`](configuration.md#mode) |
+| How hunks are drawn | [`layout`](configuration.md#layout) |
+| Where the hook opens the terminal interface inside tmux | [`tmux`](configuration.md#tmux) |
+| Which terminal emulator the hook opens outside tmux | [`terminal`](configuration.md#terminal) |
+| Which syntax theme to use (`?` lists them) | [`theme`](configuration.md#theme) |
+| The order of the files | [`order`](configuration.md#order) |
+| Which checks run when a review opens, one per line | [`checks`](configuration.md#checks) |
+| Where the agent adds project rules | [`rules_file`](configuration.md#rules_file) |
+| Whether to ask for a commit when everything is approved | [`commit_when_approved`](configuration.md#commit_when_approved) |
+
+It skips the two terminal questions when you pick `gui`, and the tmux question
+when you're not inside tmux. For `terminal` and `checks`, `none` clears the value.
+
+The last question is where to add the hooks: `user` for every project, `project`
+for this repository only (it's offered inside a git repository), or `no`. verdict
+then adds its `UserPromptSubmit`, `Stop` and `SessionEnd` hooks to
+`~/.claude/settings.json` (or the repository's `.claude/settings.json`) and
+installs the verdict skill in `~/.claude/skills/verdict/SKILL.md` (or the
+repository's `.claude/skills/`). Your other settings are kept, and the old file is
+saved as `settings.json.bak-verdict`. Adding the hooks again changes nothing. See
 [Set up Claude Code](claude-code.md).
+
+`--hooks`
+: Skip the questions, and only add the hooks and the skill. `--project`,
+  `--no-skill` and `--remove` skip the questions too, and so does running `setup`
+  without a terminal, from a script for example.
 
 `--project`
 : Use this repository's `.claude/` instead of `~/.claude/`.
 
 `--dry-run`
-: Print the settings file it would write, and change nothing.
+: Print the `config.toml` and the settings file it would write, and change
+  nothing.
 
 `--no-skill`
 : Add only the hooks.
@@ -336,10 +366,44 @@ is saved as `settings.json.bak-verdict`. Running it again changes nothing. See
 : Take verdict's hooks out again. Other hooks, including other commands in the
   same entries, stay. The skill stays too.
 
+**Example**
+
+```text
+$ verdict setup
+verdict setup: a few questions about how you like to review.
+Enter keeps the value in [brackets]. Ctrl+D stops without saving.
+Your answers go in /home/you/.config/verdict/config.toml.
+
+Which interface should reviews open in?
+  1) auto     the window when there's a display, else the terminal
+  2) gui      the native window
+  3) tui      the terminal
+> [auto] 3
+...
+Wrote /home/you/.config/verdict/config.toml.
+
+Connect verdict to Claude Code, so a review opens when the agent finishes a turn?
+  1) user     for every project (~/.claude/settings.json)
+  2) project  for this repository only (.claude/settings.json)
+  3) no       not now
+> [user]
+
+verdict: added verdict's hooks to /home/you/.claude/settings.json
+verdict: installed the verdict skill in /home/you/.claude/skills/verdict/SKILL.md
+```
+
 **Notes**
 
-If `settings.json` isn't valid JSON, `setup` stops without writing anything. An
-unknown option prints the help and exits with status 1.
+verdict edits `config.toml` in place. It writes a key only when your answer
+differs from what the config says, and your comments and the keys it doesn't ask
+about (`noise`, `reasons`, `[languages]` and the rest) stay as they are. Without a
+`config.toml`, it starts from the example that `verdict init` writes. Answering
+`checks` replaces a `check` key with `checks`.
+
+If `config.toml` isn't valid TOML, `setup` stops before asking anything. If
+`settings.json` isn't valid JSON, it stops without writing it. Ctrl+D stops the
+questions without writing anything. An unknown option prints the help and exits
+with status 1.
 
 ### `verdict skill`
 

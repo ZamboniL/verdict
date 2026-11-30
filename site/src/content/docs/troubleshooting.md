@@ -7,8 +7,8 @@ slug: docs/troubleshooting
 
 Go through these in order:
 
-1. Check that the hooks are installed. `verdict setup --dry-run` prints the
-   settings file it would write. If running `verdict setup` says the file already
+1. Check that the hooks are installed. `verdict setup --hooks --dry-run` prints the
+   settings file it would write. If running `verdict setup --hooks` says the file already
    has verdict's hooks, they're in place. Hooks installed with `--project` only
    apply in that repository.
 2. Check that Claude Code can run verdict. If the hook command is `verdict hook`,
