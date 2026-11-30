@@ -192,15 +192,21 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
 }
 
 /// `owner/repo` from a remote URL (`git@github.com:o/r.git`, `https://github.com/o/r`).
+/// `None` for a local path, which has no repository to name.
 fn slug_of(url: &str) -> Option<String> {
     let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
-    let path = if let Some(i) = url.find("://") {
+    let (host, path) = if let Some(i) = url.find("://") {
         let rest = &url[i + 3..];
-        &rest[rest.find('/')? + 1..]
+        let j = rest.find('/')?;
+        (&rest[..j], &rest[j + 1..])
     } else {
-        &url[url.find(':')? + 1..]
+        let i = url.find(':')?;
+        (&url[..i], &url[i + 1..])
     };
-    Some(path.to_owned())
+    // `file:///srv/repo` has no host, `C:\repo` is a drive letter, and git
+    // reads `./a:b` as a path because of the slash before the colon.
+    let local = host.len() < 2 || host.contains(['/', '\\']) || path.contains('\\');
+    (!local && !path.is_empty()).then(|| path.to_owned())
 }
 
 fn remotes(repo: &Path) -> Vec<(String, String)> {
@@ -596,6 +602,16 @@ mod tests {
         assert!(parse_pr("nope").is_err());
         assert_eq!(slug_of("git@github.com:o/r.git").as_deref(), Some("o/r"));
         assert_eq!(slug_of("https://github.com/o/r").as_deref(), Some("o/r"));
+        assert_eq!(
+            slug_of("ssh://git@gitlab.com:2222/g/sub/r.git").as_deref(),
+            Some("g/sub/r")
+        );
+        // Local paths aren't repositories on a forge.
+        assert_eq!(slug_of(r"C:\Users\me\repo"), None);
+        assert_eq!(slug_of("C:/Users/me/repo"), None);
+        assert_eq!(slug_of("file:///srv/repo.git"), None);
+        assert_eq!(slug_of("/srv/repo"), None);
+        assert_eq!(slug_of("./a:b"), None);
     }
 
     #[test]
