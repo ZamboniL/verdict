@@ -344,8 +344,7 @@ then adds its `UserPromptSubmit`, `Stop` and `SessionEnd` hooks to
 `~/.claude/settings.json` (or the repository's `.claude/settings.json`) and
 installs the verdict skill in `~/.claude/skills/verdict/SKILL.md` (or the
 repository's `.claude/skills/`). Your other settings are kept, and the old file is
-saved as `settings.json.bak-verdict`. Adding the hooks again changes nothing. See
-[Set up Claude Code](claude-code.md).
+saved as `settings.json.bak-verdict`. See [Set up Claude Code](claude-code.md).
 
 `--hooks`
 : Skip the questions, and only add the hooks and the skill. `--project`,
@@ -364,7 +363,8 @@ saved as `settings.json.bak-verdict`. Adding the hooks again changes nothing. Se
 
 `--remove`
 : Take verdict's hooks out again. Other hooks, including other commands in the
-  same entries, stay. The skill stays too.
+  same entries, stay. The skill stays too. If another settings file still runs
+  verdict's hook, setup names it.
 
 **Example**
 
@@ -393,6 +393,24 @@ verdict: installed the verdict skill in /home/you/.claude/skills/verdict/SKILL.m
 ```
 
 **Notes**
+
+If the settings file already runs verdict's hook for an event, from an older
+version or one you added by hand, setup changes that hook's command to the
+verdict you ran it with and sets verdict's timeout, and prints `updated
+verdict's hooks in` instead of `added`. A second verdict hook for the same event
+is dropped. Once the hooks match, adding them again changes nothing.
+
+Claude Code runs the hooks from every settings file that applies, so verdict's
+hook would run twice in a repository whose `.claude/settings.json` or
+`.claude/settings.local.json` runs it as well as `~/.claude/settings.json`. Setup
+checks those files and warns:
+
+```text
+verdict: /home/you/project/.claude/settings.local.json also has verdict's hooks, so the hook runs twice in this repo; edit it to take them out
+```
+
+For the other `settings.json`, the warning gives the `verdict setup --remove`
+command that takes them out instead. Setup never writes `settings.local.json`.
 
 verdict edits `config.toml` in place. It writes a key only when your answer
 differs from what the config says, and your comments and the keys it doesn't ask

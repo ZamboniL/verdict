@@ -24,12 +24,17 @@ USAGE:
       ~/.claude/settings.json, or to .claude/settings.json in this repo with
       --project, and install the verdict skill next to it, which teaches the agent
       to explain its changes with `verdict note`. Settings you already have are
-      kept, and the old file is saved as settings.json.bak-verdict. Running it
-      again changes nothing. --project and --no-skill imply --hooks, and so does
-      running setup without a terminal.
+      kept, and the old file is saved as settings.json.bak-verdict. A verdict
+      hook that's already there is pointed at this verdict with verdict's
+      timeout, and a second one for the same event is dropped; after that,
+      running it again changes nothing. It warns when another settings file
+      (~/.claude, or this repo's settings.json or settings.local.json) also runs
+      verdict's hook. --project and --no-skill imply --hooks, and so does running
+      setup without a terminal.
   verdict setup --remove [--project]
-      Take verdict's hooks out again. The skill stays; delete its folder
-      (`verdict skill path`) to remove it.
+      Take verdict's hooks out again, and say which other settings files still
+      run them. The skill stays; delete its folder (`verdict skill path`) to
+      remove it.
 
 OPTIONS:
   --hooks      Skip the questions: add only the hooks and the skill
@@ -192,7 +197,6 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
             *list = json!([]);
         }
         let list = list.as_array_mut().expect("an array");
-        let has = list.iter().any(is_ours);
         if remove {
             // Only verdict's commands go: an entry that also runs something else
             // keeps it.
@@ -206,10 +210,39 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
                     }
                 })
                 .collect();
-        } else if !has {
-            list.push(json!({
-                "hooks": [{ "type": "command", "command": command, "timeout": timeout }]
-            }));
+        } else {
+            // A hook added by hand or by an older version may point at a binary
+            // that moved, or time out too soon: the first one becomes this
+            // program with verdict's timeout, and any others go.
+            let mut kept = false;
+            *list = std::mem::take(list)
+                .into_iter()
+                .filter_map(|mut e| {
+                    if !is_ours(&e) {
+                        return Some(e);
+                    }
+                    let hs = e["hooks"].as_array_mut()?;
+                    hs.retain_mut(|h| {
+                        if !is_our_hook(h) {
+                            return true;
+                        }
+                        if kept {
+                            return false;
+                        }
+                        kept = true;
+                        h["type"] = json!("command");
+                        h["command"] = json!(command);
+                        h["timeout"] = json!(timeout);
+                        true
+                    });
+                    (!hs.is_empty()).then_some(e)
+                })
+                .collect();
+            if !kept {
+                list.push(json!({
+                    "hooks": [{ "type": "command", "command": command, "timeout": timeout }]
+                }));
+            }
         }
         if list.is_empty() {
             hooks.remove(*event);
@@ -296,9 +329,14 @@ pub(super) fn run_setup(
         }
         crate::store::write_atomic(&file, &out).map_err(|e| format!("{}: {e}", file.display()))?;
         eprintln!(
-            "verdict: {} verdict's hooks {} {}",
-            if remove { "removed" } else { "added" },
-            if remove { "from" } else { "to" },
+            "verdict: {} {}",
+            if remove {
+                "removed verdict's hooks from"
+            } else if runs_our_hook(&text) {
+                "updated verdict's hooks in"
+            } else {
+                "added verdict's hooks to"
+            },
             file.display()
         );
     } else {
@@ -308,6 +346,7 @@ pub(super) fn run_setup(
             if remove { "has none of" } else { "has" }
         );
     }
+    warn_elsewhere(&file, remove);
     if remove || no_skill {
         return Ok(());
     }
@@ -325,6 +364,63 @@ pub(super) fn run_setup(
         skill.display()
     );
     Ok(())
+}
+
+/// Whether the settings in `text` run verdict's hook for any event.
+fn runs_our_hook(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|s| s["hooks"].as_object().cloned())
+        .is_some_and(|hooks| {
+            hooks
+                .values()
+                .filter_map(serde_json::Value::as_array)
+                .any(|list| list.iter().any(is_ours))
+        })
+}
+
+/// Tell the reviewer about verdict's hooks in a settings file other than
+/// `file`: with both, Claude Code runs the hook twice in this repo, and after
+/// `--remove` the other file still runs it.
+fn warn_elsewhere(file: &Path, remove: bool) {
+    let mut others = Vec::new();
+    if let Ok(user) = claude_dir(false) {
+        others.push((user.join("settings.json"), "verdict setup --remove"));
+    }
+    if let Some(repo) = std::env::current_dir()
+        .ok()
+        .and_then(|d| crate::git::toplevel(&d))
+    {
+        let dir = repo.join(".claude");
+        others.push((
+            dir.join("settings.json"),
+            "verdict setup --remove --project",
+        ));
+        // Claude Code's own file for one person's settings in a repo; setup
+        // never writes it.
+        others.push((dir.join("settings.local.json"), ""));
+    }
+    for (other, how) in others {
+        if other == file || !std::fs::read_to_string(&other).is_ok_and(|t| runs_our_hook(&t)) {
+            continue;
+        }
+        let fix = if how.is_empty() {
+            "edit it to take them out".to_owned()
+        } else {
+            format!("run `{how}` to take them out")
+        };
+        if remove {
+            eprintln!(
+                "verdict: {} still has verdict's hooks; {fix}",
+                other.display()
+            );
+        } else {
+            eprintln!(
+                "verdict: {} also has verdict's hooks, so the hook runs twice in this repo; {fix}",
+                other.display()
+            );
+        }
+    }
 }
 
 fn skill_path(claude: &Path) -> PathBuf {
@@ -378,12 +474,8 @@ mod tests {
             s["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
             "verdict hook"
         );
-        // Again: nothing changes, even with another spelling of verdict.
-        assert!(!edit_settings(
-            &mut s,
-            "/home/u/.cargo/bin/verdict hook",
-            false
-        ));
+        // Again: nothing changes.
+        assert!(!edit_settings(&mut s, "verdict hook", false));
         // Remove: only ours go.
         assert!(edit_settings(&mut s, "verdict hook", true));
         assert_eq!(
@@ -429,6 +521,50 @@ mod tests {
         // Adding again: the entry with the other command isn't verdict's any more.
         assert!(edit_settings(&mut s, "verdict hook", false));
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn rewrites_old_hooks_to_this_program_and_drops_duplicates() {
+        let mut s = json!({
+            "hooks": {
+                "Stop": [
+                    { "hooks": [
+                        { "type": "command", "command": "/old/bin/verdict hook", "timeout": 600 },
+                        { "type": "command", "command": "notify-send done" }
+                    ] },
+                    { "hooks": [{ "type": "command", "command": "verdict hook" }] }
+                ],
+                "UserPromptSubmit": [
+                    { "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 30 }] }
+                ]
+            }
+        });
+        assert!(edit_settings(&mut s, "/new/bin/verdict hook", false));
+        assert_eq!(
+            s["hooks"]["Stop"],
+            json!([{ "hooks": [
+                { "type": "command", "command": "/new/bin/verdict hook", "timeout": 86_400 },
+                { "type": "command", "command": "notify-send done" }
+            ] }])
+        );
+        assert_eq!(
+            s["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
+            "/new/bin/verdict hook"
+        );
+        assert_eq!(s["hooks"]["SessionEnd"].as_array().unwrap().len(), 1);
+        assert!(!edit_settings(&mut s, "/new/bin/verdict hook", false));
+    }
+
+    #[test]
+    fn finds_our_hook_in_any_event() {
+        assert!(runs_our_hook(
+            r#"{"hooks":{"Notification":[{"hooks":[{"command":"verdict hook"}]}]}}"#
+        ));
+        assert!(!runs_our_hook(
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"other"}]}]}}"#
+        ));
+        assert!(!runs_our_hook("not json"));
+        assert!(!runs_our_hook("{}"));
     }
 
     #[test]

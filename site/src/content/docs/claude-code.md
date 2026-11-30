@@ -41,8 +41,11 @@ feedback.
    its next instruction and keeps working. When it stops again, the next review
    shows only the files it changed in response.
 
-Adding the hooks again changes nothing. To skip the questions, run
-`verdict setup --hooks`:
+If you added verdict's hooks by hand before, setup points them at the verdict
+you're running and prints `updated verdict's hooks in` instead. It also warns
+when another settings file runs them, since the hook would then run twice (see
+[`verdict setup`](cli.md#verdict-setup)). Adding the hooks again changes nothing.
+To skip the questions, run `verdict setup --hooks`:
 
 ```text
 verdict: /home/you/.claude/settings.json already has verdict's hooks
