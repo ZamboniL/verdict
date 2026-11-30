@@ -418,21 +418,25 @@ fn crlf_files_show_only_the_edited_line() {
 
 #[test]
 fn paths_with_spaces_unicode_and_quotes_are_reviewed() {
-    let names = [
+    let names: Vec<&str> = [
         "dir with space/file name.txt",
         "ünïcødé/日本語.txt",
         "quote\"d.txt",
         "-leading-dash.txt",
-    ];
+    ]
+    .into_iter()
+    // Windows doesn't allow `"` in file names.
+    .filter(|n| !(cfg!(windows) && n.contains('"')))
+    .collect();
     let files: Vec<(&str, &str)> = names.iter().map(|n| (*n, "old\n")).collect();
     let w = World::with("plain-paths", &files);
-    for n in names {
+    for n in &names {
         w.write(n, "new\n");
     }
     w.write("new dir/ñ.txt", "fresh\n");
     let mut r = w.review(&[]);
     let s = r.open().unwrap();
-    for n in names {
+    for n in &names {
         assert_eq!(s.changes(n), ["-old", "+new"], "{n}");
     }
     assert_eq!(s.status("new dir/ñ.txt"), "A");
@@ -911,7 +915,10 @@ fn corrupt_state_files_never_hide_changes() {
 fn a_linked_worktree_has_a_review_of_its_own() {
     let w = World::with("plain-worktree", &[("a.txt", "a\n")]);
     let wt = w.root.join("wt");
-    w.git(&["worktree", "add", "-q", "-b", "wt", wt.to_str().unwrap()]);
+    // Git can't create a worktree at a canonical Windows path (`\\?\C:\...`).
+    let arg = wt.to_str().unwrap();
+    let arg = arg.strip_prefix(r"\\?\").unwrap_or(arg);
+    w.git(&["worktree", "add", "-q", "-b", "wt", arg]);
     std::fs::write(wt.join("a.txt"), "a in wt\n").unwrap();
     w.write("a.txt", "a in main\n");
     let mut c = w.verdict(&[]);
