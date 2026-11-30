@@ -295,3 +295,338 @@ fn hook_reviews_what_a_shell_command_changed() {
     r.submit();
     r.finish();
 }
+
+// ------------------------------------------------------------ edge cases
+
+#[test]
+fn hook_prompt_queued_mid_turn_keeps_the_turn_going() {
+    let w = World::with("hook-queued", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a");
+    agent.edit("a.txt", "a2\n");
+    // The user types another message while the agent is still working.
+    agent.prompt("and b too");
+    agent.edit("b.txt", "b2\n");
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["a.txt", "b.txt"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+}
+
+#[test]
+fn hook_reviews_what_a_sub_agent_changed() {
+    let w = World::with("hook-subagent", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("delegate");
+    // The sub-agent's own edits aren't in this transcript.
+    w.write("a.txt", "a by sub-agent\n");
+    w.write("new.txt", "new by sub-agent\n");
+    agent.tool("Task", json!({ "prompt": "edit a" }));
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["a.txt", "new.txt"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+}
+
+#[test]
+fn hook_reviews_a_file_the_agent_deleted() {
+    let w = World::with("hook-delete", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("remove a");
+    w.remove("a.txt");
+    agent.tool("Bash", json!({ "command": "rm a.txt" }));
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["a.txt"]);
+    assert_eq!(s.status("a.txt"), "D");
+    r.approve_all();
+    r.submit();
+    r.finish();
+    w.verdict_quiet(&["--no-session"]);
+}
+
+#[test]
+fn hook_change_undone_in_the_same_turn_opens_nothing() {
+    let w = World::with("hook-undone", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("try something");
+    agent.edit("a.txt", "a2\n");
+    agent.edit("tmp.txt", "scratch\n");
+    agent.edit("a.txt", "a\n");
+    w.remove("tmp.txt");
+    agent.tool("Bash", json!({ "command": "rm tmp.txt" }));
+    let mut r = agent.stop();
+    assert!(r.open().is_none());
+    assert_eq!(Agent::blocked(&r.finish()), None);
+}
+
+#[test]
+fn hook_reverting_a_rejected_change_lets_the_agent_stop() {
+    let w = World::with("hook-revert", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.reject("a.txt", 0, "undo this");
+    r.submit();
+    assert!(Agent::blocked(&r.finish()).is_some());
+    agent.edit("a.txt", "a\n");
+    let mut r = agent.stop();
+    assert!(r.open().is_none(), "nothing left to review after the undo");
+    assert_eq!(Agent::blocked(&r.finish()), None);
+    w.verdict_quiet(&["--no-session"]);
+}
+
+#[test]
+fn hook_edit_to_an_approved_hunk_in_the_fix_round_shows_again() {
+    let w = World::with("hook-reedit", &[("a.txt", &ten())]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a");
+    agent.edit("a.txt", &ten_with(&[(1, "first"), (10, "last")]));
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve("a.txt", 0);
+    r.reject("a.txt", 1, "not last");
+    r.submit();
+    assert!(Agent::blocked(&r.finish()).is_some());
+    // While fixing hunk 1 the agent also changes the hunk already approved.
+    agent.edit("a.txt", &ten_with(&[(1, "FIRST!"), (10, "end")]));
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(
+        s.changes("a.txt"),
+        ["-first", "+FIRST!", "-line 10", "+end"]
+    );
+    r.quit();
+    r.finish();
+}
+
+#[test]
+fn hook_comments_and_questions_send_the_agent_back() {
+    let w = World::with("hook-ask", &[("a.txt", &ten())]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a");
+    agent.edit("a.txt", &ten_with(&[(1, "first"), (10, "last")]));
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.decide("comment", "a.txt", 0, "name it better");
+    r.decide("ask", "a.txt", 1, "is last needed?");
+    r.submit();
+    let reason = Agent::blocked(&r.finish()).expect("feedback to act on");
+    assert!(reason.contains("name it better"), "{reason}");
+    assert!(reason.contains("is last needed?"), "{reason}");
+}
+
+#[test]
+fn hook_reviews_by_snapshot_when_the_transcript_is_missing() {
+    let w = World::with("hook-no-transcript", &[("a.txt", "a\n")]);
+    w.write("mine.txt", "user's\n");
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a");
+    agent.edit("a.txt", "a2\n");
+    std::fs::remove_file(&agent.transcript).unwrap();
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    // The snapshot alone still keeps the user's earlier edit out.
+    assert_eq!(s.files(), ["a.txt"]);
+    r.quit();
+    r.finish();
+}
+
+#[test]
+fn hook_ignores_edits_outside_the_repository() {
+    let w = World::with("hook-outside", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("write a note in /tmp");
+    let outside = w.root.join("outside.txt");
+    std::fs::write(&outside, "x\n").unwrap();
+    agent.tool("Write", json!({ "file_path": outside, "content": "x\n" }));
+    let mut r = agent.stop();
+    assert!(r.open().is_none());
+    assert_eq!(Agent::blocked(&r.finish()), None);
+}
+
+#[test]
+fn hook_does_nothing_when_disabled() {
+    let w = World::with("hook-disabled", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a");
+    agent.edit("a.txt", "a2\n");
+    let mut c = w.verdict(&["hook"]);
+    c.env("VERDICT_DISABLE", "1");
+    let mut r = Review::start(&w, c, Some(agent.hook_input("Stop", json!({}))));
+    assert!(r.open().is_none());
+    let out = r.finish();
+    assert!(out.stdout.is_empty());
+}
+
+#[test]
+fn hook_bad_input_never_fails_the_agent() {
+    let w = World::with("hook-bad-input", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    let outside = w.root.join("not-a-repo");
+    std::fs::create_dir_all(&outside).unwrap();
+    for input in [
+        String::new(),
+        "not json".to_owned(),
+        "[]".to_owned(),
+        json!({ "hook_event_name": "Stop" }).to_string(),
+        agent.hook_input("Stop", json!({ "session_id": 42 })),
+        agent.hook_input("Stop", json!({ "cwd": outside })),
+        agent.hook_input("Stop", json!({ "cwd": w.root.join("missing") })),
+        agent.hook_input("UserPromptSubmit", json!({ "transcript_path": "/nope" })),
+        agent.hook_input("SomethingNew", json!({})),
+    ] {
+        let mut r = Review::start(&w, w.verdict(&["hook"]), Some(input.clone()));
+        assert!(r.open().is_none(), "{input}");
+        let out = r.finish();
+        assert!(out.stdout.is_empty(), "{input}");
+    }
+}
+
+#[test]
+fn hook_works_from_a_subdirectory() {
+    let w = World::with("hook-subdir", &[("src/a.rs", "a\n"), ("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    // Claude Code started in src/.
+    let sub = w.repo.join("src");
+    let input = |a: &Agent, ev: &str| a.hook_input(ev, json!({ "cwd": sub, "prompt": "edit" }));
+    agent.log(json!({ "type": "user", "message": { "content": "edit" } }));
+    let mut r = Review::start(
+        &w,
+        w.verdict(&["hook"]),
+        Some(input(&agent, "UserPromptSubmit")),
+    );
+    r.finish();
+    agent.edit("src/a.rs", "a2\n");
+    agent.edit("b.txt", "b2\n");
+    let mut r = Review::start(&w, w.verdict(&["hook"]), Some(input(&agent, "Stop")));
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["b.txt", "src/a.rs"]);
+    r.quit();
+    r.finish();
+}
+
+#[test]
+fn hook_session_id_cannot_escape_verdicts_directory() {
+    let w = World::with("hook-session-id", &[("a.txt", "a\n")]);
+    let transcript = w.root.join("evil.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    let agent = Agent {
+        w: &w,
+        id: "../../../escaped".into(),
+        transcript,
+    };
+    agent.prompt("edit a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.quit();
+    r.finish();
+    for p in [
+        w.repo.join("escaped.json"),
+        w.repo.join(".git/escaped.json"),
+        w.repo.join(".git/verdict/escaped.json"),
+        w.root.join("escaped.json"),
+    ] {
+        assert!(!p.exists(), "{} was written", p.display());
+    }
+}
+
+#[test]
+fn hook_reload_during_review_keeps_to_the_sessions_files() {
+    let w = World::with("hook-reload", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    assert_eq!(r.open().unwrap().files(), ["a.txt"]);
+    // The user edits another file while the review is open, and fixes a by hand.
+    w.write("b.txt", "b by the user\n");
+    w.write("a.txt", "a3\n");
+    r.send(json!({ "do": "reload" }));
+    let s = r.expect("reload");
+    assert_eq!(s.files(), ["a.txt"]);
+    assert_eq!(s.changes("a.txt"), ["-a", "+a3"]);
+    r.quit();
+    r.finish();
+}
+
+#[test]
+fn hook_one_sessions_approval_keeps_anothers_commit_in_review() {
+    let w = World::with("hook-two-commit", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let one = Agent::new(&w, "one");
+    let two = Agent::new(&w, "two");
+    one.prompt("edit a");
+    two.prompt("edit b and commit");
+    two.edit("b.txt", "b by two\n");
+    two.git(&["commit", "-qm", "two", "--", "b.txt"]);
+    one.edit("a.txt", "a by one\n");
+    let mut r = one.stop();
+    assert_eq!(r.open().unwrap().files(), ["a.txt"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+    // One approved all it was shown; two's commit was never reviewed.
+    let mut r = two.stop();
+    let s = r
+        .open()
+        .expect("two's unreviewed commit must still be reviewed");
+    assert_eq!(s.files(), ["b.txt"]);
+    assert_eq!(s.changes("b.txt"), ["-b", "+b by two"]);
+    r.quit();
+    r.finish();
+}
+
+#[test]
+fn hook_two_sessions_in_one_file_each_see_the_file() {
+    let w = World::with("hook-two-same", &[("a.txt", &ten())]);
+    let one = Agent::new(&w, "one");
+    let two = Agent::new(&w, "two");
+    one.prompt("edit the top");
+    two.prompt("edit the bottom");
+    one.edit("a.txt", &ten_with(&[(1, "one was here")]));
+    let both = ten_with(&[(1, "one was here"), (10, "two was here")]);
+    two.edit("a.txt", &both);
+    let mut r = one.stop();
+    assert_eq!(r.open().unwrap().files(), ["a.txt"]);
+    r.approve("a.txt", 0);
+    r.submit();
+    r.finish();
+    let mut r = two.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.changes("a.txt"), ["-line 10", "+two was here"]);
+    r.quit();
+    r.finish();
+}
+
+#[test]
+fn hook_sessionend_then_new_session_starts_clean() {
+    let w = World::with("hook-end", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let one = Agent::new(&w, "one");
+    one.prompt("edit a");
+    one.edit("a.txt", "a2\n");
+    let mut r = one.stop();
+    r.open().unwrap();
+    r.approve_all();
+    r.submit();
+    r.finish();
+    let mut r = Review::start(
+        &w,
+        w.verdict(&["hook"]),
+        Some(one.hook_input("SessionEnd", json!({}))),
+    );
+    r.finish();
+    let two = Agent::new(&w, "two");
+    two.prompt("edit b");
+    two.edit("b.txt", "b2\n");
+    let mut r = two.stop();
+    assert_eq!(r.open().unwrap().files(), ["b.txt"]);
+    r.quit();
+    r.finish();
+}

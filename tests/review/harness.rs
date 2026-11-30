@@ -177,14 +177,24 @@ impl Review {
 
     /// The next state the review shows, or `None` if verdict exits first.
     pub fn next(&mut self) -> Option<Value> {
+        let v = self.next_any()?;
+        if v["event"] == "error" {
+            panic!("script error: {}", v["error"]);
+        }
+        Some(v)
+    }
+
+    /// The next thing the review writes, errors included.
+    pub fn next_raw(&mut self) -> Value {
+        self.next_any().expect("verdict exited")
+    }
+
+    fn next_any(&mut self) -> Option<Value> {
         let start = Instant::now();
         loop {
             let shown = self.shown();
             if let Some(v) = shown.get(self.seen) {
                 self.seen += 1;
-                if v["event"] == "error" {
-                    panic!("script error: {}", v["error"]);
-                }
                 return Some(v.clone());
             }
             if let Some(child) = self.child.as_mut()
