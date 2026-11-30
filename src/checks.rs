@@ -125,11 +125,11 @@ fn run(repo: &Path, command: &str) -> (bool, String) {
     }
 }
 
-#[cfg(test)]
+// The test runs shell commands, so it's Unix only.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn runs_checks_in_the_background() {
         let dir = crate::testutil::temp_dir("checks");
