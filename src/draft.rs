@@ -32,6 +32,9 @@ struct Store {
 struct Stamped {
     saved: u64,
     text: String,
+    /// Project rules being written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -49,13 +52,19 @@ struct FileDraft {
 struct HunkDraft {
     /// Checked on restore, as a guard against a changed diff algorithm.
     header: String,
+    #[serde(deserialize_with = "decision_or_pending")]
     decision: Decision,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     note: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    edit: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     comments: Vec<CommentDraft>,
+}
+
+/// A saved decision. One verdict no longer has (a hunk edited by the reviewer,
+/// before editing was removed) comes back undecided.
+fn decision_or_pending<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Decision, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or(Decision::Pending))
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -92,6 +101,7 @@ fn source_key(s: &Source) -> String {
         Source::Worktree => "worktree".into(),
         Source::Staged => "staged".into(),
         Source::Range { old, new, .. } => format!("{old}..{new}"),
+        Source::Patch { label } => format!("patch:{label}"),
     }
 }
 
@@ -121,7 +131,6 @@ fn capture(f: &FileDiff, saved: u64) -> Option<FileDraft> {
             header: h.header.clone(),
             decision: h.decision,
             note: h.note.clone(),
-            edit: (h.decision == Decision::Edit).then(|| h.edit_buf.clone()),
             comments: h
                 .comments
                 .iter()
@@ -148,7 +157,7 @@ fn capture(f: &FileDiff, saved: u64) -> Option<FileDraft> {
 }
 
 /// Put a saved draft back into `f`. False if it doesn't fit the file's hunks.
-fn restore(f: &mut FileDiff, d: &FileDraft, read_only: bool) -> bool {
+fn restore(f: &mut FileDiff, d: &FileDraft) -> bool {
     let fits = d.hunks.len() == f.hunks.len()
         && d.hunks.iter().zip(&f.hunks).all(|(dh, h)| {
             dh.header == h.header
@@ -163,14 +172,8 @@ fn restore(f: &mut FileDiff, d: &FileDraft, read_only: bool) -> bool {
     f.file_mode = d.file_mode;
     f.note.clone_from(&d.note);
     for (h, dh) in f.hunks.iter_mut().zip(&d.hunks) {
-        h.decision = match dh.decision {
-            Decision::Edit if read_only || f.binary => Decision::Pending,
-            other => other,
-        };
+        h.decision = dh.decision;
         h.note.clone_from(&dh.note);
-        if let (Decision::Edit, Some(e)) = (h.decision, &dh.edit) {
-            h.edit_buf.clone_from(e);
-        }
         h.comments = dh
             .comments
             .iter()
@@ -182,6 +185,89 @@ fn restore(f: &mut FileDiff, d: &FileDraft, read_only: bool) -> bool {
             .collect();
     }
     true
+}
+
+/// One thing the reviewer has decided or written and not submitted yet, for
+/// `verdict notes --reviewer`.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Peek {
+    /// Empty for the general message.
+    pub path: String,
+    /// The first line of the new version the hunk shows, or the comment's line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// approve, reject, edit, comment, ask, file-reject, file-comment, or general.
+    pub decision: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// The new side's start line in a hunk header: 15 in "@@ -15,6 +15,7 @@".
+fn header_line(header: &str) -> Option<usize> {
+    let plus = header.split_whitespace().find(|w| w.starts_with('+'))?;
+    let n: usize = plus[1..].split(',').next()?.parse().ok()?;
+    Some(n.max(1))
+}
+
+/// What the reviewer has decided or written in unsubmitted reviews of this repo,
+/// newest first.
+pub fn peek(repo: &Path) -> Vec<Peek> {
+    let d = Drafts {
+        path: store::dir(repo).map(|d| d.join("draft.json")),
+        keys: Vec::new(),
+        review: String::new(),
+        last: None,
+    };
+    let store = d.load();
+    let mut files: Vec<&FileDraft> = store.files.values().collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.saved));
+    let name = |d: Decision| {
+        serde_json::to_value(d)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for g in store.general.values() {
+        if !g.text.trim().is_empty() {
+            out.push(Peek {
+                path: String::new(),
+                line: None,
+                decision: "general".into(),
+                note: g.text.trim().to_owned(),
+            });
+        }
+    }
+    for f in files {
+        if let Some(m) = f.file_mode {
+            out.push(Peek {
+                path: f.path.clone(),
+                line: None,
+                decision: format!("file-{}", name(m)),
+                note: f.note.trim().to_owned(),
+            });
+        }
+        for h in &f.hunks {
+            let line = header_line(&h.header);
+            if h.decision != Decision::Pending || !h.note.trim().is_empty() {
+                out.push(Peek {
+                    path: f.path.clone(),
+                    line,
+                    decision: name(h.decision),
+                    note: h.note.trim().to_owned(),
+                });
+            }
+            for c in h.comments.iter().filter(|c| !c.text.trim().is_empty()) {
+                out.push(Peek {
+                    path: f.path.clone(),
+                    line,
+                    decision: format!("line-comment (hunk lines {}-{})", c.first + 1, c.last + 1),
+                    note: c.text.trim().to_owned(),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The draft of one open review.
@@ -213,21 +299,17 @@ impl Drafts {
             last: None,
         };
         let store = d.load();
-        let read_only = r.source.read_only();
         let mut restored = 0;
         for (f, k) in r.files.iter_mut().zip(&d.keys) {
-            if store
-                .files
-                .get(k)
-                .is_some_and(|fd| restore(f, fd, read_only))
-            {
+            if store.files.get(k).is_some_and(|fd| restore(f, fd)) {
                 restored += 1;
             }
         }
         if let Some(g) = store.general.get(&d.review) {
             r.general.clone_from(&g.text);
+            r.rules.clone_from(&g.rules);
         }
-        if restored > 0 || !r.general.is_empty() {
+        if restored > 0 || !r.general.is_empty() || !r.rules.is_empty() {
             r.dirty = true;
         }
         d.last = Some(snapshot(r, 0));
@@ -290,7 +372,7 @@ impl Drafts {
                 None => store.files.remove(k),
             };
         }
-        if r.general.trim().is_empty() {
+        if r.general.trim().is_empty() && r.rules.is_empty() {
             store.general.remove(&self.review);
         } else {
             store.general.insert(
@@ -298,6 +380,7 @@ impl Drafts {
                 Stamped {
                     saved: t,
                     text: r.general.clone(),
+                    rules: r.rules.clone(),
                 },
             );
         }
@@ -324,7 +407,7 @@ impl Drafts {
 /// This review's part of the store, as text, to compare with the last save.
 fn snapshot(r: &Review, saved: u64) -> String {
     let files: Vec<Option<FileDraft>> = r.files.iter().map(|f| capture(f, saved)).collect();
-    serde_json::to_string(&(files, &r.general)).unwrap_or_default()
+    serde_json::to_string(&(files, &r.general, &r.rules)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -341,6 +424,7 @@ mod tests {
             old_path: None,
             status: Status::Modified,
             mode: crate::git::Mode::Regular,
+            old_mode: None,
             binary: false,
             new_exists: true,
             old_bytes: old.into(),
@@ -366,6 +450,14 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_from_an_older_verdict_comes_back_undecided() {
+        let h: HunkDraft =
+            serde_json::from_str(r#"{"header":"@@ -1 +1 @@","decision":"edit","edit":"x\n"}"#)
+                .unwrap();
+        assert_eq!(h.decision, Decision::Pending);
+    }
+
+    #[test]
     fn decisions_notes_and_comments_come_back() {
         let dir = repo();
         let mut r = review(vec![file("a.txt", OLD, NEW), file("b.txt", "x\n", "y\n")]);
@@ -373,14 +465,14 @@ mod tests {
         assert_eq!(n, 0);
         r.set_decision(Decision::Reject);
         r.files[0].hunks[0].note = "no capitals".into();
-        r.files[0].hunks[1].decision = Decision::Edit;
-        r.files[0].hunks[1].edit_buf = "Q\n".into();
+        r.files[0].hunks[1].decision = Decision::Ask;
         r.files[0].hunks[1].comments.push(LineComment {
             first: 3,
             last: 4,
             text: "why?".into(),
         });
         r.general = "thanks".into();
+        r.rules = vec!["Never unwrap".into()];
         d.save(&r);
 
         // Reopened with the same diff: everything is back.
@@ -390,11 +482,11 @@ mod tests {
         let h = &again.files[0].hunks;
         assert_eq!(h[0].decision, Decision::Reject);
         assert_eq!(h[0].note, "no capitals");
-        assert_eq!(h[1].decision, Decision::Edit);
-        assert_eq!(h[1].edit_buf, "Q\n");
+        assert_eq!(h[1].decision, Decision::Ask);
         assert_eq!(h[1].comments[0].text, "why?");
         assert_eq!(again.files[1].hunks[0].decision, Decision::Pending);
         assert_eq!(again.general, "thanks");
+        assert_eq!(again.rules, ["Never unwrap"]);
         assert!(again.dirty);
 
         // A changed file doesn't get the old decisions.

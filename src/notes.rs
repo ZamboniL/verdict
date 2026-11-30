@@ -1,0 +1,760 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Notes the agent writes about its own changes: why it made a change, what to
+//! look at, an answer to a question you asked in your last review.
+//!
+//! The agent writes them with `verdict note` while it works, into
+//! `.git/verdict/notes.json`. An open review picks them up within a second, and
+//! shows each one over the hunk it's about, next to verdict's own risk flags, so
+//! you see the agent's claim and verdict's check side by side. Submitting a review
+//! of the working tree clears the notes about the files it covered: they were about
+//! that version of the change.
+//!
+//! The file format is Hunk's agent-context sidecar (`version`, `summary`, `files[]`
+//! with `path`, `summary` and `annotations[]` of `newRange`/`oldRange`, `summary`,
+//! `rationale`, `author`), so a file written for Hunk loads as it is, with
+//! `--agent-context FILE` or `verdict note --stdin`. verdict adds `hunk` (a
+//! 1-based hunk number) as a third way to anchor a note. Hunk's batch format for
+//! live comments (`{"comments": [{"filePath", "newLine", "summary", ...}]}`) is
+//! read too.
+
+use crate::diff::FileDiff;
+use crate::store;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// The notes file: Hunk's agent-context format.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct NoteFile {
+    #[serde(default = "one")]
+    pub version: u32,
+    /// What the whole change is about.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default)]
+    pub files: Vec<FileNotes>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl Default for NoteFile {
+    fn default() -> NoteFile {
+        NoteFile {
+            version: 1,
+            summary: String::new(),
+            files: Vec::new(),
+        }
+    }
+}
+
+/// The agent's notes on one file.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct FileNotes {
+    /// Repo-relative, `/`-separated. For a rename, either side's path.
+    pub path: String,
+    /// What changed in this file and why.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default)]
+    pub annotations: Vec<Note>,
+}
+
+/// One note: its headline, what it's anchored to, and who wrote it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    /// Lines of the new version it's about, 1-based and inclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_range: Option<[usize; 2]>,
+    /// Lines of the old version (for code that was removed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_range: Option<[usize; 2]>,
+    /// The hunk it's about, 1-based, as numbered in the review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunk: Option<usize>,
+    /// The headline.
+    pub summary: String,
+    /// Why: the longer explanation.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rationale: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    /// `low`, `medium` or `high`: how sure the agent is of the change.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub confidence: String,
+}
+
+impl Note {
+    /// "lines 12-14", "line 3", "removed lines 7-9", "hunk 2", or "" for the file.
+    pub fn place(&self) -> String {
+        let span = |side: &str, [a, b]: [usize; 2]| {
+            if a == b {
+                format!("{side}line {a}")
+            } else {
+                format!("{side}lines {a}-{b}")
+            }
+        };
+        match (self.new_range, self.old_range, self.hunk) {
+            (Some(r), _, _) => span("", r),
+            (None, Some(r), _) => span("removed ", r),
+            (None, None, Some(h)) => format!("hunk {h}"),
+            _ => String::new(),
+        }
+    }
+
+    /// The headline with its author: "Claude: Retry on 503 only".
+    pub fn headline(&self) -> String {
+        let who = if self.author.trim().is_empty() {
+            "Agent"
+        } else {
+            self.author.trim()
+        };
+        let mut s = format!("{who}: {}", self.summary.trim());
+        if !self.confidence.is_empty() {
+            s.push_str(&format!(" ({} confidence)", self.confidence));
+        }
+        s
+    }
+}
+
+/// Hunk's batch format for live comments.
+#[derive(Deserialize)]
+struct Batch {
+    comments: Vec<BatchItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchItem {
+    file_path: String,
+    #[serde(default)]
+    new_line: Option<usize>,
+    #[serde(default)]
+    old_line: Option<usize>,
+    #[serde(default, alias = "hunkNumber")]
+    hunk: Option<usize>,
+    summary: String,
+    #[serde(default)]
+    rationale: String,
+    #[serde(default)]
+    author: String,
+}
+
+/// Parse notes in any of the accepted formats: the sidecar file, Hunk's batch of
+/// live comments, or a bare list of `{ "path", ... }` file entries.
+pub fn parse(text: &str) -> Result<NoteFile, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+    let nf = if v.get("comments").is_some() {
+        let b: Batch = serde_json::from_value(v).map_err(|e| format!("comments: {e}"))?;
+        let mut nf = NoteFile::default();
+        for c in b.comments {
+            let note = Note {
+                new_range: c.new_line.map(|l| [l, l]),
+                old_range: c.old_line.map(|l| [l, l]),
+                hunk: c.hunk,
+                summary: c.summary,
+                rationale: c.rationale,
+                author: c.author,
+                confidence: String::new(),
+            };
+            nf.add(&c.file_path, note);
+        }
+        nf
+    } else if v.is_array() {
+        let files: Vec<FileNotes> = serde_json::from_value(v).map_err(|e| format!("files: {e}"))?;
+        NoteFile {
+            files,
+            ..NoteFile::default()
+        }
+    } else {
+        serde_json::from_value(v).map_err(|e| e.to_string())?
+    };
+    nf.validate()?;
+    Ok(nf)
+}
+
+impl NoteFile {
+    fn validate(&self) -> Result<(), String> {
+        for f in &self.files {
+            if f.path.trim().is_empty() {
+                return Err("a file entry has no path".into());
+            }
+            for n in &f.annotations {
+                if n.summary.trim().is_empty() {
+                    return Err(format!("a note on {} has no summary", f.path));
+                }
+                for [a, b] in n.new_range.iter().chain(&n.old_range) {
+                    if *a == 0 || b < a {
+                        return Err(format!(
+                            "a note on {} has the range [{a}, {b}]: lines start at 1 and \
+                             the end can't come before the start",
+                            f.path
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, path: &str) -> &mut FileNotes {
+        let i = match self.files.iter().position(|f| f.path == path) {
+            Some(i) => i,
+            None => {
+                self.files.push(FileNotes {
+                    path: path.to_owned(),
+                    ..FileNotes::default()
+                });
+                self.files.len() - 1
+            }
+        };
+        &mut self.files[i]
+    }
+
+    /// Add a note about `path`. The same note written twice is kept once.
+    pub fn add(&mut self, path: &str, note: Note) {
+        let e = self.entry(path);
+        if !e.annotations.contains(&note) {
+            e.annotations.push(note);
+        }
+    }
+
+    /// Set the summary of `path`.
+    pub fn set_file_summary(&mut self, path: &str, summary: &str) {
+        self.entry(path).summary = summary.trim().to_owned();
+    }
+
+    /// Take in every note of `other`.
+    pub fn merge(&mut self, other: NoteFile) {
+        if !other.summary.trim().is_empty() {
+            self.summary = other.summary;
+        }
+        for f in other.files {
+            if !f.summary.is_empty() {
+                self.set_file_summary(&f.path, &f.summary);
+            }
+            for n in f.annotations {
+                self.add(&f.path, n);
+            }
+        }
+    }
+
+    /// Drop the notes about `paths`, and the summary once no file is left.
+    pub fn forget(&mut self, paths: &[&str]) {
+        self.files.retain(|f| !paths.contains(&f.path.as_str()));
+        if self.files.is_empty() {
+            self.summary.clear();
+        }
+    }
+
+    /// Whether the file holds no summary and no notes.
+    pub fn is_empty(&self) -> bool {
+        self.summary.trim().is_empty() && self.files.is_empty()
+    }
+
+    /// How many notes, file summaries included.
+    pub fn count(&self) -> usize {
+        self.files
+            .iter()
+            .map(|f| f.annotations.len() + usize::from(!f.summary.is_empty()))
+            .sum()
+    }
+}
+
+/// `.git/verdict/notes.json`.
+pub fn path(repo: &Path) -> Option<PathBuf> {
+    Some(store::dir(repo)?.join("notes.json"))
+}
+
+/// The repo's notes; empty when there are none or the file can't be read.
+pub fn load(repo: &Path) -> NoteFile {
+    path(repo)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| parse(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Write the repo's notes; an empty set removes the file.
+pub fn save(repo: &Path, notes: &NoteFile) -> Result<(), String> {
+    let p = path(repo).ok_or("not inside a git repository")?;
+    if notes.is_empty() {
+        return match std::fs::remove_file(&p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        };
+    }
+    let text = serde_json::to_string_pretty(notes).map_err(|e| e.to_string())?;
+    store::write_atomic(&p, text).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// The repo's notes for changing them: an error, rather than an empty set, when
+/// the file is there but can't be read, so a change doesn't wipe it.
+fn load_strict(p: &Path) -> Result<NoteFile, String> {
+    match std::fs::read_to_string(p) {
+        Ok(t) if t.trim().is_empty() => Ok(NoteFile::default()),
+        Ok(t) => parse(&t).map_err(|e| {
+            format!(
+                "{} can't be read ({e}); fix or delete it, verdict won't overwrite it",
+                p.display()
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(NoteFile::default()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+/// A lock held by creating a file that only one process can create; removed when
+/// dropped.
+struct Lock(PathBuf);
+
+impl Lock {
+    /// Wait for the lock at `p`. A lock file older than `STALE` was left by a
+    /// process that died holding it, and is taken over.
+    fn take(p: &Path) -> Result<Lock, String> {
+        const STALE: std::time::Duration = std::time::Duration::from_secs(10);
+        let give_up = std::time::Instant::now() + 2 * STALE;
+        loop {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(p)
+            {
+                Ok(_) => return Ok(Lock(p.to_path_buf())),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let old = std::fs::metadata(p)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age > STALE);
+                    if old {
+                        let _ = std::fs::remove_file(p);
+                    } else if std::time::Instant::now() > give_up {
+                        return Err(format!(
+                            "{} is held by another verdict; delete it if none is running",
+                            p.display()
+                        ));
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                Err(e) => return Err(format!("{}: {e}", p.display())),
+            }
+        }
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Change the repo's notes in place. Holds `notes.lock` from reading to writing: an
+/// agent often runs several `verdict note` commands at once, and without it each
+/// would write back what it read, dropping the others' notes.
+pub fn update(repo: &Path, f: impl FnOnce(&mut NoteFile)) -> Result<(), String> {
+    let p = path(repo).ok_or("not inside a git repository")?;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let _lock = Lock::take(&p.with_file_name("notes.lock"))?;
+    let mut n = load_strict(&p)?;
+    f(&mut n);
+    save(repo, &n)
+}
+
+/// The notes as placed in a review: each one on the hunk it's about, or on its
+/// file.
+#[derive(Clone, Debug, Default)]
+pub struct Placed {
+    /// What the whole change is about.
+    pub summary: String,
+    /// Per file of the review: (hunk or `None` for the file, note).
+    pub by_file: Vec<Vec<(Option<usize>, Note)>>,
+    /// File summaries, per file of the review.
+    pub file_summary: Vec<String>,
+    /// Notes about files that aren't in this review.
+    pub elsewhere: usize,
+}
+
+impl Placed {
+    /// The notes placed on hunk `hi` of file `fi`.
+    pub fn on_hunk(&self, fi: usize, hi: usize) -> impl Iterator<Item = &Note> {
+        self.by_file
+            .get(fi)
+            .into_iter()
+            .flatten()
+            .filter(move |(h, _)| *h == Some(hi))
+            .map(|(_, n)| n)
+    }
+
+    /// The notes on file `fi` as a whole.
+    pub fn on_file(&self, fi: usize) -> impl Iterator<Item = &Note> {
+        self.by_file
+            .get(fi)
+            .into_iter()
+            .flatten()
+            .filter(|(h, _)| h.is_none())
+            .map(|(_, n)| n)
+    }
+
+    /// The agent's summary of file `fi`, if it wrote one.
+    pub fn summary_of(&self, fi: usize) -> Option<&str> {
+        self.file_summary
+            .get(fi)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Notes placed in the review, file summaries included.
+    pub fn total(&self) -> usize {
+        self.by_file.iter().map(Vec::len).sum::<usize>()
+            + self.file_summary.iter().filter(|s| !s.is_empty()).count()
+    }
+
+    /// Hunks with a note, in review order, for jumping between them.
+    pub fn noted_hunks(&self) -> Vec<(usize, usize)> {
+        let mut v: Vec<(usize, usize)> = self
+            .by_file
+            .iter()
+            .enumerate()
+            .flat_map(|(fi, ns)| ns.iter().filter_map(move |(h, _)| h.map(|h| (fi, h))))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+}
+
+/// Distance from line index `at` to the span `r` (0 inside it).
+fn distance(r: &std::ops::Range<usize>, at: usize) -> usize {
+    if r.contains(&at) || r.start == at {
+        0
+    } else if at < r.start {
+        r.start - at
+    } else {
+        at + 1 - r.end
+    }
+}
+
+/// Place `notes` on the hunks of `files`. A note with lines goes to the hunk that
+/// shows them, or the nearest one; a note with a hunk number to that hunk; a note
+/// with neither to its file.
+pub fn place(notes: &NoteFile, files: &[FileDiff]) -> Placed {
+    let mut p = Placed {
+        summary: notes.summary.trim().to_owned(),
+        by_file: vec![Vec::new(); files.len()],
+        file_summary: vec![String::new(); files.len()],
+        elsewhere: 0,
+    };
+    for fnotes in &notes.files {
+        let Some(fi) = files
+            .iter()
+            .position(|f| f.path == fnotes.path || f.old_path.as_deref() == Some(&fnotes.path))
+        else {
+            p.elsewhere += fnotes.annotations.len() + usize::from(!fnotes.summary.is_empty());
+            continue;
+        };
+        let f = &files[fi];
+        if !fnotes.summary.is_empty() {
+            p.file_summary[fi].clone_from(&fnotes.summary);
+        }
+        for n in &fnotes.annotations {
+            let nearest = |line: usize, old: bool| {
+                let at = line.saturating_sub(1);
+                f.hunks
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, h)| distance(if old { &h.ctx_old } else { &h.ctx_new }, at))
+                    .map(|(hi, _)| hi)
+            };
+            let hunk = match (n.new_range, n.old_range, n.hunk) {
+                (Some([a, _]), _, _) => nearest(a, false),
+                (None, Some([a, _]), _) => nearest(a, true),
+                (None, None, Some(h)) => (h >= 1 && h <= f.hunks.len()).then(|| h - 1),
+                _ => None,
+            };
+            p.by_file[fi].push((hunk, n.clone()));
+        }
+    }
+    p
+}
+
+/// When the notes file last changed, to notice new notes while a review is open.
+pub fn stamp(repo: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path(repo)?).ok()?.modified().ok()
+}
+
+/// Watches the notes file and reloads it when it changes.
+pub struct Live {
+    repo: PathBuf,
+    stamp: Option<SystemTime>,
+    next: std::time::Instant,
+    /// Notes from `--agent-context`, kept on every reload.
+    extra: NoteFile,
+}
+
+impl Live {
+    /// Follow the notes file of `repo`, adding `extra` (from `--agent-context`).
+    pub fn new(repo: &Path, extra: NoteFile) -> Live {
+        Live {
+            repo: repo.to_path_buf(),
+            stamp: stamp(repo),
+            next: std::time::Instant::now(),
+            extra,
+        }
+    }
+
+    /// Everything to show: the repo's notes and the extra ones.
+    pub fn read(&self) -> NoteFile {
+        let mut n = load(&self.repo);
+        n.merge(self.extra.clone());
+        n
+    }
+
+    /// The notes, if the file changed since the last look. Looks at most once a
+    /// second.
+    pub fn changed(&mut self) -> Option<NoteFile> {
+        let now = std::time::Instant::now();
+        if now < self.next {
+            return None;
+        }
+        self.next = now + std::time::Duration::from_secs(1);
+        let s = stamp(&self.repo);
+        if s == self.stamp {
+            return None;
+        }
+        self.stamp = s;
+        Some(self.read())
+    }
+}
+
+/// How the agent should call verdict: `verdict` when that's on `PATH` and is this
+/// program, else this program's full path.
+pub fn command() -> String {
+    let exe = std::env::current_exe().ok();
+    let name = if cfg!(windows) {
+        "verdict.exe"
+    } else {
+        "verdict"
+    };
+    let on_path = std::env::var_os("PATH").is_some_and(|p| {
+        std::env::split_paths(&p).any(|d| {
+            let c = d.join(name);
+            c.is_file()
+                && match &exe {
+                    Some(e) => std::fs::canonicalize(&c).ok() == std::fs::canonicalize(e).ok(),
+                    None => true,
+                }
+        })
+    });
+    match exe {
+        Some(e) if !on_path && !cfg!(test) => e.display().to_string(),
+        _ => "verdict".into(),
+    }
+}
+
+/// `PATH[:LINE[-END]]` as the agent typed it: the path relative to the repo, and
+/// the lines.
+pub fn parse_target(
+    repo: &Path,
+    cwd: &Path,
+    spec: &str,
+) -> Result<(String, Option<[usize; 2]>), String> {
+    let (path, lines) = match spec.rsplit_once(':') {
+        Some((p, l))
+            if !p.is_empty()
+                && l.chars().all(|c| c.is_ascii_digit() || c == '-')
+                && !l.is_empty() =>
+        {
+            let (a, b) = match l.split_once('-') {
+                Some((a, b)) => (a, b),
+                None => (l, l),
+            };
+            let a: usize = a.parse().map_err(|_| format!("{spec}: bad line number"))?;
+            let b: usize = b.parse().map_err(|_| format!("{spec}: bad line number"))?;
+            if a == 0 || b < a {
+                return Err(format!(
+                    "{spec}: lines start at 1, and the end can't come before the start"
+                ));
+            }
+            (p, Some([a, b]))
+        }
+        _ => (spec, None),
+    };
+    let rel = crate::session::repo_path(repo, &cwd.join(path))
+        .ok_or_else(|| format!("{path} is outside the repository"))?;
+    if rel.is_empty() {
+        return Err(format!("{path}: name a file"));
+    }
+    Ok((rel, lines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::{compute_hunks, split_lines};
+    use crate::git::{Mode, Status};
+
+    fn file(path: &str, old: &str, new: &str) -> FileDiff {
+        let o = split_lines(old);
+        let n = split_lines(new);
+        FileDiff {
+            path: path.into(),
+            old_path: None,
+            status: Status::Modified,
+            mode: Mode::Regular,
+            binary: false,
+            new_exists: true,
+            old_bytes: old.into(),
+            new_bytes: new.into(),
+            hunks: compute_hunks(&o, &n),
+            hl: None,
+            file_mode: None,
+            old_mode: None,
+            note: String::new(),
+            old: o,
+            new: n,
+        }
+    }
+
+    const OLD: &str = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n";
+    const NEW: &str = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n";
+
+    #[test]
+    fn reads_hunks_sidecar_format() {
+        let text = r#"{
+            "version": 1,
+            "summary": "Rate limiter",
+            "files": [{
+                "path": "a.txt",
+                "summary": "case changes",
+                "annotations": [
+                    {"newRange": [12, 12], "summary": "uppercase L", "rationale": "spec says so",
+                     "author": "sonnet", "tags": ["x"], "confidence": "high"},
+                    {"oldRange": [2, 2], "summary": "b went"},
+                    {"summary": "the file"}
+                ]
+            }]
+        }"#;
+        let n = parse(text).unwrap();
+        assert_eq!(n.summary, "Rate limiter");
+        assert_eq!(n.count(), 4);
+        let p = place(&n, &[file("a.txt", OLD, NEW)]);
+        assert_eq!(p.on_hunk(0, 1).count(), 1);
+        assert_eq!(p.on_hunk(0, 0).next().unwrap().summary, "b went");
+        assert_eq!(p.on_file(0).next().unwrap().summary, "the file");
+        assert_eq!(p.summary_of(0), Some("case changes"));
+        assert_eq!(p.noted_hunks(), [(0, 0), (0, 1)]);
+        assert_eq!(
+            p.on_hunk(0, 1).next().unwrap().headline(),
+            "sonnet: uppercase L (high confidence)"
+        );
+    }
+
+    #[test]
+    fn reads_hunks_live_comment_batch() {
+        let n = parse(
+            r#"{"comments":[{"filePath":"a.txt","newLine":2,"summary":"why B"},
+                            {"filePath":"a.txt","hunk":2,"summary":"second"},
+                            {"filePath":"gone.txt","newLine":1,"summary":"x"}]}"#,
+        )
+        .unwrap();
+        let p = place(&n, &[file("a.txt", OLD, NEW)]);
+        assert_eq!(p.on_hunk(0, 0).next().unwrap().summary, "why B");
+        assert_eq!(p.on_hunk(0, 1).next().unwrap().summary, "second");
+        assert_eq!(p.elsewhere, 1);
+    }
+
+    #[test]
+    fn rejects_bad_notes() {
+        assert!(parse(r#"{"files":[{"path":"a","annotations":[{"summary":""}]}]}"#).is_err());
+        assert!(
+            parse(r#"{"files":[{"path":"a","annotations":[{"summary":"x","newRange":[5,2]}]}]}"#)
+                .is_err()
+        );
+        assert!(parse("nope").is_err());
+    }
+
+    #[test]
+    fn add_merge_and_forget() {
+        let mut n = NoteFile::default();
+        let note = Note {
+            summary: "x".into(),
+            ..Note::default()
+        };
+        n.add("a", note.clone());
+        n.add("a", note.clone());
+        n.add("b", note);
+        n.summary = "all".into();
+        assert_eq!(n.count(), 2);
+        n.forget(&["a"]);
+        assert_eq!(n.files.len(), 1);
+        assert_eq!(n.summary, "all");
+        n.forget(&["b"]);
+        assert!(n.is_empty());
+    }
+
+    #[test]
+    fn updates_at_once_keep_every_note() {
+        let repo = crate::testutil::repo("notes-race");
+        std::thread::scope(|s| {
+            for i in 0..16 {
+                let repo = &repo;
+                s.spawn(move || {
+                    update(repo, |n| {
+                        n.add(
+                            &format!("f{i}.rs"),
+                            Note {
+                                summary: format!("note {i}"),
+                                ..Note::default()
+                            },
+                        );
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(load(&repo).count(), 16);
+        assert!(!path(&repo).unwrap().with_file_name("notes.lock").exists());
+        // A lock left by a process that died holding it is taken over.
+        let lock = path(&repo).unwrap().with_file_name("notes.lock");
+        std::fs::File::create(&lock)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        update(&repo, |n| n.summary = "after a crash".into()).unwrap();
+        assert_eq!(load(&repo).summary, "after a crash");
+        // A file that can't be read is left alone.
+        let p = path(&repo).unwrap();
+        std::fs::write(&p, "{ not json").unwrap();
+        assert!(update(&repo, |n| n.summary = "x".into()).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ not json");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn targets_parse() {
+        let repo = crate::testutil::temp_dir("notes-target");
+        let repo = std::fs::canonicalize(repo).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/a.rs"), "").unwrap();
+        let t = |s: &str| parse_target(&repo, &repo, s);
+        assert_eq!(t("src/a.rs:3").unwrap(), ("src/a.rs".into(), Some([3, 3])));
+        assert_eq!(
+            t("src/a.rs:3-9").unwrap(),
+            ("src/a.rs".into(), Some([3, 9]))
+        );
+        assert_eq!(t("src/a.rs").unwrap(), ("src/a.rs".into(), None));
+        assert_eq!(
+            parse_target(&repo, &repo.join("src"), "a.rs:1").unwrap(),
+            ("src/a.rs".into(), Some([1, 1]))
+        );
+        assert!(t("src/a.rs:9-3").is_err());
+        assert!(t("src/a.rs:0").is_err());
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+}

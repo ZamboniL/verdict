@@ -5,8 +5,7 @@
 use super::hunk::HunkCtx;
 use super::theme::{pal, tint};
 use crate::diff::{self, DLine, Kind};
-use crate::highlight::{Line, Span};
-use crate::ui::REG;
+use crate::highlight::Span;
 use eframe::egui::{
     self, Color32, FontId, Rect, Sense, Stroke, TextFormat, pos2, text::LayoutJob, vec2,
 };
@@ -319,38 +318,4 @@ fn paint_code(painter: &egui::Painter, at: egui::Pos2, code_dx: f32, l: &DLine, 
     }
     let galley = painter.layout_job(job);
     painter.galley(at + vec2(code_dx, 0.0), galley, pal::TEXT);
-}
-
-/// Highlighted layout for the inline editor (re-run as you type; hunks are small).
-pub(super) fn editor_job(text: &str, syntax: Option<&str>, font: &FontId) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    let plain = TextFormat {
-        font_id: font.clone(),
-        color: pal::TEXT,
-        ..Default::default()
-    };
-    let Some((reg, lang)) = REG.get().zip(syntax).filter(|_| text.len() < 64 * 1024) else {
-        job.append(text, 0.0, plain);
-        return job;
-    };
-    let lines = diff::split_lines(text);
-    let hl = reg.highlight(lang, &lines, lines.len());
-    for (i, line) in lines.iter().enumerate() {
-        let body = line.trim_end_matches(['\n', '\r']);
-        match hl.get(i) {
-            // Spans must reproduce the buffer exactly or the cursor drifts.
-            Some(spans) if spans.iter().map(|s| s.text.len()).sum::<usize>() == body.len() => {
-                append_spans(&mut job, spans, font);
-            }
-            _ => job.append(body, 0.0, plain.clone()),
-        }
-        job.append(&line[body.len()..], 0.0, plain.clone());
-    }
-    job
-}
-
-fn append_spans(job: &mut LayoutJob, spans: &Line, font: &FontId) {
-    for sp in spans {
-        job.append(&sp.text, 0.0, span_format(sp, font, Color32::TRANSPARENT));
-    }
 }

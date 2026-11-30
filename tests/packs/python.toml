@@ -1,0 +1,471 @@
+pack = "python"
+
+# Tests removed
+[[case]]
+name = "test function removed"
+path = "tests/test_a.py"
+old = '''
+x = 1
+def test_a():
+    run()
+'''
+new = '''
+x = 1
+'''
+flags = ["test_removed"]
+
+[[case]]
+name = "test renamed in place"
+path = "tests/test_a.py"
+old = '''
+def test_a():
+    run()
+'''
+new = '''
+def test_b():
+    run()
+'''
+flags = []
+
+[[case]]
+name = "test moved further down the file"
+path = "tests/test_m.py"
+old = '''
+def test_a():
+    run()
+
+x0 = 0
+x1 = 1
+x2 = 2
+x3 = 3
+x4 = 4
+x5 = 5
+x6 = 6
+x7 = 7
+x8 = 8
+x9 = 9
+'''
+new = '''
+x0 = 0
+x1 = 1
+x2 = 2
+x3 = 3
+x4 = 4
+x5 = 5
+x6 = 6
+x7 = 7
+x8 = 8
+x9 = 9
+
+def test_a():
+    run()
+'''
+flags = []
+
+# Tests skipped
+[[case]]
+name = "pytest skip mark"
+path = "tests/test_a.py"
+new = '''
+@pytest.mark.skip(reason="flaky")
+def test_a():
+    run()
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "pytest xfail mark"
+path = "tests/test_a.py"
+new = '''
+@pytest.mark.xfail
+def test_a():
+    run()
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "unittest skip"
+path = "tests/test_a.py"
+new = '''
+@unittest.skip("later")
+def test_a(self):
+    run()
+'''
+flags = ["test_skipped"]
+
+# Assertions
+[[case]]
+name = "replaced by assert True"
+path = "tests/test_a.py"
+old = '''
+def test_a():
+    assert f() == 2
+'''
+new = '''
+def test_a():
+    assert True
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "expected value changed"
+path = "tests/test_a.py"
+old = '''
+def test_a():
+    assert f() == 2
+'''
+new = '''
+def test_a():
+    assert f() == 3
+'''
+flags = []
+
+# Swallowed errors
+[[case]]
+name = "except: pass on one line"
+path = "app/a.py"
+new = '''
+try:
+    go()
+except: pass
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "except/pass over two lines"
+path = "app/a.py"
+new = '''
+try:
+    go()
+except Exception as e:
+    pass
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "except that re-raises"
+path = "app/a.py"
+new = '''
+try:
+    go()
+except ValueError:
+    raise
+'''
+flags = []
+
+# Escape hatches
+[[case]]
+name = "noqa"
+path = "app/a.py"
+new = '''
+import os  # noqa: F401
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "type: ignore"
+path = "app/a.py"
+new = '''
+x = f()  # type: ignore
+'''
+flags = ["escape_hatch"]
+
+# Unfinished and debug
+[[case]]
+name = "NotImplementedError"
+path = "app/a.py"
+new = '''
+def f():
+    raise NotImplementedError
+'''
+flags = ["todo"]
+
+[[case]]
+name = "FIXME comment"
+path = "app/a.py"
+new = '''
+# FIXME: slow
+x = 1
+'''
+flags = ["todo"]
+
+[[case]]
+name = "breakpoint()"
+path = "app/a.py"
+new = '''
+breakpoint()
+'''
+flags = ["debug"]
+
+[[case]]
+name = "pdb.set_trace()"
+path = "app/a.py"
+new = '''
+import pdb; pdb.set_trace()
+'''
+flags = ["debug"]
+
+[[case]]
+name = "print is output, not debug"
+path = "app/a.py"
+new = '''
+print("done")
+'''
+flags = []
+
+# Comments
+[[case]]
+name = "commented-out call"
+path = "app/a.py"
+new = '''
+# do_it(x)
+'''
+flags = ["commented_out"]
+
+[[case]]
+name = "commented-out assignment"
+path = "app/a.py"
+new = '''
+# x = compute()
+'''
+flags = ["commented_out"]
+
+[[case]]
+name = "floor division is not a comment"
+path = "app/a.py"
+new = '''
+half = total // 2
+'''
+flags = []
+
+[[case]]
+name = "except, a comment, then pass"
+path = "app/a.py"
+new = '''
+try:
+    go()
+except OSError:
+    # best effort
+    pass
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "commented-out import"
+path = "app/a.py"
+new = '''
+# import pdb
+'''
+flags = ["commented_out"]
+
+[[case]]
+name = "prose starting with from"
+path = "app/a.py"
+new = '''
+# from here on, every line is the body
+'''
+flags = []
+
+# Manifests and noise
+[[case]]
+name = "requirements file"
+path = "requirements-dev.txt"
+new = '''
+pytest==8
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "comment in a requirements file"
+path = "requirements.txt"
+old = '''
+flask
+'''
+new = '''
+flask
+# pinned below
+'''
+flags = []
+
+[[case]]
+name = "pyproject dependency array"
+path = "pyproject.toml"
+old = '''
+[project]
+name = "x"
+dependencies = [
+]
+'''
+new = '''
+[project]
+name = "x"
+dependencies = [
+  "httpx",
+]
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pyproject optional dependency"
+path = "pyproject.toml"
+old = '''
+[project.optional-dependencies]
+dev = [
+]
+'''
+new = '''
+[project.optional-dependencies]
+dev = [
+  "pytest",
+]
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pyproject name changed"
+path = "pyproject.toml"
+old = '''
+[project]
+name = "x"
+dependencies = [
+  "httpx",
+]
+'''
+new = '''
+[project]
+name = "y"
+dependencies = [
+  "httpx",
+]
+'''
+flags = []
+
+[[case]]
+name = "pyproject classifier added"
+path = "pyproject.toml"
+old = '''
+[project]
+classifiers = [
+]
+'''
+new = '''
+[project]
+classifiers = [
+  "Typing :: Typed",
+]
+'''
+flags = []
+
+[[case]]
+name = "poetry dependency"
+path = "pyproject.toml"
+old = '''
+[tool.poetry.dependencies]
+'''
+new = '''
+[tool.poetry.dependencies]
+requests = "^2.31"
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "Pipfile package"
+path = "Pipfile"
+old = '''
+[packages]
+'''
+new = '''
+[packages]
+requests = "*"
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "lockfile is noise"
+path = "uv.lock"
+new = '''
+[[package]]
+name = "httpx"
+'''
+flags = []
+
+# Test files and config
+[[case]]
+name = "conftest is test code"
+path = "conftest.py"
+new = '''
+print(x)
+breakpoint()
+'''
+flags = []
+
+[[case]]
+name = "a *_test.py file is test code"
+path = "app/cart_test.py"
+new = '''
+breakpoint()
+'''
+flags = []
+
+[[case]]
+name = "deleting a test file"
+path = "app/test_cart.py"
+old = '''
+def test_a():
+    run()
+'''
+deleted = true
+flags = ["test_removed"]
+
+[[case]]
+name = "ruff config edited"
+path = "ruff.toml"
+old = '''
+line-length = 88
+'''
+new = '''
+line-length = 120
+'''
+flags = ["ci_config"]
+
+# Commands
+[[command]]
+run = 'python -m pytest -x tests/'
+kind = "test"
+
+[[command]]
+run = 'uv run pytest'
+kind = "test"
+
+[[command]]
+run = 'python3 -m unittest discover'
+kind = "test"
+
+[[command]]
+run = 'ruff check .'
+kind = "lint"
+
+[[command]]
+run = 'mypy src'
+kind = "lint"
+
+[[command]]
+run = 'pip install pytest'
+kind = "other"
+
+[[command]]
+run = 'python -m pip install -U pytest'
+kind = "other"
+
+[[command]]
+run = 'uv add --dev pytest'
+kind = "other"
+
+# Output of a check
+[[output]]
+text = '''===== 2 failed, 10 passed in 0.3s ====='''
+failed = true
+
+[[output]]
+text = '''===== 5 passed, 1 warning in 0.4s ====='''
+failed = false

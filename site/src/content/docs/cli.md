@@ -1,0 +1,511 @@
+---
+title: "Command line"
+slug: docs/cli
+---
+
+Every entry on this page has the same parts: the synopsis, what the command does,
+its arguments and options, an example, and notes on edge cases.
+
+`verdict --help` prints a summary of every command. `note`, `notes`, `setup`,
+`skill` and `pack` print their own help with `--help` or `-h`. The review
+commands (`show`, `pr`, `patch` and the rest) don't: `verdict show --help` looks
+for a commit named `--help`.
+
+## Reviews
+
+### `verdict`
+
+```text
+verdict [OPTIONS] [PATH] [-- PATH...]
+```
+
+Reviews the changes you haven't reviewed yet in the repository that contains
+`PATH`, new files included. These are the differences between verdict's base and
+the working tree, so changes that are staged or committed but not reviewed show
+up too. On submit, approved hunks are recorded as reviewed, and everything else
+goes to the agent as feedback. Your files and git's index don't change. See
+[Reviews and the base](how-it-works.md).
+
+When the Claude Code hooks have recorded sessions in this repository, verdict
+reviews the files of the session whose changes are still on disk, and sends the
+feedback to that session. Otherwise it prints the feedback. Either way, it saves
+the feedback in `.git/verdict-feedback.md`. See [Sessions and turns](sessions.md).
+
+`PATH`
+: Any path inside the repository. Defaults to `.`.
+
+**Example**
+
+```sh
+verdict
+```
+
+```text
+verdict: no unreviewed changes
+```
+
+### `verdict --staged`
+
+```text
+verdict --staged [OPTIONS] [PATH] [-- PATH...]
+```
+
+Reviews the staged changes, from `HEAD` to the index. `--cached` is the same.
+Feedback only: nothing in git changes, and the feedback is printed.
+
+### `verdict RANGE`
+
+```text
+verdict RANGE [OPTIONS] [PATH] [-- PATH...]
+```
+
+Reviews a commit range. Feedback only.
+
+`RANGE`
+: `A..B`, `A..` (from `A` to `HEAD`), `..B` (from `HEAD` to `B`), or `A...B`
+  (from where `B` branched off `A`). An argument counts as a range when it
+  contains `..` and isn't an existing path.
+
+You can't combine a range with `--staged`, or give more than one range.
+
+**Example**
+
+```sh
+verdict main...feature
+```
+
+See [Commits, ranges and stashes](sources.md).
+
+### `verdict show`
+
+```text
+verdict show [REV] [OPTIONS] [-- PATH...]
+```
+
+Reviews one commit against its first parent. A root commit is compared with an
+empty tree. Feedback only.
+
+`REV`
+: The commit, in any form `git rev-parse` accepts. Defaults to `HEAD`.
+
+### `verdict stash`
+
+```text
+verdict stash [N] [OPTIONS] [-- PATH...]
+```
+
+Reviews a stash entry. Feedback only.
+
+`N`
+: A number for `stash@{N}`, or any revision. Defaults to `stash@{0}`, the latest
+  entry.
+
+### `verdict pr`
+
+```text
+verdict pr N|#N|OWNER/REPO#N|URL [--base BRANCH] [--post] [OPTIONS]
+```
+
+Fetches a GitHub pull request or GitLab merge request with `git fetch` and
+reviews it from where it left its base branch. Feedback only. See [Pull
+requests](pull-requests.md).
+
+`N`, `#N`, `OWNER/REPO#N`, `URL`
+: The pull request. A URL can be a GitHub `/pull/N` URL or a GitLab
+  `/-/merge_requests/N` URL.
+
+`--base BRANCH`
+: The base branch to diff against. Without it, verdict asks `gh pr view`, then
+  uses the remote's default branch.
+
+`--post`
+: Post the review to the GitHub pull request on submit, with `gh api`.
+
+**Example**
+
+```sh
+verdict pr owner/repo#123 --post
+```
+
+### `verdict patch`
+
+```text
+verdict patch [FILE|-] [OPTIONS]
+```
+
+Reviews a unified diff from `FILE`, or from stdin with `-` or no argument. Works
+outside a repository too. Feedback only. See [Patch files](pager.md#patch-files).
+
+**Example**
+
+```sh
+git diff main | verdict patch
+```
+
+### `verdict pager`
+
+```text
+verdict pager [--gui]
+```
+
+Reviews a diff that git pipes in as its pager, in the terminal unless you add
+`--gui`. Output that isn't a diff goes to `$VERDICT_TEXT_PAGER`, `$PAGER` or
+`less -R`. Run from a terminal with nothing piped in, it prints how to set it up.
+See [git's pager](pager.md#gits-pager).
+
+**Example**
+
+```sh
+git config --global core.pager "verdict pager"
+```
+
+### `verdict difftool`
+
+```text
+verdict difftool LEFT RIGHT [NAME]
+```
+
+Reviews the difference between two files, for `git difftool`. `NAME` is the name
+to show, and defaults to `RIGHT`'s file name. Feedback only.
+
+**Example**
+
+```sh
+git config --global difftool.verdict.cmd 'verdict difftool "$LOCAL" "$REMOTE" "$MERGED"'
+```
+
+### `verdict jj`
+
+```text
+verdict jj [REV] [OPTIONS]
+```
+
+Reviews `jj diff --git -r REV` in the current Jujutsu workspace. Feedback only.
+See [Jujutsu](jujutsu.md).
+
+`REV`
+: Any revision jj understands. Defaults to `@`.
+
+### Options for any review
+
+`--gui`
+: Review in the window.
+
+`--tui`
+: Review in the terminal. It draws on `/dev/tty`, so you can redirect stdout:
+  `verdict --tui > review.md`.
+
+`--watch`, `-w`
+: Follow the diff while the review is open. Only for a plain `verdict` and
+  `--staged`. See [Watch mode](watch.md).
+
+`-- PATH...`
+: Only review files under these paths, relative to the current directory. It has
+  to come last.
+
+`--agent-context FILE`, `--agent-context=FILE`
+: Show the notes in `FILE` over their hunks, in the [notes file
+  format](notes-format.md). `-` reads stdin.
+
+`--session ID`, `--session=ID`
+: Review this Claude Code session's changes and send the feedback to it. The start
+  of the id is enough when only one session matches. Only for a plain `verdict`.
+
+`--no-session`
+: Review every unreviewed change and print the feedback, even when a session's
+  changes are on disk.
+
+Without `--gui` or `--tui`, verdict uses `VERDICT_UI`, then `mode` in
+[`[ui]`](configuration.md#ui), then the window when there's a display.
+
+## For agents
+
+### `verdict note`
+
+```text
+verdict note PATH[:LINE[-END]] SUMMARY [--why TEXT] [--author NAME]
+             [--old] [--hunk N] [--confidence low|medium|high]
+verdict note --file PATH SUMMARY
+verdict note --summary SUMMARY
+verdict note --stdin
+```
+
+Saves a note for the reviewer in `.git/verdict/notes.json`. An open review shows
+it within a second. See [Agent notes](agent-notes.md).
+
+`PATH[:LINE[-END]]`
+: The file, relative to the current directory, and optionally lines of its new
+  version. Without lines, the note is about the whole file.
+
+`SUMMARY`
+: The note's headline. It can't be empty.
+
+`--why TEXT`, `--rationale TEXT`
+: The reasoning, shown under the summary.
+
+`--author NAME`
+: The note's label. Defaults to `$VERDICT_AUTHOR`, then `Claude` inside Claude
+  Code. Otherwise the note shows as `Agent`.
+
+`--old`
+: The lines are lines of the old version (removed code).
+
+`--hunk N`
+: The note is about hunk `N`, numbered as in the review.
+
+`--confidence low|medium|high`
+: How sure the agent is.
+
+`--file PATH SUMMARY`
+: A summary of the file, shown at the top of its card.
+
+`--summary SUMMARY`
+: A summary of the whole change, shown in the turn panel.
+
+`--stdin`
+: Read many notes as JSON, in the [notes file format](notes-format.md) or as a
+  live-comment batch.
+
+**Example**
+
+```sh
+verdict note src/limiter.rs:18 "Temporary: shows the token count" --confidence low
+```
+
+```text
+verdict: note on src/limiter.rs, line 18, saved
+```
+
+**Notes**
+
+A range whose end comes before its start is refused, with exit status 1. A note on
+a file that isn't changed is still saved, and the turn panel counts it.
+
+### `verdict notes`
+
+```text
+verdict notes [--json]
+verdict notes clear [PATH...]
+verdict notes --reviewer [--json]
+```
+
+Lists the agent's notes waiting for the next review, as text or with `--json` as
+JSON. `clear` removes all of them, or only the ones about `PATH`. `--reviewer`
+lists the reviewer's decisions and notes from a review that's open, or was closed
+without submitting.
+
+**Example**
+
+```sh
+verdict notes --reviewer
+```
+
+```text
+Cargo.toml:4 [approve]
+src/limiter.rs:15 [reject]: No debug output
+```
+
+With nothing to show, it prints `verdict: no notes from the agent` or
+`verdict: the reviewer has nothing unsubmitted`.
+
+## Claude Code
+
+### `verdict setup`
+
+```text
+verdict setup [--dry-run]
+verdict setup --hooks [--project] [--dry-run] [--no-skill]
+verdict setup --remove [--project]
+```
+
+Asks for your preferences one question at a time and writes them to
+`config.toml`, then asks whether to connect verdict to Claude Code. Each question
+shows what your config says now in brackets, and Enter keeps it. A choice takes
+its number or its value. The questions, in order, set these keys:
+
+| Question | Key |
+|---|---|
+| Which interface reviews open in | [`mode`](configuration.md#mode) |
+| How hunks are drawn | [`layout`](configuration.md#layout) |
+| Where the hook opens the terminal interface inside tmux | [`tmux`](configuration.md#tmux) |
+| Which terminal emulator the hook opens outside tmux | [`terminal`](configuration.md#terminal) |
+| Which syntax theme to use (`?` lists them) | [`theme`](configuration.md#theme) |
+| The order of the files | [`order`](configuration.md#order) |
+| Which checks run when a review opens, one per line | [`checks`](configuration.md#checks) |
+| Where the agent adds project rules | [`rules_file`](configuration.md#rules_file) |
+| Whether to ask for a commit when everything is approved | [`commit_when_approved`](configuration.md#commit_when_approved) |
+
+It skips the two terminal questions when you pick `gui`, and the tmux question
+when you're not inside tmux. For `terminal` and `checks`, `none` clears the value.
+
+The last question is where to add the hooks: `user` for every project, `project`
+for this repository only (it's offered inside a git repository), or `no`. verdict
+then adds its `UserPromptSubmit`, `Stop` and `SessionEnd` hooks to
+`~/.claude/settings.json` (or the repository's `.claude/settings.json`) and
+installs the verdict skill in `~/.claude/skills/verdict/SKILL.md` (or the
+repository's `.claude/skills/`). Your other settings are kept, and the old file is
+saved as `settings.json.bak-verdict`. See [Set up Claude Code](claude-code.md).
+
+`--hooks`
+: Skip the questions, and only add the hooks and the skill. `--project`,
+  `--no-skill` and `--remove` skip the questions too, and so does running `setup`
+  without a terminal, from a script for example.
+
+`--project`
+: Use this repository's `.claude/` instead of `~/.claude/`.
+
+`--dry-run`
+: Print the `config.toml` and the settings file it would write, and change
+  nothing.
+
+`--no-skill`
+: Add only the hooks.
+
+`--remove`
+: Take verdict's hooks out again. Other hooks, including other commands in the
+  same entries, stay. The skill stays too. If another settings file still runs
+  verdict's hook, setup names it.
+
+**Example**
+
+```text
+$ verdict setup
+verdict setup: a few questions about how you like to review.
+Enter keeps the value in [brackets]. Ctrl+D stops without saving.
+Your answers go in /home/you/.config/verdict/config.toml.
+
+Which interface should reviews open in?
+  1) auto     the window when there's a display, else the terminal
+  2) gui      the native window
+  3) tui      the terminal
+> [auto] 3
+...
+Wrote /home/you/.config/verdict/config.toml.
+
+Connect verdict to Claude Code, so a review opens when the agent finishes a turn?
+  1) user     for every project (~/.claude/settings.json)
+  2) project  for this repository only (.claude/settings.json)
+  3) no       not now
+> [user]
+
+verdict: added verdict's hooks to /home/you/.claude/settings.json
+verdict: installed the verdict skill in /home/you/.claude/skills/verdict/SKILL.md
+```
+
+**Notes**
+
+If the settings file already runs verdict's hook for an event, from an older
+version or one you added by hand, setup changes that hook's command to the
+verdict you ran it with and sets verdict's timeout, and prints `updated
+verdict's hooks in` instead of `added`. A second verdict hook for the same event
+is dropped. Once the hooks match, adding them again changes nothing.
+
+Claude Code runs the hooks from every settings file that applies, so verdict's
+hook would run twice in a repository whose `.claude/settings.json` or
+`.claude/settings.local.json` runs it as well as `~/.claude/settings.json`. Setup
+checks those files and warns:
+
+```text
+verdict: /home/you/project/.claude/settings.local.json also has verdict's hooks, so the hook runs twice in this repo; edit it to take them out
+```
+
+For the other `settings.json`, the warning gives the `verdict setup --remove`
+command that takes them out instead. Setup never writes `settings.local.json`.
+
+verdict edits `config.toml` in place. It writes a key only when your answer
+differs from what the config says, and your comments and the keys it doesn't ask
+about (`noise`, `reasons`, `[languages]` and the rest) stay as they are. Without a
+`config.toml`, it starts from the example that `verdict init` writes. Answering
+`checks` replaces a `check` key with `checks`.
+
+If `config.toml` isn't valid TOML, `setup` stops before asking anything. If
+`settings.json` isn't valid JSON, it stops without writing it. Ctrl+D stops the
+questions without writing anything. An unknown option prints the help and exits
+with status 1.
+
+### `verdict skill`
+
+```text
+verdict skill
+verdict skill path [--project]
+```
+
+Prints the skill that teaches an agent to use verdict, as a Claude Code
+`SKILL.md`. `verdict skill path` prints where `verdict setup` installs it.
+
+### `verdict hook`
+
+```text
+verdict hook
+```
+
+The entry point for Claude Code's hooks. It reads the hook's JSON on stdin and
+always exits with status 0, so a problem in verdict never blocks the agent. With
+`VERDICT_DISABLE` set, it does nothing. You don't run it yourself.
+
+## Setup and information
+
+### `verdict init`
+
+```text
+verdict init
+```
+
+Creates the config directory with an example `config.toml` and empty `grammars/`,
+`themes/`, `extensions/` and `plugins/` folders. An existing `config.toml` is left alone.
+
+### `verdict langs`
+
+```text
+verdict langs
+```
+
+Prints the config directory, then every language with its aliases (yours are
+marked `[user]`), then warnings about grammars and associations.
+
+### `verdict themes`
+
+```text
+verdict themes
+```
+
+Lists the syntax themes, with `*` on the active one.
+
+### `verdict lang`
+
+```text
+verdict lang FILE
+```
+
+Prints the language `FILE` is highlighted as, or
+`plain text (no language matched)`. `FILE` doesn't have to exist.
+
+### `verdict plugins`
+
+```text
+verdict plugins
+```
+
+Prints the plugins folder, then each [plugin](plugins.md) with its description,
+its folder and its language packs, then warnings about plugins that didn't load.
+A pack that replaces a built-in one is marked `[replaces built-in]`. With no
+plugins, it prints `No plugins.`
+
+### `verdict pack`
+
+```text
+verdict pack flags [PATH]
+verdict pack command COMMAND...
+verdict pack output
+```
+
+Shows what the [language packs](language-packs.md) make of the unreviewed changes,
+a shell command, or a check's output on stdin. Any other subcommand prints the
+help and exits with status 1.
+
+## Exit status
+
+verdict exits with 0 when a review ends, whether you submitted it or not, and when
+there's nothing to review. It exits with 1 when it can't start: outside a git
+repository, an unknown commit, a missing argument, a bad combination of options.
+`verdict hook` always exits with 0.

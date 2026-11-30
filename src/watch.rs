@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Watch mode (`--watch`): the review follows the diff while the agent keeps
+//! working. Once a second verdict checks whether the changes under review moved;
+//! when they did, it reloads them and keeps every decision, note and comment on
+//! hunks that are still exactly the same, so you only review what's new.
+
+use crate::git::{self, Source};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// What changes when the diff under review does.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Print {
+    /// The changed files' content, of the files the review follows, and verdict's
+    /// base (a review approving part of a file changes its diff). Git's own index
+    /// doesn't matter: staging changes nothing under review.
+    Worktree(crate::session::Snapshot, String),
+    /// `git diff --cached --raw`.
+    Staged(Vec<u8>),
+}
+
+fn print(repo: &Path, source: &Source) -> Option<Print> {
+    match source {
+        Source::Worktree => {
+            let snap = crate::session::snapshot(repo).ok()?;
+            let base = crate::base::load(repo).ok()?;
+            Some(Print::Worktree(snap, format!("{base:?}")))
+        }
+        Source::Staged => git::run(repo, &["diff", "--cached", "--raw", "-z", "--no-renames"])
+            .ok()
+            .map(Print::Staged),
+        Source::Range { .. } | Source::Patch { .. } => None,
+    }
+}
+
+/// Whether `source` can change under an open review.
+pub fn watchable(source: &Source) -> bool {
+    matches!(source, Source::Worktree | Source::Staged)
+}
+
+/// Follows a review's diff.
+pub struct Watch {
+    repo: PathBuf,
+    last: Option<Print>,
+    next: Instant,
+    /// Only these files (a session's), when set.
+    pub only: Option<HashSet<String>>,
+    /// Only files under these repo paths (`-- PATH`), when not empty.
+    pub pathspec: Vec<String>,
+}
+
+impl Watch {
+    /// Watch what `source` shows in `repo`, limited to `only` and `pathspec`.
+    pub fn new(
+        repo: &Path,
+        source: &Source,
+        only: Option<HashSet<String>>,
+        pathspec: Vec<String>,
+    ) -> Watch {
+        let mut w = Watch {
+            repo: repo.to_path_buf(),
+            last: None,
+            next: Instant::now() + Duration::from_secs(1),
+            only,
+            pathspec,
+        };
+        w.last = w.print(source);
+        w
+    }
+
+    /// What the diff under review is now, limited to the files this review shows.
+    fn print(&self, source: &Source) -> Option<Print> {
+        match print(&self.repo, source)? {
+            Print::Worktree(mut snap, base) => {
+                snap.retain(|p, _| self.wants(p, None));
+                Some(Print::Worktree(snap, base))
+            }
+            p => Some(p),
+        }
+    }
+
+    /// Whether the diff changed since the last look. Looks at most once a second.
+    pub fn changed(&mut self, source: &Source) -> bool {
+        let now = Instant::now();
+        if now < self.next {
+            return false;
+        }
+        self.next = now + Duration::from_secs(1);
+        let p = self.print(source);
+        if p.is_none() || p == self.last {
+            return false;
+        }
+        self.last = p;
+        true
+    }
+
+    /// Take the current state as seen, after a reload by hand.
+    pub fn seen(&mut self, source: &Source) {
+        self.last = self.print(source);
+    }
+
+    /// Whether `path` is one this review shows.
+    pub fn wants(&self, path: &str, old_path: Option<&str>) -> bool {
+        let paths = || std::iter::once(path).chain(old_path);
+        self.only
+            .as_ref()
+            .is_none_or(|o| paths().any(|p| o.contains(p)))
+            && (self.pathspec.is_empty()
+                || self.pathspec.iter().any(|w| {
+                    let w = w.trim_end_matches('/');
+                    w.is_empty() || paths().any(|p| p == w || p.starts_with(&format!("{w}/")))
+                }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{self, git};
+
+    #[test]
+    fn notices_edits_but_not_staging() {
+        let dir = testutil::repo("watch");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "c"]);
+        let mut w = Watch::new(&dir, &Source::Worktree, None, Vec::new());
+        w.next = Instant::now();
+        assert!(!w.changed(&Source::Worktree));
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        w.next = Instant::now();
+        assert!(w.changed(&Source::Worktree));
+        w.next = Instant::now();
+        assert!(!w.changed(&Source::Worktree));
+        // Staging changes nothing under review; approving part of it does.
+        git(&dir, &["add", "a.txt"]);
+        w.next = Instant::now();
+        assert!(!w.changed(&Source::Worktree));
+        crate::base::tests::approve(&dir, "a.txt", false);
+        w.next = Instant::now();
+        assert!(w.changed(&Source::Worktree));
+        std::fs::write(dir.join("a.txt"), "two\nthree\n").unwrap();
+        // Rate limited: a second look within the second doesn't run.
+        std::fs::write(dir.join("a.txt"), "five\n").unwrap();
+        assert!(!w.changed(&Source::Worktree));
+        assert!(!watchable(&Source::Patch { label: "x".into() }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filters_like_the_review() {
+        let w = Watch {
+            repo: PathBuf::new(),
+            last: None,
+            next: Instant::now(),
+            only: Some(["src/a.rs".to_owned()].into()),
+            pathspec: vec!["src/".into()],
+        };
+        assert!(w.wants("src/a.rs", None));
+        assert!(!w.wants("src/b.rs", None));
+        assert!(w.wants("src/new.rs", Some("src/a.rs")));
+    }
+}

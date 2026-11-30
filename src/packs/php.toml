@@ -1,0 +1,116 @@
+# PHP, with PHPUnit and Pest, and the debugging helpers of Laravel and Symfony.
+version = 1
+name = "php"
+extensions = ["php", "phtml"]
+grammars = ["php"]
+exclude = ["**/*.blade.php"]  # Blade: @if, {{ }} are not PHP
+line_comments = ["//", "#"]  # `#[...]` is an attribute, never a comment
+doc_comments = ["/**"]
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/composer.lock"]
+
+# Test files, wherever they are.
+test_paths = ["**/*Test.php", "**/*Cest.php"]
+
+# CI files and tools' config: loosening them makes checks pass quietly.
+config = [
+  "**/phpstan.neon*",
+  "**/phpstan.dist.neon",
+  "**/psalm.xml*",
+  "**/phpunit.xml*",
+  "**/.php-cs-fixer*.php",
+  "**/pint.json",
+  "**/phpcs.xml*",
+  "**/.phpcs.xml*",
+  "**/rector.php",
+  "**/infection.json*",
+]
+
+# Function names too common to search callers of by name.
+common_names = ["__construct", "__destruct", "__get", "__set", "__call", "__invoke", "__toString", "boot", "register", "up", "down", "toArray", "authorize", "rules"]
+
+[roles]
+# After a comment marker: what reads as code rather than prose.
+code_like = [
+  '^\s*(function|if|else|elseif|foreach|for|while|switch|return|echo|use|namespace|class|public|private|protected|static|throw|try|catch|new)\b.*[;{:)]\s*$',
+  '^\s*[\w$\\]+((->|::)\w+)*\s*\(.*\)\s*;?\s*$',
+  '''^\s*\$[\w\[\]'"$]+((->|::)\w+)*\s*([.+\-*/]|\?\?)?=\s*[^=\s].*;\s*$''',
+  '^\s*return\s+[\w$()\[\]>:-]+\s*;\s*$',
+  '^\s*[{}]\s*$',
+]
+test_def = [
+  '\bfunction\s+test\w*\s*\(',           # PHPUnit: testSomething()
+  '#\[\s*(\\?PHPUnit\\Framework\\Attributes\\)?Test\s*\]',
+  '''^\s*(it|test)\s*\(\s*['"]''',        # Pest
+]
+assert = [
+  '(\$this|self|static)\s*(->|::)\s*(assert|expect)\w*\s*\(',
+  '\bAssert::assert\w+\s*\(',
+  '(?<![\w$>:])expect\s*\(',             # Pest
+  '(?<![\w$>:])assert\s*\(',
+]
+definition = ['^\s*((public|protected|private|static|abstract|final|readonly)\s+)*function\s+&?(?<n>\w+)\s*\(']
+# In a class: called as $x->name() or X::name(), not name().
+method = ['^\s*((public|protected|private|static|abstract|final)\s+)+function\b']
+# A catch block opened and closed on the next line of code.
+swallow_open = ['\bcatch\s*\([^)]*\)\s*\{\s*$']
+swallow_body = ['^\s*\}']
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+# What a failed run prints, to catch one a pipe hid from the exit code.
+failure = ['(?m)^FAILURES!\s*$', '(?m)^ERRORS!\s*$', 'Tests: \d+, Assertions: \d+, (Errors|Failures): [1-9]']
+test = ["phpunit", "pest", "artisan test", "composer test"]
+lint = ["phpstan", "psalm", "phpcs", "php-cs-fixer fix --dry-run", "pint --test"]
+install = ["composer require", "composer install"]
+
+[[rule]]
+kind = "test_skipped"
+pattern = [
+  '->\s*markTest(Skipped|Incomplete)\s*\(',
+  # Pest's ->skip() and ->todo(); a Collection's ->skip(3) takes a number.
+  '->\s*(skip|todo)\s*\(\s*(\)|")',
+]
+
+[[rule]]
+kind = "assert_weakened"
+pattern = [
+  '\bassertTrue\s*\(\s*true\s*\)',
+  '\bexpect\s*\(\s*true\s*\)\s*->\s*toBeTrue\s*\(',
+]
+
+[[rule]]
+kind = "error_swallowed"
+pattern = [
+  '\bcatch\s*\([^)]*\)\s*\{\s*\}',
+  # The @ operator: @file_get_contents(...), @$a['k'].
+  '(^|[=\s(,!.])@\s*[\\$\w]',
+  '\berror_reporting\s*\(\s*0\s*\)',
+]
+
+[[rule]]
+kind = "escape_hatch"
+on = "comment"
+pattern = [
+  '@phpstan-ignore',
+  '@psalm-suppress',
+  'phpcs:(ignore|disable)',
+  '@codingStandardsIgnore',
+  '@noinspection',
+]
+
+[[rule]]
+kind = "debug"
+pattern = [
+  '(?<![\w$>:])(var_dump|dd|dump|ray|xdebug_break|debug_zval_dump|debug_print_backtrace)\s*\(',
+  # print_r and var_export print unless asked to return: print_r($x, true).
+  '(?<![\w$>:])(print_r|var_export)\s*\((?![^;]*,\s*true\s*\))',
+]
+
+# Where its projects declare dependencies; `dependencies` are the tables,
+# keys or line starts that hold them.
+[[manifest]]
+file = "composer.json"
+format = "json"
+dependencies = ["require", "require-dev"]

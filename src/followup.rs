@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the reviewer asked for last time, carried to the next review of the same
+//! session: each rejection, comment and question is shown again over the hunk that
+//! answers it, and the ones whose file the agent never touched again are listed as
+//! not addressed.
+
+use crate::diff::{Decision, FileDiff, Hunk};
+use serde::{Deserialize, Serialize};
+
+/// What kind of feedback the last review gave on a hunk or file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AskKind {
+    Reject,
+    Comment,
+    /// An edited hunk, from a review made when the reviewer could still edit.
+    Edit,
+    Ask,
+    /// A note on the whole file.
+    File,
+    /// The general message.
+    General,
+}
+
+impl AskKind {
+    /// How the earlier feedback is introduced: "You rejected: ...".
+    pub fn label(self) -> &'static str {
+        match self {
+            AskKind::Reject => "You rejected",
+            AskKind::Comment => "You commented",
+            AskKind::Edit => "You edited",
+            AskKind::Ask => "You asked",
+            AskKind::File => "About the file",
+            AskKind::General => "You said",
+        }
+    }
+
+    /// The agent was meant to change the code for it, so leaving its file alone
+    /// means it wasn't addressed. (A question only needs an answer.)
+    pub fn expects_change(self) -> bool {
+        matches!(self, AskKind::Reject | AskKind::Comment | AskKind::File)
+    }
+}
+
+/// One thing the reviewer asked for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Asked {
+    /// The file it's about; empty for the general message.
+    #[serde(default)]
+    pub path: String,
+    pub kind: AskKind,
+    pub note: String,
+    /// Where in the file, as a 1-based line of the agent's version at the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+}
+
+fn hunk_line(h: &Hunk) -> usize {
+    h.new.start.max(h.ctx_new.start) + 1
+}
+
+/// What a submitted review asked the agent to do.
+pub fn collect(files: &[FileDiff], general: &str) -> Vec<Asked> {
+    let mut out = Vec::new();
+    let general = general.trim();
+    if !general.is_empty() {
+        out.push(Asked {
+            path: String::new(),
+            kind: AskKind::General,
+            note: general.to_owned(),
+            line: None,
+        });
+    }
+    for f in files {
+        if let Some(n) = f.file_note() {
+            out.push(Asked {
+                path: f.path.clone(),
+                kind: if f.file_mode == Some(Decision::Reject) {
+                    AskKind::Reject
+                } else {
+                    AskKind::File
+                },
+                note: n.to_owned(),
+                line: None,
+            });
+        }
+        let file_reject = f.file_mode == Some(Decision::Reject) && f.file_note().is_some();
+        for h in &f.hunks {
+            let note = h.note.trim();
+            let kind = match h.decision {
+                Decision::Reject if file_reject && note.is_empty() => None,
+                Decision::Reject => Some(AskKind::Reject),
+                Decision::Comment if !note.is_empty() => Some(AskKind::Comment),
+                Decision::Ask => Some(AskKind::Ask),
+                _ => None,
+            };
+            if let Some(kind) = kind
+                && !(kind == AskKind::Reject
+                    && note.is_empty()
+                    && h.written_comments().next().is_some())
+            {
+                out.push(Asked {
+                    path: f.path.clone(),
+                    kind,
+                    note: if note.is_empty() {
+                        "(no reason given)".into()
+                    } else {
+                        note.to_owned()
+                    },
+                    line: Some(hunk_line(h)),
+                });
+            }
+            for c in h.written_comments() {
+                let span = h.lines.get(c.first..=c.last).unwrap_or_default();
+                let line = span
+                    .iter()
+                    .rev()
+                    .find_map(|l| l.new_no)
+                    .or_else(|| span.iter().find_map(|l| l.old_no));
+                out.push(Asked {
+                    path: f.path.clone(),
+                    kind: if h.decision == Decision::Ask {
+                        AskKind::Ask
+                    } else {
+                        AskKind::Comment
+                    },
+                    note: format!("{}: {}", h.lines_label(c.first, c.last), c.text.trim()),
+                    line,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Where each earlier item lands in a new review.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Linked {
+    /// Per file of the review: (hunk, item index). The hunk is `None` for a note
+    /// about the whole file.
+    pub by_file: Vec<Vec<(Option<usize>, usize)>>,
+    /// Items whose file wasn't changed again, though it was meant to be.
+    pub unaddressed: Vec<usize>,
+}
+
+impl Linked {
+    /// The items shown over hunk `hi` of file `fi`.
+    pub fn on_hunk(&self, fi: usize, hi: usize) -> impl Iterator<Item = usize> + '_ {
+        self.by_file
+            .get(fi)
+            .into_iter()
+            .flatten()
+            .filter(move |(h, _)| *h == Some(hi))
+            .map(|(_, i)| *i)
+    }
+
+    /// The items about file `fi` as a whole.
+    pub fn on_file(&self, fi: usize) -> impl Iterator<Item = usize> + '_ {
+        self.by_file
+            .get(fi)
+            .into_iter()
+            .flatten()
+            .filter(|(h, _)| h.is_none())
+            .map(|(_, i)| *i)
+    }
+}
+
+/// Place `prior` over the hunks of `files`: each item goes to the hunk at or
+/// nearest its line.
+pub fn link(prior: &[Asked], files: &[FileDiff]) -> Linked {
+    let mut l = Linked {
+        by_file: vec![Vec::new(); files.len()],
+        unaddressed: Vec::new(),
+    };
+    for (i, a) in prior.iter().enumerate() {
+        if a.kind == AskKind::General {
+            continue;
+        }
+        let Some(fi) = files
+            .iter()
+            .position(|f| f.path == a.path || f.old_path.as_deref() == Some(&a.path))
+        else {
+            if a.kind.expects_change() {
+                l.unaddressed.push(i);
+            }
+            continue;
+        };
+        let f = &files[fi];
+        let hunk = a.line.and_then(|line| {
+            let at = line.saturating_sub(1);
+            f.hunks
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, h)| {
+                    if h.ctx_new.contains(&at) || h.ctx_new.start == at {
+                        0
+                    } else if at < h.ctx_new.start {
+                        h.ctx_new.start - at
+                    } else {
+                        at + 1 - h.ctx_new.end
+                    }
+                })
+                .map(|(hi, _)| hi)
+        });
+        l.by_file[fi].push((hunk, i));
+    }
+    l
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::LineComment;
+    use crate::diff::{compute_hunks, split_lines};
+    use crate::git::{Mode, Status};
+
+    fn file(path: &str, old: &str, new: &str) -> FileDiff {
+        let o = split_lines(old);
+        let n = split_lines(new);
+        FileDiff {
+            path: path.into(),
+            old_path: None,
+            status: Status::Modified,
+            mode: Mode::Regular,
+            old_mode: None,
+            binary: false,
+            new_exists: true,
+            old_bytes: old.into(),
+            new_bytes: new.into(),
+            hunks: compute_hunks(&o, &n),
+            hl: None,
+            file_mode: None,
+            note: String::new(),
+            old: o,
+            new: n,
+        }
+    }
+
+    const OLD: &str = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n";
+    const NEW: &str = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n";
+
+    #[test]
+    fn collects_and_links_feedback() {
+        let mut a = file("a.txt", OLD, NEW);
+        a.hunks[1].decision = Decision::Reject;
+        a.hunks[1].note = "keep lowercase".into();
+        a.hunks[0].decision = Decision::Ask;
+        a.hunks[0].note = "why B?".into();
+        a.hunks[0].comments.push(LineComment {
+            first: 1,
+            last: 1,
+            text: "".into(),
+        });
+        let mut b = file("b.txt", "x\n", "y\n");
+        b.hunks[0].decision = Decision::Comment;
+        b.hunks[0].note = "rename y".into();
+        let asked = collect(&[a, b], " thanks ");
+        let kinds: Vec<AskKind> = asked.iter().map(|a| a.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                AskKind::General,
+                AskKind::Ask,
+                AskKind::Reject,
+                AskKind::Comment
+            ]
+        );
+        assert_eq!(asked[2].line, Some(12));
+
+        // Next round: the agent changed a.txt again near line 12, left b.txt alone.
+        let next = file("a.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n", OLD);
+        let l = link(&asked, std::slice::from_ref(&next));
+        assert_eq!(l.on_hunk(0, 0).collect::<Vec<_>>(), [1, 2]);
+        // b.txt's comment wasn't addressed; the general note is never "unaddressed".
+        assert_eq!(l.unaddressed, [3]);
+    }
+}

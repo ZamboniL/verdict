@@ -35,12 +35,20 @@ pub enum Command {
     NextFile,
     PrevFile,
     NextPending,
+    /// The next / previous hunk the agent wrote a note on.
+    NextNote {
+        forward: bool,
+    },
     /// Decide the selected hunk.
     Decide(Decision),
     /// Act on the whole file.
     File(Decision),
     Clear,
     ApproveAllPending,
+    /// Approve the lockfiles and generated files.
+    ApproveNoise,
+    /// Make the selected note a project rule.
+    AddRule,
     ToggleFull,
     ToggleSplit,
     ToggleFold,
@@ -59,6 +67,8 @@ pub enum Command {
     Note,
     /// The general message to the agent.
     GeneralNote,
+    /// Ask the agent to commit the work, or stop asking.
+    ToggleCommit,
     ScrollPage {
         down: bool,
     },
@@ -67,6 +77,8 @@ pub enum Command {
     },
     ScrollHome,
     Help,
+    /// Read the diff again (watch mode does it by itself).
+    Reload,
     /// Submit, asking first.
     AskSubmit,
     /// Submit at once.
@@ -86,6 +98,7 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
             K::Char('d') => Some(C::ScrollPage { down: true }),
             K::Char('u') => Some(C::ScrollPage { down: false }),
             K::Char('c') => Some(C::Quit),
+            K::Char('r') => Some(C::Reload),
             _ => None,
         };
     }
@@ -123,10 +136,14 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Char(']') | K::Tab => C::NextFile,
         K::Char('[') | K::BackTab => C::PrevFile,
         K::Char('n') => C::NextPending,
+        K::Char('}') => C::NextNote { forward: true },
+        K::Char('{') => C::NextNote { forward: false },
         K::Char('a') => C::Decide(Decision::Approve),
         K::Char('r') => C::Decide(Decision::Reject),
-        K::Char('e') => C::Decide(Decision::Edit),
         K::Char('c') => C::Decide(Decision::Comment),
+        K::Char('w') => C::Decide(Decision::Ask),
+        K::Char('!') => C::AddRule,
+        K::Char('z') => C::ApproveNoise,
         K::Char('A') => C::File(Decision::Approve),
         K::Char('R') => C::File(Decision::Reject),
         K::Char('C') => C::File(Decision::Comment),
@@ -138,6 +155,7 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Char('t') => C::AgentMessage,
         K::Enter | K::Char('i') => C::Note,
         K::Char('m') => C::GeneralNote,
+        K::Char('o') => C::ToggleCommit,
         K::Char('h') | K::Left => C::ScrollSideways { right: false },
         K::Char('l') | K::Right => C::ScrollSideways { right: true },
         K::Char('0') => C::ScrollHome,
@@ -179,10 +197,15 @@ pub const HELP: &[HelpRow] = {
         row("] / [, Tab", "next / previous file", Both),
         row("g / G", "first / last hunk", Both),
         row("n", "next undecided hunk", Both),
-        row("a", "approve hunk (stage it)", Both),
-        row("r", "reject hunk (revert it) and give a reason", Both),
-        row("e", "edit the hunk", Both),
+        row("} / {", "next / previous hunk with an agent note", Both),
+        row("a", "approve hunk", Both),
+        row("r", "reject hunk and give a reason", Both),
         row("c", "comment on the hunk", Both),
+        row(
+            "w",
+            "ask about the hunk: the agent answers, the code stays",
+            Both,
+        ),
         row(
             "v",
             "line mode: pick lines to comment on (or click a line)",
@@ -204,8 +227,28 @@ pub const HELP: &[HelpRow] = {
             Tui,
         ),
         row("m", "general message to the agent", Tui),
-        row("t", "what the agent said", Both),
+        row(
+            "t",
+            "the turn: what you asked, what the agent ran and said",
+            Both,
+        ),
+        row(
+            "!",
+            "make the note a project rule (added to CLAUDE.md)",
+            Both,
+        ),
+        row("z", "approve the lockfiles and generated files", Both),
+        row(
+            "o",
+            "ask the agent to commit the work when you submit",
+            Both,
+        ),
         row("Ctrl+A", "approve every pending hunk", Both),
+        row(
+            "Ctrl+R",
+            "reload the diff, keeping decisions on unchanged hunks",
+            Both,
+        ),
         row("f", "full file: show unchanged code between hunks", Both),
         row("s", "split view: old and new side by side", Both),
         row("Space", "fold / unfold the file", Both),

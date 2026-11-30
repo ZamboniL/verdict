@@ -1,0 +1,182 @@
+pack = "general"
+
+# Manifests and noise
+[[case]]
+name = "vendored code is noise"
+path = "vendor/x/a.js"
+new = '''
+console.log(x);
+'''
+flags = []
+
+[[case]]
+name = "Package.swift edited"
+path = "Package.swift"
+old = '''
+let package = Package(
+)
+'''
+new = '''
+let package = Package(
+  name: "x"
+)
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "a snapshot is noise"
+path = "src/__tests__/a.snap"
+new = '''
+exports[`a`] = `1`;
+'''
+flags = []
+
+[[case]]
+name = "pubspec dependency added"
+path = "pubspec.yaml"
+old = '''
+name: app
+dependencies:
+  flutter:
+    sdk: flutter
+'''
+new = '''
+name: app
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.0
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pubspec dev dependency added"
+path = "pubspec.yaml"
+old = '''
+dev_dependencies:
+  lints: ^4.0.0
+'''
+new = '''
+dev_dependencies:
+  lints: ^4.0.0
+  mocktail: ^1.0.0
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pubspec version bumped"
+path = "pubspec.yaml"
+old = '''
+name: app
+version: 1.0.0+1
+dependencies:
+  http: ^1.2.0
+'''
+new = '''
+name: app
+version: 1.1.0+2
+dependencies:
+  http: ^1.2.0
+'''
+flags = []
+
+[[case]]
+name = "pubspec asset added"
+path = "pubspec.yaml"
+old = '''
+flutter:
+  assets:
+    - images/a.png
+'''
+new = '''
+flutter:
+  assets:
+    - images/a.png
+    - images/b.png
+'''
+flags = []
+
+# Test files and config
+[[case]]
+name = "a workflow"
+path = ".github/workflows/ci.yml"
+old = '''
+a: 1
+'''
+new = '''
+a: 2
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = ".env at the root"
+path = ".env"
+old = '''
+A=1
+'''
+new = '''
+A=2
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "compose file"
+path = "deploy/compose.yaml"
+old = '''
+services: {}
+'''
+new = '''
+services:
+  db: {}
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "a C# test file is test code"
+path = "Cart.Tests/CartTests.cs"
+new = '''
+Console.WriteLine(x); // TODO: drop
+'''
+flags = ["todo"]
+
+# Commands
+[[command]]
+run = 'make'
+kind = "build"
+
+[[command]]
+run = 'make test'
+kind = "test"
+
+[[command]]
+run = 'ctest --output-on-failure'
+kind = "test"
+
+[[command]]
+run = 'cmake --build build'
+kind = "build"
+
+[[command]]
+run = 'brew install shellcheck'
+kind = "other"
+
+[[command]]
+run = 'sudo apt-get install -y libxkbcommon-x11-0'
+kind = "other"
+
+# Output of a check
+[[output]]
+text = '''FAILED tests/test_a.py::test_x'''
+failed = true
+
+[[output]]
+text = '''error: could not compile `x` due to 2 previous errors'''
+failed = true
+
+[[output]]
+text = '''Finished dev profile, 0 errors'''
+failed = false
+
+[[output]]
+text = '''   Compiling error-chain v0.12.4'''
+failed = false

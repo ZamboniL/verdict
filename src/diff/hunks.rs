@@ -6,6 +6,7 @@ use super::{CONTEXT, DLine, Decision, Hunk, Kind, strip_eol};
 use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices, group_diff_ops};
 use std::ops::Range;
 
+/// The hunks that turn `old` into `new`, each with [`CONTEXT`] lines around it.
 pub fn compute_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
     let ops = capture_diff_slices(Algorithm::Patience, old, new);
     let mut hunks = Vec::new();
@@ -51,7 +52,6 @@ pub fn compute_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
             cn.len()
         );
         hunks.push(Hunk {
-            edit_buf: new[new_span.clone()].concat(),
             old: old_span,
             new: new_span,
             ctx_old: co,
@@ -238,7 +238,7 @@ mod tests {
     fn two_hunks() {
         let f = file(OLD, NEW);
         assert_eq!(f.hunks.len(), 2);
-        assert_eq!(f.hunks[0].edit_buf, "B\n");
+        assert_eq!(f.new[f.hunks[0].new.clone()].concat(), "B\n");
     }
 
     #[test]

@@ -48,6 +48,15 @@ pub struct Owner {
     /// "-" for a deletion).
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// What the session's last review asked for, shown again in its next review.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<crate::followup::Asked>,
+    /// Where in the transcript the turn that made the changes starts and ends, in
+    /// bytes, so a review by hand later reads that turn and not a later one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_from: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_to: Option<u64>,
 }
 
 impl Owner {
@@ -70,7 +79,7 @@ impl Owner {
     }
 
     /// Record `files` as left in `snap`: the content each is in now, or forgotten
-    /// when it's no longer changed (fully approved, or reverted).
+    /// when it's no longer changed (fully approved, or undone).
     pub fn track<'a>(&mut self, files: impl IntoIterator<Item = &'a String>, snap: &Snapshot) {
         for f in files {
             match snap.get(f) {
@@ -102,6 +111,7 @@ fn forget_old(dir: &Path) {
     }
 }
 
+/// The record of session `id`, if verdict has one.
 pub fn load(repo: &Path, id: &str) -> Option<Owner> {
     let text = std::fs::read_to_string(path(repo, "owners", id, "json")?).ok()?;
     serde_json::from_str(&text).ok()

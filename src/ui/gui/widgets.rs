@@ -272,7 +272,6 @@ pub(super) fn progress_bar(ui: &mut egui::Ui, c: &diff::Counts, width: f32) {
     let mut x = rect.left();
     for (n, col) in [
         (c.approve, pal::GREEN),
-        (c.edit, pal::BLUE),
         (c.comment, pal::AMBER),
         (c.reject, pal::RED),
     ] {
@@ -338,4 +337,46 @@ pub(super) fn line_stats(ui: &mut egui::Ui, s: diff::LineStats, size: f32) {
         if s.added == 1 { "" } else { "s" },
         s.removed
     ));
+}
+
+/// Saved reasons as small chips under an empty note: a click puts one in.
+pub(super) fn reason_chips(ui: &mut egui::Ui, reasons: &[String], buf: &mut String) {
+    if reasons.is_empty() || !buf.trim().is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for r in reasons {
+            let b = egui::Button::new(RichText::new(r).size(11.5).color(pal::DIM))
+                .fill(pal::HEADER)
+                .corner_radius(9)
+                .small();
+            if ui.add(b).on_hover_text("Use this saved reason").clicked() {
+                buf.clone_from(r);
+            }
+        }
+    });
+}
+
+/// A line of extra information in a card: a flag, what you said last time, who
+/// wrote the file. The tooltip shows `tip` when there is one.
+pub(super) fn info_line(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    color: Color32,
+    text: &str,
+    tip: Option<&str>,
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        icons::label(ui, icon, color);
+        let r = ui.add(
+            egui::Label::new(RichText::new(text).size(12.0).color(color))
+                .wrap()
+                .selectable(true),
+        );
+        if let Some(t) = tip {
+            r.on_hover_text(RichText::new(t).monospace().size(12.0));
+        }
+    });
 }

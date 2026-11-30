@@ -3,16 +3,13 @@
 //! and highlights files one by one, so the review appears before highlighting ends.
 
 use crate::diff::{FileDiff, FileHl};
-use crate::highlight::Registry;
-use std::sync::OnceLock;
+pub use crate::highlight::REG;
 use std::sync::mpsc;
 
 /// Files longer than this are only partly highlighted.
 pub const MAX_HL_LINES: usize = 50_000;
 
-/// Loaded once, in the background, so the interface appears instantly.
-pub static REG: OnceLock<Registry> = OnceLock::new();
-
+/// A file to highlight in the background.
 pub struct HlJob {
     file: usize,
     path: String,
@@ -21,6 +18,7 @@ pub struct HlJob {
     upto: (usize, usize),
 }
 
+/// One job per file of the review.
 pub fn hl_jobs(files: &[FileDiff]) -> Vec<HlJob> {
     files
         .iter()
@@ -36,10 +34,25 @@ pub fn hl_jobs(files: &[FileDiff]) -> Vec<HlJob> {
         .collect()
 }
 
+/// Run [`run_highlighter`] on a thread of its own, with the 8 MiB of stack the main
+/// thread gets (see `build.rs`). A spawned thread's default is 2 MiB, and some
+/// grammars come close to that in a debug build.
+pub fn spawn_highlighter(
+    jobs: Vec<HlJob>,
+    tx: mpsc::Sender<(usize, FileHl)>,
+    wake: impl Fn() + Send + 'static,
+) {
+    std::thread::Builder::new()
+        .name("highlighter".into())
+        .stack_size(8 << 20)
+        .spawn(move || run_highlighter(jobs, tx, wake))
+        .expect("start the highlighter thread");
+}
+
 /// Highlight every job, sending results as they finish. `wake` is called after the
 /// registry loads and after each file, so the interface can redraw.
-pub fn run_highlighter(jobs: Vec<HlJob>, tx: mpsc::Sender<(usize, FileHl)>, wake: impl Fn()) {
-    let reg = REG.get_or_init(Registry::load);
+fn run_highlighter(jobs: Vec<HlJob>, tx: mpsc::Sender<(usize, FileHl)>, wake: impl Fn()) {
+    let reg = crate::highlight::registry();
     wake();
     for j in jobs {
         let first = j.new.first().or(j.old.first()).map(String::as_str);

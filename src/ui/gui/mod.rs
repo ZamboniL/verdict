@@ -16,16 +16,17 @@ use crate::diff::{Decision, FileHl};
 use crate::draft::Drafts;
 use crate::review::{Effect, Review};
 use crate::ui::keys::{self, Command};
-use crate::ui::{Mode, Outcome, hl_jobs, run_highlighter};
+use crate::ui::{Mode, Outcome, hl_jobs, spawn_highlighter};
 use backend::event_loop_hook;
 use capture::Capture;
-use eframe::egui::{self, Event, Key, RichText};
+use eframe::egui::{self, Event, Key};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 use theme::{pal, setup_style};
 
+/// Show `review` in the window until it's submitted (`Some`) or closed (`None`).
 pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
     let result: Rc<RefCell<Option<Outcome>>> = Rc::default();
     let capture = Capture::from_env();
@@ -61,11 +62,22 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         opts,
         Box::new(move |cc| {
             setup_style(&cc.egui_ctx);
+            let mut review = review;
+            let wake = cc.egui_ctx.clone();
+            if capture.is_none() {
+                review.start_checks(&repo, move || wake.request_repaint());
+            }
+            // Open the turn panel when it has a warning to show.
+            let show_agent = !review.linked.unaddressed.is_empty()
+                || matches!(
+                    crate::brief::headline(&review),
+                    Some((crate::brief::Tone::Warn | crate::brief::Tone::Bad, _))
+                );
             let ctx = cc.egui_ctx.clone();
             let jobs = hl_jobs(&review.files);
             let hl_left = jobs.len();
             let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || run_highlighter(jobs, tx, move || ctx.request_repaint()));
+            spawn_highlighter(jobs, tx, move || ctx.request_repaint());
             Ok(Box::new(App {
                 repo,
                 r: review,
@@ -75,7 +87,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 result: res,
                 done: false,
                 hl_rx: rx,
-                show_agent: false,
+                show_agent,
                 hl_left,
                 capture,
                 drafts,
@@ -120,12 +132,12 @@ struct Focus {
     scroll_to_sel: bool,
     /// The selected hunk's note.
     hunk_note: bool,
-    /// The selected hunk's editor.
-    hunk_edit: bool,
     /// This file's note.
     file_note: Option<usize>,
     /// This line comment's text box: file, hunk, comment.
     line: Option<(usize, usize, usize)>,
+    /// This project rule's text box.
+    rule: Option<usize>,
 }
 
 impl Focus {
@@ -140,19 +152,33 @@ impl Focus {
 }
 
 impl App {
-    /// Focus the text box or editor the review asks for next.
+    /// Read the diff again if it changed (watch mode), or now when asked.
+    fn reload(&mut self, ctx: &egui::Context, now: bool) {
+        match crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now) {
+            Ok(Some((jobs, msg))) => {
+                self.hl_left = jobs.len();
+                let (tx, rx) = mpsc::channel();
+                let wake = ctx.clone();
+                spawn_highlighter(jobs, tx, move || wake.request_repaint());
+                self.hl_rx = rx;
+                self.focus = Focus::default();
+                self.notice = Some(msg);
+            }
+            Ok(None) => {}
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    /// Focus the text box the review asks for next.
     fn effect(&mut self, e: Effect) {
         match e {
             Effect::HunkNote(..) => self.focus.hunk_note = true,
-            Effect::EditHunk(..) => self.focus.hunk_edit = true,
             Effect::FileNote(fi) => self.focus.file_note = Some(fi),
             Effect::LineNote(fi, hi, ci) => self.focus.line = Some((fi, hi, ci)),
             Effect::NoLines => self.notice = Some("This hunk has no lines to comment on.".into()),
             Effect::Binary => {
-                self.notice = Some(
-                    "Binary file: it can't be edited, shown in full or commented on by line."
-                        .into(),
-                );
+                self.notice =
+                    Some("Binary file: it can't be shown in full or commented on by line.".into());
             }
             Effect::None | Effect::ReadOnly => {}
         }
@@ -173,9 +199,9 @@ impl App {
             return;
         }
         match self.r.submit(&self.repo) {
-            Ok(message) => {
+            Ok(s) => {
                 self.drafts.discard();
-                *self.result.borrow_mut() = Some(Outcome { message });
+                *self.result.borrow_mut() = Some(Outcome::from(s));
                 self.done = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -234,6 +260,11 @@ impl App {
             Command::NextFile => self.r.next_file(),
             Command::PrevFile => self.r.prev_file(),
             Command::NextPending => self.r.next_pending(),
+            Command::NextNote { forward } => {
+                if !self.r.next_noted(forward) {
+                    self.notice = Some("The agent hasn't written a note on any hunk.".into());
+                }
+            }
             Command::Decide(d) => self.set_decision(d),
             Command::File(d) => match cur {
                 Some(fi) => self.file_action(fi, d),
@@ -263,10 +294,30 @@ impl App {
                 self.effect(e);
             }
             Command::LeaveLines => self.r.lines = None,
+            Command::Reload => self.reload(ctx, true),
             Command::AgentMessage => {
-                self.show_agent = !self.show_agent && self.r.agent_message.is_some();
+                self.show_agent = !self.show_agent && !crate::brief::sections(&self.r).is_empty();
+            }
+            Command::AddRule => {
+                let i = self.r.add_rule();
+                self.focus.rule = Some(i);
+            }
+            Command::ApproveNoise => {
+                self.notice = Some(match self.r.approve_noise() {
+                    0 if self.r.noise_files() == 0 => {
+                        "No lockfiles or generated files here.".into()
+                    }
+                    0 => "The generated files are already decided.".into(),
+                    n => format!("Approved {n} hunk(s) of lockfiles and generated files."),
+                });
             }
             Command::Submit => self.submit(ctx),
+            Command::ToggleCommit => {
+                if self.r.toggle_commit() == crate::review::Effect::ReadOnly {
+                    self.notice =
+                        Some("This review is feedback only: there's nothing to commit.".into());
+                }
+            }
             Command::Note
             | Command::GeneralNote
             | Command::ScrollPage { .. }
@@ -317,6 +368,12 @@ impl eframe::App for App {
             }
             self.hl_left = self.hl_left.saturating_sub(1);
         }
+        self.r.poll();
+        // Notes the agent writes while the review is open show up within a second.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if self.capture.is_none() && !ctx.text_edit_focused() {
+            self.reload(&ctx, false);
+        }
         self.keyboard(&ctx);
         if self.r.take_moved() {
             self.focus.scroll_to_sel = true;
@@ -335,22 +392,17 @@ impl eframe::App for App {
         egui::Panel::bottom("bottom")
             .frame(bar(14, 8))
             .show(ui, |ui| self.bottom_bar(ui));
-        if let (true, Some(msg)) = (self.show_agent, &self.r.agent_message) {
+        let sections = if self.show_agent {
+            crate::brief::sections(&self.r)
+        } else {
+            Vec::new()
+        };
+        if !sections.is_empty() {
             egui::Panel::right("agent")
                 .resizable(true)
-                .default_size(380.0)
+                .default_size(400.0)
                 .frame(bar(14, 10))
-                .show(ui, |ui| {
-                    icons::label(ui, icons::Icon::Message, pal::FAINT)
-                        .on_hover_text("What the agent said at the end of its turn");
-                    ui.add_space(4.0);
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(msg).color(pal::TEXT).size(13.5))
-                                .selectable(true),
-                        );
-                    });
-                });
+                .show(ui, |ui| panels::turn_panel(ui, &sections));
         }
         egui::Panel::left("files")
             .resizable(true)

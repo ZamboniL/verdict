@@ -2,7 +2,7 @@
 
 The reviewer went through this diff hunk by hunk. Nothing was changed in git: this is feedback only. Address the rejected hunks and the comments below.
 
-Summary: 1 approved, 3 rejected, 0 commented, 1 not reviewed.
+Summary: 1 approved, 3 rejected, 0 commented, 1 asked about, 1 not reviewed.
 
 ## Rejected
 
@@ -83,4 +83,22 @@ Hunk 2/2 @@ -9,5 +9,6 @@ (not reviewed yet)
 ```diff
  i
 ```
+
+## Questions (answer them in your reply; don't change the code for these unless the answer shows it's wrong)
+
+### `src/a.rs` (1 of 2 hunks)
+
+Hunk 2/2 @@ -9,5 +9,6 @@
+
+```diff
+ i
+ j
+ k
+-l
++L
+ m
++n
+```
+
+**Question:** why not l2?
 

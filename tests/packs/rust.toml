@@ -1,0 +1,423 @@
+pack = "rust"
+
+# Tests removed
+[[case]]
+name = "test removed from a test module"
+path = "src/a.rs"
+old = '''
+fn f() {}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn works() {}
+}
+'''
+new = '''
+fn f() {}
+#[cfg(test)]
+mod tests {
+}
+'''
+flags = ["test_removed"]
+
+[[case]]
+name = "tokio test with arguments removed"
+path = "tests/a.rs"
+old = '''
+#[tokio::test(flavor = "multi_thread")]
+async fn works() {}
+'''
+flags = ["test_removed"]
+
+[[case]]
+name = "test renamed in place"
+path = "tests/a.rs"
+old = '''
+#[test]
+fn old_name() {}
+'''
+new = '''
+#[test]
+fn new_name() {}
+'''
+flags = []
+
+# Tests skipped
+[[case]]
+name = "ignore"
+path = "tests/a.rs"
+new = '''
+#[test]
+#[ignore]
+fn works() {}
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "an iterator's skip is not a skipped test"
+path = "src/a.rs"
+new = '''
+let rest = args.iter().skip(1);
+'''
+flags = []
+
+# Assertions
+[[case]]
+name = "assertions deleted"
+path = "tests/a.rs"
+old = '''
+#[test]
+fn t() {
+    assert_eq!(f(), 2);
+    assert!(g());
+}
+'''
+new = '''
+#[test]
+fn t() {
+}
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "assert!(true)"
+path = "tests/a.rs"
+old = '''
+#[test]
+fn t() {
+    assert_eq!(f(), 2);
+}
+'''
+new = '''
+#[test]
+fn t() {
+    assert!(true);
+}
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "assertion reworded"
+path = "tests/a.rs"
+old = '''
+#[test]
+fn t() {
+    assert_eq!(f(), 2);
+}
+'''
+new = '''
+#[test]
+fn t() {
+    assert!(f() == 2);
+}
+'''
+flags = []
+
+[[case]]
+name = ".expect is not an assertion"
+path = "src/a.rs"
+old = '''
+let v = x.expect("set");
+'''
+new = '''
+let v = x.unwrap_or_default();
+'''
+flags = []
+
+# Escape hatches
+[[case]]
+name = "unwrap"
+path = "src/a.rs"
+new = '''
+let v = x.unwrap();
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "unsafe block"
+path = "src/a.rs"
+new = '''
+let v = unsafe { *p };
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "allow attribute"
+path = "src/a.rs"
+new = '''
+#[allow(dead_code)]
+fn f() {}
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "panic!"
+path = "src/a.rs"
+new = '''
+fn f() { panic!("no"); }
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "unwrap_or"
+path = "src/a.rs"
+new = '''
+let v = x.unwrap_or(0);
+'''
+flags = []
+
+[[case]]
+name = "std::any is not TypeScript's any"
+path = "src/a.rs"
+new = '''
+use std::any::Any;
+let n = std::any::type_name::<T>();
+'''
+flags = []
+
+[[case]]
+name = "unwrap in a test file"
+path = "tests/a.rs"
+new = '''
+let v = x.unwrap();
+'''
+flags = []
+
+[[case]]
+name = "patterns inside strings and doc comments"
+path = "src/p.rs"
+new = '''
+/// test skipped: #[ignore]
+let re = r"\.unwrap\(\)|TODO";
+let m = "console.log(x)";
+'''
+flags = []
+
+# Unfinished and debug
+[[case]]
+name = "todo!()"
+path = "src/a.rs"
+new = '''
+fn f() -> u8 { todo!() }
+'''
+flags = ["todo"]
+
+[[case]]
+name = "unimplemented!()"
+path = "src/a.rs"
+new = '''
+fn f() -> u8 { unimplemented!() }
+'''
+flags = ["todo"]
+
+[[case]]
+name = "todo as a name"
+path = "src/a.rs"
+new = '''
+let todo_list: Vec<u8> = Vec::new();
+'''
+flags = []
+
+[[case]]
+name = "dbg!"
+path = "src/a.rs"
+new = '''
+let y = dbg!(x);
+'''
+flags = ["debug"]
+
+[[case]]
+name = "println is output, not debug"
+path = "src/a.rs"
+new = '''
+println!("{x}");
+'''
+flags = []
+
+# Comments
+[[case]]
+name = "commented-out let"
+path = "src/a.rs"
+new = '''
+// let x = compute(1);
+'''
+flags = ["commented_out"]
+
+[[case]]
+name = "code in a doc comment"
+path = "src/a.rs"
+new = '''
+/// let x = compute(1);
+fn f() {}
+'''
+flags = []
+
+[[case]]
+name = "test_case attribute removed is not a #[test]"
+path = "src/a.rs"
+old = '''
+#[test_case(1)]
+fn checks(n: u8) {}
+'''
+flags = []
+
+[[case]]
+name = "commented-out return"
+path = "src/a.rs"
+new = '''
+// return x
+'''
+flags = ["commented_out"]
+
+# Manifests and noise
+[[case]]
+name = "dependency added to [dependencies]"
+path = "Cargo.toml"
+old = '''
+[package]
+version = "0.1.0"
+
+[dependencies]
+'''
+new = '''
+[package]
+version = "0.1.0"
+
+[dependencies]
+serde = "1"
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "dev-dependency added"
+path = "crates/x/Cargo.toml"
+old = '''
+[dev-dependencies]
+'''
+new = '''
+[dev-dependencies]
+insta = "1"
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "target-specific dependency added"
+path = "Cargo.toml"
+old = '''
+[target.'cfg(unix)'.dependencies]
+'''
+new = '''
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "dependency only removed"
+path = "Cargo.toml"
+old = '''
+[dependencies]
+serde = "1"
+'''
+new = '''
+[dependencies]
+'''
+flags = []
+
+[[case]]
+name = "package version bumped"
+path = "Cargo.toml"
+old = '''
+[package]
+version = "0.1.0"
+'''
+new = '''
+[package]
+version = "0.2.0"
+'''
+flags = []
+
+[[case]]
+name = "lockfile is noise"
+path = "Cargo.lock"
+new = '''
+name = "serde"
+version = "1.0.0"
+'''
+flags = []
+
+# Test files and config
+[[case]]
+name = "a file under tests/ is test code"
+path = "tests/cli.rs"
+new = '''
+let v = x.unwrap();
+'''
+flags = []
+
+[[case]]
+name = "clippy.toml edited"
+path = "clippy.toml"
+new = '''
+too-many-arguments-threshold = 12
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "a cargo config"
+path = ".cargo/config.toml"
+new = '''
+[alias]
+t = "test"
+'''
+flags = ["ci_config"]
+
+# Commands
+[[command]]
+run = 'cargo test --all'
+kind = "test"
+
+[[command]]
+run = 'cargo nextest run'
+kind = "test"
+
+[[command]]
+run = 'cargo clippy -- -D warnings'
+kind = "lint"
+
+[[command]]
+run = 'cargo fmt -- --check'
+kind = "lint"
+
+[[command]]
+run = 'cargo build --release'
+kind = "build"
+
+[[command]]
+run = 'cargo install --path .'
+kind = "build"
+
+[[command]]
+run = 'cargo add serde'
+kind = "other"
+
+[[command]]
+run = 'cargo run -- --help'
+kind = "other"
+
+# Output of a check
+[[output]]
+text = '''test result: FAILED. 2 passed; 1 failed'''
+failed = true
+
+[[output]]
+text = '''error[E0308]: mismatched types'''
+failed = true
+
+[[output]]
+text = '''thread 'main' panicked at src/main.rs:3:5:'''
+failed = true
+
+[[output]]
+text = '''test result: ok. 3 passed; 0 failed'''
+failed = false

@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A review with no interface, driven by a script: what the integration tests in
+//! `tests/review/` run instead of the window or the terminal.
+//!
+//! `VERDICT_SCRIPT=DIR` makes every review verdict would show (by hand, from the
+//! hook, with `--watch`) run here instead. It writes what the review shows to
+//! `DIR/shown.jsonl`, one JSON object per line: when it opens, after each reload,
+//! and when it's submitted or closed. It takes its decisions from `DIR/commands`,
+//! one JSON object per line, which the test appends to while the review is open.
+//!
+//! Commands, with `file` a path and `hunk` an index into what was last shown:
+//!
+//! - `{"do":"approve"|"reject"|"comment"|"ask","file":F,"hunk":N,"note":T}`
+//! - `{"do":"approve_all"}`: every undecided hunk.
+//! - `{"do":"general","note":T}`: the message to the agent.
+//! - `{"do":"commit"}`: ask the agent to commit.
+//! - `{"do":"reload"}`: read the diff again now (Ctrl+R).
+//! - `{"do":"wait_reload","timeout_ms":N}`: wait for watch mode to reload.
+//! - `{"do":"sync"}`: write a `synced` state, once every command before it is done.
+//! - `{"do":"submit"}` or `{"do":"quit"}`.
+//!
+//! A review that gets no command for 30 seconds closes, so a broken test doesn't
+//! hang.
+
+use crate::diff::{Decision, FileDiff, Kind};
+use crate::draft::Drafts;
+use crate::review::Review;
+use crate::ui::{Mode, Outcome};
+use serde_json::{Value, json};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The script's directory, when `VERDICT_SCRIPT` is set.
+pub fn dir() -> Option<PathBuf> {
+    std::env::var_os("VERDICT_SCRIPT")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+}
+
+fn file_json(f: &FileDiff) -> Value {
+    let hunks: Vec<Value> = f
+        .hunks
+        .iter()
+        .map(|h| {
+            let lines: Vec<String> = h
+                .lines
+                .iter()
+                .map(|l| {
+                    let mark = match l.kind {
+                        Kind::Ctx => ' ',
+                        Kind::Del => '-',
+                        Kind::Add => '+',
+                    };
+                    format!("{mark}{}", l.text.trim_end_matches(['\n', '\r']))
+                })
+                .collect();
+            json!({
+                "header": h.header,
+                "decision": h.decision,
+                "note": h.note,
+                "lines": lines,
+            })
+        })
+        .collect();
+    json!({
+        "path": f.path,
+        "old_path": f.old_path,
+        "status": f.status.letter(),
+        "binary": f.binary,
+        "old": String::from_utf8_lossy(&f.old_bytes),
+        "new": f.new_exists.then(|| String::from_utf8_lossy(&f.new_bytes)),
+        "hunks": hunks,
+    })
+}
+
+struct Run {
+    dir: PathBuf,
+    seq: usize,
+    read: usize,
+}
+
+impl Run {
+    fn emit(&mut self, event: &str, r: &Review, extra: Value) {
+        self.seq += 1;
+        let mut v = json!({
+            "seq": self.seq,
+            "event": event,
+            "source": r.source.describe(),
+            "session": r.session,
+            "agent_message": r.agent_message,
+            "files": r.files.iter().map(file_json).collect::<Vec<_>>(),
+        });
+        if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
+            m.extend(e);
+        }
+        let line = v.to_string() + "\n";
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("shown.jsonl"))
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+
+    /// The commands appended since the last look.
+    fn commands(&mut self) -> Vec<Value> {
+        let text = std::fs::read_to_string(self.dir.join("commands")).unwrap_or_default();
+        // Only whole lines: the test may be in the middle of writing one.
+        let Some(end) = text.rfind('\n') else {
+            return Vec::new();
+        };
+        let new = text.get(self.read..=end).unwrap_or_default();
+        self.read = end + 1;
+        new.lines()
+            .filter(|l| !l.trim().is_empty())
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+}
+
+fn hunk_mut<'a>(r: &'a mut Review, c: &Value) -> Result<&'a mut crate::diff::Hunk, String> {
+    let path = c["file"].as_str().unwrap_or_default();
+    let n = c["hunk"].as_u64().unwrap_or(0) as usize;
+    r.files
+        .iter_mut()
+        .find(|f| f.path == path)
+        .ok_or_else(|| format!("no file {path} in the review"))?
+        .hunks
+        .get_mut(n)
+        .ok_or_else(|| format!("{path} has no hunk {n}"))
+}
+
+/// Run `review` from the script in `dir` until it's submitted or closed.
+pub fn run(
+    repo: PathBuf,
+    mut review: Review,
+    _mode: Mode,
+    dir: PathBuf,
+) -> Result<Option<Outcome>, String> {
+    let (mut drafts, _) = Drafts::open(&repo, &mut review);
+    let mut run = Run {
+        dir,
+        seq: 0,
+        read: 0,
+    };
+    run.emit("open", &review, json!({}));
+    let mut idle = Instant::now();
+    let mut waiting: Option<Instant> = None;
+    let mut queue: std::collections::VecDeque<Value> = Default::default();
+    loop {
+        // Watch mode reloads on its own, as the interfaces do every frame.
+        match reload(&repo, &mut review, &mut drafts, false) {
+            Ok(Some(msg)) => {
+                run.emit("reload", &review, json!({ "message": msg }));
+                waiting = None;
+            }
+            Ok(None) => {}
+            Err(e) => run.emit("error", &review, json!({ "error": e })),
+        }
+        if let Some(until) = waiting {
+            if Instant::now() > until {
+                run.emit("timeout", &review, json!({}));
+                waiting = None;
+            } else {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+        }
+        queue.extend(run.commands());
+        let Some(c) = queue.pop_front() else {
+            if idle.elapsed() > Duration::from_secs(30) {
+                run.emit("closed", &review, json!({ "reason": "no command for 30s" }));
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        idle = Instant::now();
+        let action = c["do"].as_str().unwrap_or_default();
+        let note = c["note"].as_str().unwrap_or_default().to_owned();
+        let decision = match action {
+            "approve" => Some(Decision::Approve),
+            "reject" => Some(Decision::Reject),
+            "comment" => Some(Decision::Comment),
+            "ask" => Some(Decision::Ask),
+            _ => None,
+        };
+        if let Some(d) = decision {
+            match hunk_mut(&mut review, &c) {
+                Ok(h) => {
+                    h.decision = d;
+                    h.note = note;
+                }
+                Err(e) => run.emit("error", &review, json!({ "error": e })),
+            }
+            drafts.save(&review);
+            continue;
+        }
+        match action {
+            "approve_all" => review.approve_all_pending(),
+            "general" => review.general = note,
+            "commit" => review.commit = Some(true),
+            "reload" => match reload(&repo, &mut review, &mut drafts, true) {
+                Ok(msg) => run.emit("reload", &review, json!({ "message": msg })),
+                Err(e) => run.emit("error", &review, json!({ "error": e })),
+            },
+            "wait_reload" => {
+                let ms = c["timeout_ms"].as_u64().unwrap_or(10_000);
+                waiting = Some(Instant::now() + Duration::from_millis(ms));
+            }
+            "sync" => run.emit("synced", &review, json!({})),
+            "submit" => {
+                let s = review.submit(&repo)?;
+                drafts.discard();
+                run.emit("submitted", &review, json!({ "message": s.message }));
+                return Ok(Some(Outcome::from(s)));
+            }
+            "quit" => {
+                drafts.save(&review);
+                run.emit("closed", &review, json!({ "reason": "quit" }));
+                return Ok(None);
+            }
+            other => run.emit(
+                "error",
+                &review,
+                json!({ "error": format!("unknown command {other:?}") }),
+            ),
+        }
+        drafts.save(&review);
+    }
+}
+
+fn reload(
+    repo: &Path,
+    r: &mut Review,
+    drafts: &mut Drafts,
+    now: bool,
+) -> Result<Option<String>, String> {
+    Ok(crate::ui::reload(repo, r, drafts, now)?.map(|(_, msg)| msg))
+}

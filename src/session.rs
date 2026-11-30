@@ -2,10 +2,10 @@
 //! Per-session turn tracking, so a session only reviews what *it* changed.
 //!
 //! On `UserPromptSubmit` we snapshot the working tree (content hash of every file
-//! that differs from the index, plus untracked files). On `Stop` we snapshot again
+//! that differs from verdict's base, new files included). On `Stop` we snapshot again
 //! and review only files whose content changed during the turn. A session that
 //! only chatted changes nothing, so it never opens a review, even if the repo has
-//! unstaged changes from someone else.
+//! unreviewed changes from someone else.
 //!
 //! A turn lasts from a prompt to the `Stop` that ends it. `UserPromptSubmit` also
 //! fires in the middle of a turn, for prompts queued while the agent works (a
@@ -19,15 +19,18 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// path -> blob sha of the working-tree content, or "-" if the file is deleted.
+/// path -> blob sha of the working-tree content, or "-" if the file is deleted. An
+/// executable file's sha is followed by " x", so that making a file executable, or
+/// not, changes it.
 pub type Snapshot = BTreeMap<String, String>;
 
+/// The content hash of every changed file in `repo`, as the hooks record it.
 pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
-    let entries = git::changed(repo)?;
+    let entries = crate::base::load(repo)?.changed(repo)?;
     let mut snap = Snapshot::new();
     let mut present = Vec::new();
     for e in entries {
-        if e.status == Status::Deleted || !repo.join(&e.path).is_file() {
+        if e.status == Status::Deleted || !git::on_disk(repo, &e.path) {
             snap.insert(e.path, "-".into());
         } else {
             present.push(e.path);
@@ -35,7 +38,14 @@ pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
     }
     let paths: Vec<&str> = present.iter().map(String::as_str).collect();
     let shas = git::hash_files(repo, &paths, git::Hash::Raw)?;
-    snap.extend(present.into_iter().zip(shas));
+    let exec_bit = git::tracks_exec_bit(repo);
+    snap.extend(present.into_iter().zip(shas).map(|(p, sha)| {
+        let exec = exec_bit
+            && std::fs::symlink_metadata(repo.join(&p))
+                .is_ok_and(|m| git::worktree_mode(&m, None, exec_bit) == git::Mode::Executable);
+        let sha = if exec { sha + " x" } else { sha };
+        (p, sha)
+    }));
     Ok(snap)
 }
 
@@ -109,13 +119,14 @@ pub fn start_turn(repo: &Path, session: &str, transcript: Option<&Path>) {
     }
 }
 
-/// End the session's turn without moving its baseline.
+/// End the session's turn, keeping the snapshot it started from.
 pub fn end_turn(repo: &Path, session: &str) {
     if let Some(t) = load(repo, session).filter(|t| t.open) {
         save(repo, session, &Turn::closed(t.base));
     }
 }
 
+/// The turn `session` is in, as its last prompt started it, if verdict recorded one.
 pub fn load(repo: &Path, session: &str) -> Option<Turn> {
     let text = std::fs::read_to_string(file(repo, session)?).ok()?;
     serde_json::from_str(&text)
@@ -124,6 +135,7 @@ pub fn load(repo: &Path, session: &str) -> Option<Turn> {
         .or_else(|| serde_json::from_str(&text).ok().map(Turn::closed))
 }
 
+/// Record the turn `session` is in. Failures are ignored: a hook must never fail.
 pub fn save(repo: &Path, session: &str, turn: &Turn) {
     let (Some(d), Some(f)) = (dir(repo), file(repo, session)) else {
         return;
@@ -227,7 +239,7 @@ pub fn turn_activity(transcript: &Path, repo: &Path, from: Option<u64>) -> Activ
 /// paths; `None` when it's outside the repo. A file that's gone is placed by its
 /// directory, so it still matches when the two are spelled differently (a symlink,
 /// or Windows' `\\?\` prefix on canonical paths).
-fn repo_path(repo: &Path, path: &Path) -> Option<String> {
+pub fn repo_path(repo: &Path, path: &Path) -> Option<String> {
     let abs = std::fs::canonicalize(path)
         .ok()
         .or_else(|| {
@@ -310,7 +322,7 @@ pub fn first_prompt(transcript: &Path) -> Option<String> {
 
 /// A user entry that starts a turn: a typed prompt, not a tool result or an
 /// injected meta message.
-fn is_prompt(v: &serde_json::Value) -> bool {
+pub fn is_prompt(v: &serde_json::Value) -> bool {
     let content = &v["message"]["content"];
     v["isMeta"].as_bool() != Some(true)
         && (content.is_string()
@@ -488,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_mid_turn_keeps_the_turns_baseline() {
+    fn a_prompt_mid_turn_keeps_the_turns_snapshot() {
         let dir = testutil::repo("turn-queued");
 
         // The turn starts, then the agent writes a file.
@@ -513,7 +525,7 @@ mod tests {
         assert!(turn.open);
         assert!(touched(&turn.base, &snapshot(&dir).unwrap()).is_empty());
 
-        // A baseline saved by an older version (a bare snapshot) still loads.
+        // A turn saved by an older version (a bare snapshot) still loads.
         let old = r#"{"x.txt":"abc"}"#;
         std::fs::write(file(&dir, "old").unwrap(), old).unwrap();
         let turn = load(&dir, "old").unwrap();

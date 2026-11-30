@@ -1,0 +1,206 @@
+pack = "go"
+
+[[case]]
+name = "test function removed"
+path = "a_test.go"
+old = '''
+package a
+
+func TestA(t *testing.T) {
+}
+'''
+new = '''
+package a
+'''
+flags = ["test_removed"]
+
+[[case]]
+name = "t.Skip"
+path = "a_test.go"
+new = '''
+func TestA(t *testing.T) {
+	t.Skip("flaky")
+}
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "t.Errorf deleted"
+path = "a_test.go"
+old = '''
+func TestA(t *testing.T) {
+	if f() != 2 {
+		t.Errorf("bad")
+	}
+}
+'''
+new = '''
+func TestA(t *testing.T) {
+}
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "empty nil check"
+path = "a.go"
+new = '''
+if err != nil {}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "err discarded"
+path = "a.go"
+new = '''
+_ = err
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "err returned"
+path = "a.go"
+new = '''
+if err != nil {
+	return err
+}
+'''
+flags = []
+
+[[case]]
+name = "nolint"
+path = "a.go"
+new = '''
+x := f() //nolint:errcheck
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "fmt.Println"
+path = "a.go"
+new = '''
+fmt.Println(x)
+'''
+flags = ["debug"]
+
+[[case]]
+name = "fmt.Println in a test"
+path = "a_test.go"
+new = '''
+fmt.Println(x)
+'''
+flags = []
+
+# Manifests and noise
+[[case]]
+name = "require line"
+path = "tools/go.mod"
+old = '''
+module x
+'''
+new = '''
+module x
+
+require y v1.0.0
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "require block"
+path = "go.mod"
+old = '''
+module x
+
+require (
+)
+'''
+new = '''
+module x
+
+require (
+	github.com/a/b v1.2.0
+)
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "go version changed"
+path = "go.mod"
+old = '''
+module x
+
+go 1.21
+'''
+new = '''
+module x
+
+go 1.22
+'''
+flags = []
+
+[[case]]
+name = "go.sum is noise"
+path = "go.sum"
+new = '''
+github.com/a/b v1.2.0 h1:abc=
+'''
+flags = []
+
+# Test files and config
+[[case]]
+name = "testdata is test code"
+path = "pkg/parse/testdata/gen.go"
+new = '''
+fmt.Println(x)
+'''
+flags = []
+
+[[case]]
+name = "golangci config edited"
+path = ".golangci.yml"
+old = '''
+linters:
+  enable: [errcheck]
+'''
+new = '''
+linters:
+  enable: []
+'''
+flags = ["ci_config"]
+
+# Commands
+[[command]]
+run = 'go test ./...'
+kind = "test"
+
+[[command]]
+run = 'go vet ./...'
+kind = "lint"
+
+[[command]]
+run = 'golangci-lint run'
+kind = "lint"
+
+[[command]]
+run = 'go build ./cmd/app'
+kind = "build"
+
+[[command]]
+run = 'go get example.com/x'
+kind = "other"
+
+[[command]]
+run = 'go run .'
+kind = "other"
+
+# Output of a check
+[[output]]
+text = '''--- FAIL: TestA (0.00s)'''
+failed = true
+
+[[output]]
+text = '''panic: runtime error: index out of range'''
+failed = true
+
+[[output]]
+text = '''ok  	example.com/a	0.01s'''
+failed = false

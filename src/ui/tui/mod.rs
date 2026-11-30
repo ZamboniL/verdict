@@ -14,7 +14,7 @@ mod tty;
 use crate::diff::{self, Decision, FileHl};
 use crate::draft::Drafts;
 use crate::review::{Effect, Review};
-use crate::ui::{Mode, Outcome, hl_jobs, run_highlighter};
+use crate::ui::{Mode, Outcome, hl_jobs, spawn_highlighter};
 use crossterm::event;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -36,6 +36,15 @@ enum Target {
     Line(usize, usize, usize),
     File(usize),
     General,
+    /// Every project rule, one per line.
+    Rules,
+}
+
+impl Target {
+    /// A note a saved reason can fill.
+    fn takes_reason(self) -> bool {
+        matches!(self, Target::Hunk(..) | Target::Line(..) | Target::File(_))
+    }
 }
 
 /// A one-line text box in the bottom bar.
@@ -43,6 +52,8 @@ struct Input {
     target: Target,
     buf: Vec<char>,
     cur: usize,
+    /// The saved reason last put in with Ctrl+R.
+    reason: Option<usize>,
 }
 
 enum State {
@@ -57,7 +68,6 @@ enum State {
 
 enum Action {
     None,
-    EditHunk(usize, usize),
     EditInput,
 }
 
@@ -82,11 +92,13 @@ struct App {
     drafts: Drafts,
 }
 
+/// Show `review` in the terminal until it's submitted (`Some`) or quit (`None`).
 pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
     let (tx, rx) = mpsc::channel();
     let jobs = hl_jobs(&review.files);
     let (drafts, restored) = Drafts::open(&repo, &mut review);
-    std::thread::spawn(move || run_highlighter(jobs, tx, || {}));
+    review.start_checks(&repo, || {});
+    spawn_highlighter(jobs, tx, || {});
     let mut app = App {
         repo,
         r: review,
@@ -118,6 +130,10 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 f.hl = Some(hl);
             }
         }
+        app.r.poll();
+        if matches!(app.state, State::Normal) {
+            app.reload(false);
+        }
         app.drafts.save(&app.r);
         tty.term.draw(|f| app.draw(f)).map_err(io)?;
         if !event::poll(Duration::from_millis(100)).map_err(io)? {
@@ -125,7 +141,6 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         }
         match app.handle(event::read().map_err(io)?) {
             Action::None => {}
-            Action::EditHunk(fi, hi) => app.edit_hunk(&mut tty, fi, hi),
             Action::EditInput => app.edit_input(&mut tty),
         }
     }
@@ -134,16 +149,6 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
 }
 
 impl App {
-    /// Edit hunk `hi` of file `fi` in $EDITOR.
-    fn edit_hunk(&mut self, tty: &mut Tty, fi: usize, hi: usize) {
-        let text = self.r.files[fi].hunks[hi].edit_buf.clone();
-        let ext = self.r.files[fi].ext().to_owned();
-        match run_editor(tty, &text, &ext) {
-            Ok(t) => self.finish_hunk_edit(fi, hi, t),
-            Err(e) => self.error(e),
-        }
-    }
-
     /// Move the open text box's text to $EDITOR, and save what comes back.
     fn edit_input(&mut self, tty: &mut Tty) {
         let State::Input(inp) = std::mem::replace(&mut self.state, State::Normal) else {
@@ -163,6 +168,20 @@ impl App {
         self.flash = Some((e, pal::RED));
     }
 
+    /// Read the diff again if it changed (watch mode), or now when asked.
+    fn reload(&mut self, now: bool) {
+        match crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now) {
+            Ok(Some((jobs, msg))) => {
+                let (tx, rx) = mpsc::channel();
+                spawn_highlighter(jobs, tx, || {});
+                self.hl_rx = rx;
+                self.info(msg);
+            }
+            Ok(None) => {}
+            Err(e) => self.error(e),
+        }
+    }
+
     fn info(&mut self, s: impl Into<String>) {
         self.flash = Some((s.into(), pal::DIM));
     }
@@ -173,6 +192,7 @@ impl App {
             Target::Line(fi, hi, ci) => self.r.files[fi].hunks[hi].comments[ci].text.clone(),
             Target::File(fi) => self.r.files[fi].note.clone(),
             Target::General => self.r.general.clone(),
+            Target::Rules => self.r.rules.join("\n"),
         }
     }
 
@@ -186,63 +206,80 @@ impl App {
             }
             Target::File(fi) => self.r.files[fi].note = s,
             Target::General => self.r.general = s,
+            Target::Rules => {
+                self.r.rules = s.lines().map(|l| l.trim().to_owned()).collect();
+                self.r.tidy_rules();
+            }
         }
     }
 
-    /// Leave a text box without saving. A new line comment left empty goes away.
+    /// Leave a text box without saving. A new line comment left empty goes away,
+    /// and so does an empty rule.
     fn cancel_input(&mut self) {
-        if let State::Input(Input {
-            target: Target::Line(fi, hi, ci),
-            ..
-        }) = std::mem::replace(&mut self.state, State::Normal)
-        {
-            self.r.drop_if_empty(fi, hi, ci);
+        match std::mem::replace(&mut self.state, State::Normal) {
+            State::Input(Input {
+                target: Target::Line(fi, hi, ci),
+                ..
+            }) => self.r.drop_if_empty(fi, hi, ci),
+            State::Input(Input {
+                target: Target::Rules,
+                ..
+            }) => self.r.tidy_rules(),
+            _ => {}
         }
     }
 
     fn open_input(&mut self, target: Target) {
         let buf: Vec<char> = self.text_of(target).chars().collect();
         let cur = buf.len();
-        self.state = State::Input(Input { target, buf, cur });
+        self.state = State::Input(Input {
+            target,
+            buf,
+            cur,
+            reason: None,
+        });
     }
 
-    /// Turn what the review asks for next into a text box, an editor or a message.
+    /// Ctrl+R in a note: put the next saved reason in place of the text.
+    fn next_reason(&mut self) {
+        let n = self.r.cfg.reasons.len();
+        let State::Input(inp) = &mut self.state else {
+            return;
+        };
+        if n == 0 || !inp.target.takes_reason() {
+            return;
+        }
+        let i = inp.reason.map_or(0, |i| (i + 1) % n);
+        inp.reason = Some(i);
+        inp.buf = self.r.cfg.reasons[i].chars().collect();
+        inp.cur = inp.buf.len();
+    }
+
+    /// `!`: a new rule from the selected note, then every rule to edit.
+    fn add_rule(&mut self) {
+        self.r.add_rule();
+        self.open_input(Target::Rules);
+    }
+
+    /// Turn what the review asks for next into a text box or a message.
     fn effect(&mut self, e: Effect) -> Action {
         match e {
             Effect::None => {}
             Effect::HunkNote(fi, hi) => self.open_input(Target::Hunk(fi, hi)),
             Effect::FileNote(fi) => self.open_input(Target::File(fi)),
-            Effect::EditHunk(fi, hi) => return Action::EditHunk(fi, hi),
             Effect::LineNote(fi, hi, ci) => self.open_input(Target::Line(fi, hi, ci)),
             Effect::NoLines => self.info("this hunk has no lines to comment on"),
-            Effect::Binary => self.info("binary file: it can't be edited or shown in full"),
-            Effect::ReadOnly => self.info("this review is feedback only, so hunks can't be edited"),
+            Effect::Binary => self.info("binary file: it can't be shown in full"),
+            Effect::ReadOnly => {
+                self.info("this review is feedback only: there's nothing to commit")
+            }
         }
         Action::None
     }
 
     fn set_decision(&mut self, d: Decision) -> Action {
-        // Pressing e again reopens the editor; x clears an edit.
-        if d == Decision::Edit
-            && self
-                .r
-                .sel_hunk()
-                .is_some_and(|h| h.decision == Decision::Edit)
-        {
-            if let Some((fi, hi)) = self.r.sel_pair() {
-                return Action::EditHunk(fi, hi);
-            }
-        }
         let e = self.r.set_decision(d);
         self.effect(e)
-    }
-
-    fn finish_hunk_edit(&mut self, fi: usize, hi: usize, text: String) {
-        if self.r.finish_edit(fi, hi, text) {
-            self.info("edited. Enter adds a note about why");
-        } else {
-            self.info("unchanged, so the hunk is back to pending");
-        }
     }
 
     fn file_action(&mut self, d: Decision) -> Action {
@@ -259,19 +296,19 @@ impl App {
             return;
         };
         match self.r.files[fi].hunks[hi].decision {
-            Decision::Reject | Decision::Comment | Decision::Edit => {
+            Decision::Reject | Decision::Comment | Decision::Ask => {
                 self.open_input(Target::Hunk(fi, hi));
             }
             _ if self.r.files[fi].file_mode.is_some() => self.open_input(Target::File(fi)),
-            _ => self.info("press r to reject or c to comment first"),
+            _ => self.info("press r to reject, c to comment or w to ask first"),
         }
     }
 
     fn submit(&mut self) {
         match self.r.submit(&self.repo) {
-            Ok(message) => {
+            Ok(s) => {
                 self.drafts.discard();
-                self.result = Some(Outcome { message });
+                self.result = Some(Outcome::from(s));
                 self.quit = true;
             }
             Err(e) => self.error(format!("could not apply: {e}")),

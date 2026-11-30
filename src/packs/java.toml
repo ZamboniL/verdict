@@ -1,0 +1,62 @@
+# Java and Kotlin, with JUnit.
+version = 1
+name = "java"
+extensions = ["java", "kt", "kts"]
+grammars = ["java", "kotlin"]
+line_comments = ["//"]
+doc_comments = ["/**"]
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/gradle.lockfile"]
+
+# Test files, wherever they are.
+test_paths = ["**/*Test.java", "**/*Tests.java", "**/*IT.java", "**/*Test.kt", "**/*Tests.kt", "**/src/test/**"]
+
+# CI files and tools' config: loosening them makes checks pass quietly.
+config = ["**/checkstyle*.xml", "**/detekt*.yml"]
+
+# Function names too common to search callers of by name.
+common_names = ["toString", "equals", "hashCode", "compareTo", "close", "run", "call"]
+
+[roles]
+# After a comment marker: what reads as code rather than prose.
+code_like = [
+  '^\s*(public|private|protected|static|final|if|else|for|while|switch|return|class|interface|new|throw|try|catch|import|package)\b.*[;{)]\s*$',
+  '^\s*[\w.\[\]]+\s*\(.*\)\s*[;{]?\s*$',
+  '^\s*([\w<>\[\],.]+\s+)?[\w.\[\]]+\s*[+\-*/]?=\s*[^=\s].*;\s*$',
+  '^\s*[{}]\s*$',
+]
+test_def = ['@Test\b']
+assert = ['\bassert\w*\s*[\(\s]']
+# A catch block opened, and closed on the next line of code: `catch (e) {` then `}`.
+swallow_open = ['\bcatch\s*\([^)]*\)\s*\{\s*$']
+swallow_body = ['^\s*\}']
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+# What a failed run prints, to catch one a pipe hid from the exit code.
+failure = ['BUILD FAILURE', 'BUILD FAILED', 'Tests run: \d+, Failures: [1-9]', 'Tests run: \d+, Failures: \d+, Errors: [1-9]']
+test = ["gradle test", "gradlew test", "mvn test", "mvn verify"]
+build = ["gradle build", "gradlew build", "mvn package", "mvn compile"]
+
+[[rule]]
+kind = "test_skipped"
+pattern = ['@Disabled\b', '@Ignore\b']
+
+[[rule]]
+kind = "error_swallowed"
+pattern = 'catch\s*(\([^)]*\))?\s*\{\s*\}'
+
+# Where its projects declare dependencies; `dependencies` are the tables,
+# keys or line starts that hold them.
+[[manifest]]
+file = "pom.xml"
+format = "any"
+
+[[manifest]]
+file = "build.gradle"
+format = "any"
+
+[[manifest]]
+file = "build.gradle.kts"
+format = "any"

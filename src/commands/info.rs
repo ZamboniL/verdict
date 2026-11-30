@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Subcommands that report on the setup: `langs`, `themes`, `lang FILE`, `init`.
+//! Subcommands that report on the setup: `langs`, `themes`, `lang FILE`,
+//! `plugins`, `init`.
 
-use crate::{git, highlight};
+use crate::{git, highlight, plugins};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -14,6 +15,8 @@ fn print_warnings(reg: &highlight::Registry) {
     }
 }
 
+/// `verdict langs`: the config directory, every language with its aliases, and
+/// grammar warnings.
 pub fn langs() -> ExitCode {
     let reg = highlight::Registry::load();
     println!("Config dir: {}\n", highlight::config_dir().display());
@@ -34,6 +37,7 @@ pub fn langs() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `verdict themes`: every syntax theme, with `*` on the active one.
 pub fn themes() -> ExitCode {
     let reg = highlight::Registry::load();
     for (name, user) in &reg.themes {
@@ -44,6 +48,7 @@ pub fn themes() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `verdict lang FILE`: the language `file` is highlighted as.
 pub fn lang(file: &str) -> ExitCode {
     let reg = highlight::Registry::load();
     let first = std::fs::read_to_string(file)
@@ -71,9 +76,58 @@ pub fn lang(file: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `verdict plugins`: the plugins folder, each plugin with what it contributes,
+/// and why any plugin or pack didn't load.
+pub fn plugins() -> ExitCode {
+    let dir = plugins::dir();
+    let loaded = plugins::load(&dir);
+    println!("Plugins dir: {}", dir.display());
+    if loaded.plugins.is_empty() {
+        println!("\nNo plugins.");
+    }
+    for p in &loaded.plugins {
+        println!();
+        if p.description.is_empty() {
+            println!("{}", p.name);
+        } else {
+            println!("{}: {}", p.name, p.description);
+        }
+        println!("  {}", p.dir.display());
+        for pack in &p.packs {
+            let builtin = crate::packs::builtin().iter().any(|b| b.name == pack.name);
+            let files = pack
+                .extensions
+                .iter()
+                .map(|e| format!(".{e}"))
+                .chain(pack.grammars.iter().map(|g| format!("grammar {g}")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "  pack {}{}{}",
+                pack.name,
+                if files.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({files})")
+                },
+                if builtin { "  [replaces built-in]" } else { "" }
+            );
+        }
+    }
+    if !loaded.warnings.is_empty() {
+        println!("\nWarnings:");
+        for w in &loaded.warnings {
+            println!("  {w}");
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `verdict init`: create the config directory and its folders, and an example
+/// `config.toml` unless there's one already.
 pub fn init() -> ExitCode {
     let dir = highlight::config_dir();
-    for sub in ["grammars", "themes", "extensions"] {
+    for sub in ["grammars", "themes", "extensions", "plugins"] {
         if let Err(e) = std::fs::create_dir_all(dir.join(sub)) {
             eprintln!("verdict: {e}");
             return ExitCode::FAILURE;
@@ -94,8 +148,10 @@ pub fn init() -> ExitCode {
         dir.display()
     );
     println!(
-        "or unpacked VS Code extensions in {}/extensions",
+        "unpacked VS Code extensions in {}/extensions,",
         dir.display()
     );
+    println!("or verdict plugins in {}/plugins", dir.display());
+    println!("`verdict setup` asks for your preferences and writes them for you");
     ExitCode::SUCCESS
 }

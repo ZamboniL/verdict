@@ -3,7 +3,9 @@
 
 use super::App;
 use super::rows::{Row, RowKind};
-use super::theme::{decision_color, decision_label, fg, line_bg, pal, status_color};
+use super::theme::{
+    decision_color, decision_label, fg, line_bg, pal, severity_color, status_color,
+};
 use crate::diff::{self, DLine, Decision, FileDiff, FileHl, Kind};
 use crate::git::Status;
 use ratatui::Frame;
@@ -229,6 +231,20 @@ impl App {
             format!(" · {decided}/{total} decided"),
             fg(pal::DIM),
         ));
+        if let Some(ins) = self.r.insight.get(fi) {
+            if ins.noise {
+                spans.push(Span::styled(
+                    " · generated/lockfile (z approves)",
+                    fg(pal::DIM),
+                ));
+            }
+            for (sev, n) in ins.tally() {
+                spans.push(Span::styled(
+                    format!(" · ⚠ {n} {}", sev.label()),
+                    fg(severity_color(sev)),
+                ));
+            }
+        }
         Line::from(spans).render(rect, buf);
         let badge = if f.all(Decision::Approve) {
             Some(("file approved", pal::GREEN))

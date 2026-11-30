@@ -4,26 +4,32 @@
 //! - [`load`] reads the changed files from git.
 //! - [`hunks`] cuts a file's two versions into hunks and marks the words that
 //!   changed in each line.
-//! - [`apply`] carries out the decisions: approved hunks are staged, rejected ones
-//!   reverted in the working tree.
+//! - [`apply`] records the approvals in verdict's base. Nothing else in git or
+//!   the working tree changes.
 //! - [`feedback`] writes the message handed back to the agent.
 
 mod apply;
 mod feedback;
 mod hunks;
 mod load;
+mod patch;
 
 pub use apply::apply;
+#[cfg(test)]
 pub use feedback::feedback;
+pub use feedback::{Extra, feedback_with};
 pub use hunks::{Pair, compute_hunks, cut_emph, split_pairs};
 pub use load::load;
+pub use patch::{files_from_pair, files_from_patch, looks_like_diff, strip_ansi};
 
 use crate::git::{Mode, Status};
 use std::ops::Range;
 use std::path::Path;
 
+/// Lines of unchanged code shown around each hunk.
 pub const CONTEXT: usize = 3;
 
+/// What a diff line is: context, removed or added.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Ctx,
@@ -31,6 +37,7 @@ pub enum Kind {
     Add,
 }
 
+/// One line of a hunk, with its line numbers in the old and new versions.
 pub struct DLine {
     pub kind: Kind,
     pub old_no: Option<usize>,
@@ -43,6 +50,7 @@ pub struct DLine {
 }
 
 impl DLine {
+    /// A line with no word-level highlights.
     pub fn new(kind: Kind, old_no: Option<usize>, new_no: Option<usize>, text: String) -> DLine {
         DLine {
             kind,
@@ -60,14 +68,16 @@ impl DLine {
     }
 }
 
+/// What the reviewer decided about a hunk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Decision {
     Pending,
     Approve,
     Reject,
-    Edit,
     Comment,
+    /// A question: the agent answers it and leaves the code alone.
+    Ask,
 }
 
 /// A comment on some of a hunk's lines.
@@ -79,6 +89,8 @@ pub struct LineComment {
     pub text: String,
 }
 
+/// One hunk: a changed span, its lines with context, and the reviewer's decision
+/// and notes on it.
 pub struct Hunk {
     /// Changed span in old/new line indices (context excluded).
     pub old: Range<usize>,
@@ -90,7 +102,6 @@ pub struct Hunk {
     pub lines: Vec<DLine>,
     pub decision: Decision,
     pub note: String,
-    pub edit_buf: String,
     /// Comments on single lines or line ranges, kept in the order they were added.
     pub comments: Vec<LineComment>,
 }
@@ -108,7 +119,6 @@ impl Hunk {
             lines: vec![DLine::new(Kind::Ctx, None, None, text)],
             decision: Decision::Pending,
             note: String::new(),
-            edit_buf: String::new(),
             comments: Vec::new(),
         }
     }
@@ -136,12 +146,16 @@ impl Hunk {
     }
 }
 
+/// One file of the diff under review, its hunks, and the reviewer's decisions on it.
 pub struct FileDiff {
     pub path: String,
     /// Where the file was before it was renamed (`status` is `Renamed`).
     pub old_path: Option<String>,
     pub status: Status,
     pub mode: Mode,
+    /// The mode the file had, when it had one. When it isn't `mode`, the file's first
+    /// hunk is the mode change (headed [`MODE_CHANGED`]).
+    pub old_mode: Option<Mode>,
     pub binary: bool,
     pub new_exists: bool,
     pub old_bytes: Vec<u8>,
@@ -158,6 +172,12 @@ pub struct FileDiff {
     pub note: String,
 }
 
+/// The header of the hunk that stands for a file's mode change.
+pub const MODE_CHANGED: &str = "mode changed";
+/// The header of the hunk that stands for a binary file's content.
+pub const BINARY: &str = "binary file";
+
+/// A file's syntax highlighting, for both versions.
 pub struct FileHl {
     pub lang: String,
     /// Highlighted lines of the index version / working-tree version, from line 1.
@@ -212,6 +232,7 @@ impl FileDiff {
         line_stats(std::slice::from_ref(self))
     }
 
+    /// The file's extension, or `""`.
     pub fn ext(&self) -> &str {
         Path::new(&self.path)
             .extension()
@@ -220,6 +241,7 @@ impl FileDiff {
     }
 }
 
+/// `s` as lines, each keeping its line ending.
 pub fn split_lines(s: &str) -> Vec<String> {
     s.split_inclusive('\n').map(String::from).collect()
 }
@@ -232,16 +254,18 @@ pub(super) fn is_binary(b: &[u8]) -> bool {
     b[..b.len().min(8000)].contains(&0) || std::str::from_utf8(b).is_err()
 }
 
+/// How many hunks have each decision.
 #[derive(Default)]
 pub struct Counts {
     pub total: usize,
     pub pending: usize,
     pub approve: usize,
     pub reject: usize,
-    pub edit: usize,
     pub comment: usize,
+    pub ask: usize,
 }
 
+/// How many hunks of `files` have each decision.
 pub fn counts(files: &[FileDiff]) -> Counts {
     let mut c = Counts::default();
     for h in files.iter().flat_map(|f| &f.hunks) {
@@ -250,8 +274,8 @@ pub fn counts(files: &[FileDiff]) -> Counts {
             Decision::Pending => c.pending += 1,
             Decision::Approve => c.approve += 1,
             Decision::Reject => c.reject += 1,
-            Decision::Edit => c.edit += 1,
             Decision::Comment => c.comment += 1,
+            Decision::Ask => c.ask += 1,
         }
     }
     c
@@ -301,6 +325,7 @@ mod tests {
             old_path: None,
             status: Status::Modified,
             mode: Mode::Regular,
+            old_mode: None,
             binary: false,
             new_exists: true,
             old_bytes: old.into(),

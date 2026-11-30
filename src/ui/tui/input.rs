@@ -24,10 +24,11 @@ impl App {
 
     fn key(&mut self, mut k: KeyEvent) -> Action {
         // Some terminals report Shift+s as 's' plus SHIFT rather than 'S'.
-        if let KeyCode::Char(c) = k.code {
-            if k.modifiers.contains(KeyModifiers::SHIFT) && c.is_ascii_lowercase() {
-                k.code = KeyCode::Char(c.to_ascii_uppercase());
-            }
+        if let KeyCode::Char(c) = k.code
+            && k.modifiers.contains(KeyModifiers::SHIFT)
+            && c.is_ascii_lowercase()
+        {
+            k.code = KeyCode::Char(c.to_ascii_uppercase());
         }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let cmd = key_of(k.code).and_then(|key| keys::command(key, ctrl, self.r.lines.is_some()));
@@ -95,6 +96,11 @@ impl App {
             Command::NextFile => self.r.next_file(),
             Command::PrevFile => self.r.prev_file(),
             Command::NextPending => self.r.next_pending(),
+            Command::NextNote { forward } => {
+                if !self.r.next_noted(forward) {
+                    self.info("the agent hasn't written a note on any hunk");
+                }
+            }
             Command::Decide(d) => return self.set_decision(d),
             Command::File(d) => return self.file_action(d),
             Command::Clear => self.r.clear(),
@@ -121,15 +127,33 @@ impl App {
                 return self.effect(e);
             }
             Command::LeaveLines => self.r.lines = None,
+            Command::Reload => self.reload(true),
             Command::AgentMessage => {
-                if self.r.agent_message.is_some() {
-                    self.state = State::Agent(0);
+                if crate::brief::sections(&self.r).is_empty() {
+                    self.info("nothing is known about the turn behind this review");
                 } else {
-                    self.info("no message from the agent for this review");
+                    self.state = State::Agent(0);
                 }
             }
+            Command::AddRule => self.add_rule(),
+            Command::ApproveNoise => match self.r.approve_noise() {
+                0 if self.r.noise_files() == 0 => self.info("no lockfiles or generated files here"),
+                0 => self.info("the generated files are already decided"),
+                n => self.info(format!(
+                    "approved {n} hunk(s) of lockfiles and generated files"
+                )),
+            },
             Command::Note => self.edit_note(),
             Command::GeneralNote => self.open_input(Target::General),
+            Command::ToggleCommit => match self.r.toggle_commit() {
+                crate::review::Effect::ReadOnly => {
+                    self.info("this review is feedback only: nothing to commit")
+                }
+                _ if self.r.wants_commit() => {
+                    self.info("the agent will be asked to commit the work")
+                }
+                _ => self.info("the agent won't be asked to commit"),
+            },
             Command::ScrollPage { down } => self.scroll_by(if down { page } else { -page }),
             Command::ScrollSideways { right: true } => self.hscroll += 8,
             Command::ScrollSideways { right: false } => {
@@ -172,6 +196,7 @@ impl App {
                 self.set_text(inp.target, text.trim_end().to_owned());
             }
             KeyCode::Char('o') if ctrl => return Action::EditInput,
+            KeyCode::Char('r') if ctrl => self.next_reason(),
             _ => inp.edit(k),
         }
         Action::None

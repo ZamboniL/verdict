@@ -1,0 +1,820 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What a turn looked like from the agent's side, read from its Claude Code
+//! transcript: what the user asked, the commands it ran and whether they passed,
+//! and which sub-agents wrote which files. The review shows it so the reviewer
+//! can judge whether to trust the diff, not just read it.
+
+use crate::packs::Commands;
+use crate::session::{self, repo_path};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+/// Who made an edit when it wasn't the main agent.
+pub const MAIN: &str = "main agent";
+
+/// What sort of check a shell command is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CmdKind {
+    Test,
+    Build,
+    Lint,
+    Other,
+}
+
+impl CmdKind {
+    /// The kind as a word: `test`, `build`, ...
+    pub fn label(self) -> &'static str {
+        match self {
+            CmdKind::Test => "test",
+            CmdKind::Build => "build",
+            CmdKind::Lint => "lint",
+            CmdKind::Other => "command",
+        }
+    }
+}
+
+/// One shell command the agent ran.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cmd {
+    pub command: String,
+    pub kind: CmdKind,
+    /// Exited successfully; `None` when no result was recorded (interrupted, or the
+    /// turn's still going).
+    pub ok: Option<bool>,
+    /// The end of its output.
+    pub output: String,
+    /// Its place among the turn's tool calls, to compare with edits.
+    pub seq: usize,
+    /// The sub-agent that ran it, if not the main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// Whether the agent checked its own work, judged from the commands it ran.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Verify {
+    /// It edited files and ran no test, build or lint at all.
+    Nothing,
+    /// The last check of the strongest kind it ran failed.
+    Failing(Cmd),
+    /// The last check passed, but files were edited after it.
+    Stale(Cmd),
+    /// The last check passed after the last edit. `tests` is false when it was only
+    /// a build or a lint.
+    Passed { cmd: Cmd, tests: bool },
+    /// No edits this turn: nothing to verify.
+    NoEdits,
+}
+
+impl Verify {
+    /// One line for a status pill.
+    pub fn short(&self) -> String {
+        match self {
+            Verify::Nothing => "no tests or builds run".into(),
+            Verify::Failing(c) => format!("{} failing", c.kind.label()),
+            Verify::Stale(c) => format!("edited after last {}", c.kind.label()),
+            Verify::Passed { cmd, tests: true } => format!("{} passed", cmd.kind.label()),
+            Verify::Passed { cmd, .. } => format!("{} passed, no tests run", cmd.kind.label()),
+            Verify::NoEdits => "no edits".into(),
+        }
+    }
+
+    /// A sentence explaining it.
+    pub fn long(&self) -> String {
+        match self {
+            Verify::Nothing => "The agent edited files but never ran a test, build or lint \
+                                this turn."
+                .into(),
+            Verify::Failing(c) => {
+                format!("The last {} it ran failed: `{}`", c.kind.label(), c.command)
+            }
+            Verify::Stale(c) => format!(
+                "Files were edited after the last passing {}: `{}`. What you're reviewing \
+                 hasn't been checked.",
+                c.kind.label(),
+                c.command
+            ),
+            Verify::Passed { cmd, tests: true } => {
+                format!("Tests passed after the last edit: `{}`", cmd.command)
+            }
+            Verify::Passed { cmd, .. } => format!(
+                "A {} passed after the last edit (`{}`), but no tests were run.",
+                cmd.kind.label(),
+                cmd.command
+            ),
+            Verify::NoEdits => "No files were edited through the agent's tools.".into(),
+        }
+    }
+}
+
+/// What the turn's transcript says.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TurnInfo {
+    /// What the user asked for, in full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Shell commands, in order.
+    #[serde(default)]
+    pub commands: Vec<Cmd>,
+    /// Place of each file edit among the tool calls.
+    #[serde(default)]
+    pub edits: Vec<usize>,
+    /// Repo-relative path -> who edited it (sub-agent descriptions, or [`MAIN`]).
+    #[serde(default)]
+    pub authors: BTreeMap<String, BTreeSet<String>>,
+    /// The sub-agents started this turn, by description.
+    #[serde(default)]
+    pub subagents: Vec<String>,
+}
+
+impl TurnInfo {
+    /// How well the checks the agent ran back up its edits this turn.
+    pub fn verify(&self) -> Verify {
+        if self.edits.is_empty() {
+            return Verify::NoEdits;
+        }
+        let ran = |k: CmdKind| self.commands.iter().any(|c| c.kind == k && c.ok.is_some());
+        let kind = [CmdKind::Test, CmdKind::Build, CmdKind::Lint]
+            .into_iter()
+            .find(|&k| ran(k));
+        let Some(kind) = kind else {
+            return Verify::Nothing;
+        };
+        let last = self
+            .commands
+            .iter()
+            .rev()
+            .find(|c| c.kind == kind && c.ok.is_some())
+            .cloned()
+            .expect("found above");
+        if last.ok == Some(false) {
+            return Verify::Failing(last);
+        }
+        let last_edit = self.edits.iter().copied().max().unwrap_or(0);
+        if last_edit > last.seq {
+            return Verify::Stale(last);
+        }
+        Verify::Passed {
+            tests: kind == CmdKind::Test,
+            cmd: last,
+        }
+    }
+
+    /// Who edited `path`, when a sub-agent had a hand in it.
+    pub fn subagent_authors(&self, path: &str) -> Option<String> {
+        let a = self.authors.get(path)?;
+        if a.iter().all(|x| x == MAIN) {
+            return None;
+        }
+        Some(a.iter().cloned().collect::<Vec<_>>().join(", "))
+    }
+}
+
+/// What a shell command checks, from what it runs.
+///
+/// Each command of the line (split at `&&`, `||`, `;`, `|` and `&`) is matched
+/// by whole words, so `jest` isn't found in `majesty` nor `tox` in `detox`.
+/// Commands that only print or search text (`grep "cargo test" README.md`,
+/// `git commit -m "make it pass"`) don't count, whatever they mention. Which
+/// commands test, lint, build or install comes from the language packs.
+pub fn classify(command: &str) -> CmdKind {
+    const TEXT: &[&str] = &[
+        "grep", "rg", "ag", "ack", "echo", "printf", "cat", "less", "more", "head", "tail", "sed",
+        "awk", "git", "gh", "jj", "find", "ls", "man", "which", "type", "command", "wc", "sort",
+        "diff", "touch", "rm", "mv", "cp", "mkdir",
+    ];
+    let mut text = command.to_ascii_lowercase();
+    for sep in ["&&", "||", ";", "|", "&", "\n", "$(", "`"] {
+        text = text.replace(sep, "\n");
+    }
+    let commands: Vec<Vec<String>> = text
+        .lines()
+        .map(|seg| {
+            let words: Vec<String> = seg
+                .split_whitespace()
+                .map(|w| {
+                    let w = w.trim_matches(|c| matches!(c, '\'' | '"' | '(' | ')'));
+                    // `./gradlew`, `node_modules/.bin/jest`: the program's name.
+                    match w.rsplit_once('/') {
+                        Some((_, name)) if !w.starts_with('-') && !name.is_empty() => {
+                            name.to_owned()
+                        }
+                        _ => w.to_owned(),
+                    }
+                })
+                .filter(|w| !w.is_empty())
+                .collect();
+            // Leading `VAR=value` settings aren't the program.
+            let start = words
+                .iter()
+                .position(|w| !(w.contains('=') && !w.starts_with('-')))
+                .unwrap_or(words.len());
+            words[start..].to_vec()
+        })
+        .filter(|w| w.first().is_some_and(|p| !TEXT.contains(&p.as_str())))
+        .collect();
+    let packs = crate::packs::all();
+    let contains = |w: &[String], p: &[String]| w.windows(p.len()).any(|win| win == p);
+    // Installing a test tool (`pip install pytest`) runs nothing.
+    let commands: Vec<&Vec<String>> = commands
+        .iter()
+        .filter(|w| {
+            let head = &w[..w.len().min(5)];
+            !packs
+                .iter()
+                .flat_map(|p| &p.commands.install)
+                .any(|p| contains(head, p))
+        })
+        .collect();
+    // Each pack lists its tools' commands.
+    let has = |pick: fn(&Commands) -> &Vec<Vec<String>>| {
+        packs
+            .iter()
+            .flat_map(|p| pick(&p.commands))
+            .any(|p| commands.iter().any(|w| contains(w, p)))
+    };
+    if has(|c| &c.test) {
+        CmdKind::Test
+    } else if has(|c| &c.lint) {
+        CmdKind::Lint
+    } else if has(|c| &c.build) {
+        CmdKind::Build
+    } else {
+        CmdKind::Other
+    }
+}
+
+/// Text verdict itself sent the agent, which isn't what the user asked for.
+pub fn is_review_text(s: &str) -> bool {
+    let s = s.trim_start();
+    s.starts_with("# Code review of")
+        || s.starts_with("The code review of your changes")
+        || s.starts_with("Stop hook feedback")
+        || s.starts_with("verdict:")
+}
+
+fn prompt_text(v: &serde_json::Value) -> String {
+    let content = &v["message"]["content"];
+    match content.as_str() {
+        Some(s) => s.to_owned(),
+        None => content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn result_text(b: &serde_json::Value) -> String {
+    let c = &b["content"];
+    match c.as_str() {
+        Some(s) => s.to_owned(),
+        None => c
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+/// The last `lines` lines of `s`, at most `max` bytes.
+fn tail(s: &str, lines: usize, max: usize) -> String {
+    let all: Vec<&str> = s.trim_end().lines().collect();
+    let mut t = all[all.len().saturating_sub(lines)..].join("\n");
+    if t.len() > max {
+        let mut cut = t.len() - max;
+        while !t.is_char_boundary(cut) {
+            cut += 1;
+        }
+        t = format!("…{}", &t[cut..]);
+    }
+    t
+}
+
+/// A check's output says it failed, whatever its exit code (a pipe into `tail`
+/// or `grep` hides it). Each pack lists what its tools print when they fail.
+fn shows_failure(output: &str) -> bool {
+    crate::packs::shows_failure(output)
+}
+
+const EDIT_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
+const AGENT_TOOLS: &[&str] = &["Agent", "Task"];
+
+/// How far apart the main agent's tool calls are numbered, leaving room for a
+/// sub-agent's calls right after the call that started it.
+const STEP: usize = 10_000;
+
+/// Collects one transcript's tool calls.
+struct Reader<'a> {
+    repo: &'a Path,
+    info: TurnInfo,
+    /// The main agent's last tool call.
+    seq: usize,
+    /// While reading a sub-agent's transcript: the call that started it, and the
+    /// sub-agent's last call, numbered on from there (and before the main agent's
+    /// next one).
+    sub: Option<(usize, usize)>,
+    /// tool_use id -> index into `info.commands`.
+    pending: HashMap<String, usize>,
+    /// Sub-agent prompt -> its description and the number of the call that
+    /// started it, for the agents started this turn.
+    agents: HashMap<String, (String, usize)>,
+}
+
+impl Reader<'_> {
+    fn entry(&mut self, v: &serde_json::Value, by: Option<&str>) {
+        let content = &v["message"]["content"];
+        let sidechain = v["isSidechain"].as_bool() == Some(true);
+        let by = by.or(sidechain.then_some("sub-agent"));
+        match v["type"].as_str() {
+            Some("assistant") => {
+                for b in content.as_array().into_iter().flatten() {
+                    if b["type"].as_str() == Some("tool_use") {
+                        self.tool_use(b, by);
+                    }
+                }
+            }
+            Some("user") => {
+                for b in content.as_array().into_iter().flatten() {
+                    if b["type"].as_str() != Some("tool_result") {
+                        continue;
+                    }
+                    let Some(&i) = b["tool_use_id"]
+                        .as_str()
+                        .and_then(|id| self.pending.get(id))
+                    else {
+                        continue;
+                    };
+                    let c = &mut self.info.commands[i];
+                    let err = b["is_error"].as_bool() == Some(true);
+                    let text = result_text(b);
+                    // `cargo test | tail` exits 0 when the tests fail: for a check,
+                    // its output has the last word.
+                    let hidden = c.kind != CmdKind::Other && shows_failure(&text);
+                    c.ok = Some(!err && !hidden);
+                    c.output = tail(&text, 20, 2000);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn tool_use(&mut self, b: &serde_json::Value, by: Option<&str>) {
+        let seq = match self.sub {
+            Some((started, last)) => {
+                let next = (last + 1).min(started + STEP - 1);
+                self.sub = Some((started, next));
+                next
+            }
+            None => {
+                self.seq += STEP;
+                self.seq
+            }
+        };
+        let name = b["name"].as_str().unwrap_or("");
+        let input = &b["input"];
+        if name == "Bash" {
+            let command = input["command"].as_str().unwrap_or("").to_owned();
+            if command.trim().is_empty() {
+                return;
+            }
+            if let Some(id) = b["id"].as_str() {
+                self.pending.insert(id.to_owned(), self.info.commands.len());
+            }
+            self.info.commands.push(Cmd {
+                kind: classify(&command),
+                command,
+                ok: None,
+                output: String::new(),
+                seq,
+                by: by.map(String::from),
+            });
+        } else if EDIT_TOOLS.contains(&name) {
+            self.info.edits.push(seq);
+            let p = input["file_path"]
+                .as_str()
+                .or(input["notebook_path"].as_str());
+            if let Some(rel) = p.and_then(|p| repo_path(self.repo, Path::new(p))) {
+                self.info
+                    .authors
+                    .entry(rel)
+                    .or_default()
+                    .insert(by.unwrap_or(MAIN).to_owned());
+            }
+        } else if AGENT_TOOLS.contains(&name) && by.is_none() {
+            let desc = input["description"]
+                .as_str()
+                .or(input["subagent_type"].as_str())
+                .unwrap_or("sub-agent")
+                .to_owned();
+            if let Some(p) = input["prompt"].as_str() {
+                self.agents.insert(p.trim().to_owned(), (desc.clone(), seq));
+            }
+            self.info.subagents.push(desc);
+        }
+    }
+}
+
+/// Where Claude Code keeps a session's sub-agent transcripts.
+fn subagent_files(transcript: &Path) -> Vec<PathBuf> {
+    let dir = transcript.with_extension("").join("subagents");
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Read the turn that starts at byte `from` of `transcript` (or, without it, at the
+/// last prompt) and ends at byte `to` (or the end). `None` when the transcript
+/// can't be read.
+pub fn read(
+    transcript: &Path,
+    repo: &Path,
+    from: Option<u64>,
+    to: Option<u64>,
+) -> Option<TurnInfo> {
+    let mut text = std::fs::read_to_string(transcript).ok()?;
+    if let Some(n) = to.and_then(|n| usize::try_from(n).ok())
+        && n <= text.len()
+        && text.is_char_boundary(n)
+    {
+        text.truncate(n);
+    }
+    let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let lines: Vec<(usize, serde_json::Value)> = {
+        let mut at = 0;
+        let mut v = Vec::new();
+        for line in text.split_inclusive('\n') {
+            if let Ok(j) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                v.push((at, j));
+            }
+            at += line.len();
+        }
+        v
+    };
+    let typed = |v: &serde_json::Value| {
+        v["type"].as_str() == Some("user")
+            && v["isSidechain"].as_bool() != Some(true)
+            && session::is_prompt(v)
+            && !is_review_text(&prompt_text(v))
+    };
+    // Where the turn starts: the offset, or the last thing the user typed.
+    let start = match from.and_then(|n| usize::try_from(n).ok()) {
+        Some(n) if n <= text.len() => n,
+        _ => lines
+            .iter()
+            .rev()
+            .find(|(_, v)| typed(v))
+            .map_or(0, |(at, _)| *at),
+    };
+    // What was asked: the first prompt in the turn, else the last one before it (a
+    // turn that continues after review feedback has no prompt of its own).
+    let prompt = lines
+        .iter()
+        .find(|(at, v)| *at >= start && typed(v))
+        .or_else(|| lines.iter().rev().find(|(at, v)| *at < start && typed(v)))
+        .map(|(_, v)| prompt_text(v).trim().to_owned())
+        .filter(|p| !p.is_empty());
+    let mut r = Reader {
+        repo: &repo,
+        info: TurnInfo {
+            prompt,
+            ..TurnInfo::default()
+        },
+        seq: 0,
+        sub: None,
+        pending: HashMap::new(),
+        agents: HashMap::new(),
+    };
+    for (_, v) in lines.iter().filter(|(at, _)| *at >= start) {
+        r.entry(v, None);
+    }
+    // Sub-agents started this turn, from their own transcripts. Their tool calls
+    // are placed right after the call that started them, in their own order.
+    if !r.agents.is_empty() {
+        for f in subagent_files(transcript) {
+            let Ok(t) = std::fs::read_to_string(&f) else {
+                continue;
+            };
+            let entries: Vec<serde_json::Value> = t
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect();
+            let Some(task) = entries
+                .iter()
+                .find(|v| v["type"].as_str() == Some("user"))
+                .map(|v| prompt_text(v).trim().to_owned())
+            else {
+                continue;
+            };
+            let Some((desc, started)) = r.agents.get(&task).cloned() else {
+                continue;
+            };
+            r.sub = Some((started, started));
+            for v in &entries {
+                r.entry(v, Some(&desc));
+            }
+            r.sub = None;
+        }
+    }
+    Some(r.info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil;
+
+    fn user(c: &str) -> String {
+        format!(r#"{{"type":"user","message":{{"content":{c}}}}}"#)
+    }
+
+    fn tool(id: &str, name: &str, input: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{input}}}]}}}}"#
+        )
+    }
+
+    fn result(id: &str, err: bool, out: &str) -> String {
+        format!(
+            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","is_error":{err},"content":"{out}"}}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn piped_failures_still_fail() {
+        assert!(shows_failure(
+            "running 3 tests\ntest result: FAILED. 2 passed; 1 failed"
+        ));
+        assert!(shows_failure("error[E0308]: mismatched types"));
+        assert!(shows_failure("Tests:       1 failed, 4 passed, 5 total"));
+        assert!(shows_failure("===== 2 failed, 10 passed in 0.3s ====="));
+        assert!(!shows_failure("test result: ok. 3 passed; 0 failed"));
+        assert!(!shows_failure("Finished dev profile, 0 errors"));
+    }
+
+    #[test]
+    fn classifies_commands() {
+        assert_eq!(classify("cargo test --all"), CmdKind::Test);
+        assert_eq!(classify("cd web && npm run test"), CmdKind::Test);
+        assert_eq!(classify("cargo clippy -- -D warnings"), CmdKind::Lint);
+        assert_eq!(classify("cargo install --path ."), CmdKind::Build);
+        assert_eq!(classify("ls -la"), CmdKind::Other);
+        // Whole words, the program's name, settings before it, any command of the line.
+        assert_eq!(classify("./gradlew test"), CmdKind::Test);
+        assert_eq!(
+            classify("RUST_LOG=1 cargo test -q 2>&1 | tail"),
+            CmdKind::Test
+        );
+        assert_eq!(classify("echo start && npx jest"), CmdKind::Test);
+        assert_eq!(classify("bash -c \"cargo test\""), CmdKind::Test);
+        assert_eq!(classify("cargo fmt -- --check"), CmdKind::Lint);
+        // Words inside other words, and text that only mentions a check.
+        assert_eq!(classify("python majesty.py"), CmdKind::Other);
+        assert_eq!(classify("detox build"), CmdKind::Other);
+        assert_eq!(
+            classify("grep -rn \"cargo test\" README.md"),
+            CmdKind::Other
+        );
+        assert_eq!(
+            classify("git commit -m \"make tests pass\""),
+            CmdKind::Other
+        );
+        assert_eq!(classify("cat Makefile"), CmdKind::Other);
+    }
+
+    #[test]
+    fn classify_cases() {
+        use CmdKind::*;
+        let cases = [
+            ("npx vitest run", Test),
+            ("python -m pytest -x tests/", Test),
+            ("uv run pytest", Test),
+            ("go test ./...", Test),
+            ("python3 -m unittest discover", Test),
+            ("timeout 120 cargo test", Test),
+            ("cd web; npm test", Test),
+            ("cargo test 2>&1 | grep -E 'FAILED|panicked'", Test),
+            ("cargo nextest run", Test),
+            ("npx eslint src", Lint),
+            ("ruff check .", Lint),
+            ("npx tsc --noEmit", Build),
+            ("make", Build),
+            ("cargo build --release", Build),
+            ("npm install", Other),
+            ("cargo run -- --help", Other),
+            // Installing a test or lint tool runs nothing.
+            ("pip install pytest", Other),
+            ("python -m pip install -U pytest", Other),
+            ("npm i -D jest vitest", Other),
+            ("brew install shellcheck", Other),
+            ("composer require --dev phpunit/phpunit", Other),
+            ("cargo install cargo-nextest", Build),
+            ("go get ./...", Other),
+            // Opening or writing a file named after a tool isn't running it.
+            ("vim jest.config.js", Other),
+            ("rm -rf .pytest_cache", Other),
+        ];
+        let misses: Vec<String> = cases
+            .iter()
+            .filter(|(c, want)| classify(c) != *want)
+            .map(|(c, want)| format!("{c:?}: want {want:?}, got {:?}", classify(c)))
+            .collect();
+        assert!(misses.is_empty(), "\n{}", misses.join("\n"));
+    }
+
+    #[test]
+    fn failure_output_cases() {
+        let failing = [
+            "FAILED tests/test_a.py::test_x - assert 1 == 2\n==== 1 failed, 3 passed in 0.2s ====",
+            "FAIL src/a.test.ts\n  ● a › works",
+            "--- FAIL: TestA (0.00s)\nFAIL\texample.com/a\t0.01s",
+            "error: could not compile `verdict` (bin \"verdict\") due to 2 previous errors",
+            "src/a.ts(3,1): error TS2304: Cannot find name 'x'.\nFound 2 errors.",
+            " Test Files  1 failed | 2 passed (3)",
+            "thread 'main' panicked at src/main.rs:3:5:",
+            "npm ERR! Test failed.",
+        ];
+        let passing = [
+            "test result: ok. 10 passed; 0 failed; 0 ignored",
+            "==== 5 passed, 1 warning in 0.4s ====",
+            "Tests:       5 passed, 5 total",
+            "ok  \texample.com/a\t0.01s",
+            "Found 0 errors. Watching for file changes.",
+            "   Compiling error-chain v0.12.4\n    Finished dev profile",
+            "test errors::reports_2_errors ... ok",
+            "warning: `verdict` (bin \"verdict\") generated 3 warnings",
+        ];
+        let misses: Vec<String> = failing
+            .iter()
+            .filter(|o| !shows_failure(o))
+            .map(|o| format!("should fail: {o:?}"))
+            .chain(
+                passing
+                    .iter()
+                    .filter(|o| shows_failure(o))
+                    .map(|o| format!("should pass: {o:?}")),
+            )
+            .collect();
+        assert!(misses.is_empty(), "\n{}", misses.join("\n"));
+    }
+
+    #[test]
+    fn reads_prompt_commands_and_verification() {
+        let dir = testutil::temp_dir("turn");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+        let a = repo
+            .join("a.rs")
+            .display()
+            .to_string()
+            .replace('\\', "\\\\");
+        let f = repo.join("t.jsonl");
+        let edit = |id: &str| tool(id, "Edit", &format!(r#"{{"file_path":"{a}"}}"#));
+        let write = |lines: &[String]| std::fs::write(&f, lines.join("\n")).unwrap();
+
+        // Edited, tested (pass), edited again: stale.
+        write(&[
+            user(r#""old prompt""#),
+            user(r#""fix the limiter""#),
+            edit("1"),
+            tool("2", "Bash", r#"{"command":"cargo test"}"#),
+            result("2", false, "test result: ok"),
+            edit("3"),
+        ]);
+        let t = read(&f, &repo, None, None).unwrap();
+        assert_eq!(t.prompt.as_deref(), Some("fix the limiter"));
+        assert_eq!(t.commands.len(), 1);
+        assert_eq!(t.commands[0].ok, Some(true));
+        assert!(t.commands[0].output.contains("test result"));
+        assert!(matches!(t.verify(), Verify::Stale(_)));
+        assert_eq!(t.authors["a.rs"].iter().next().unwrap(), MAIN);
+
+        // Test after the last edit passes; a failing one is caught.
+        write(&[
+            user(r#""go""#),
+            edit("1"),
+            tool("2", "Bash", r#"{"command":"cargo test"}"#),
+            result("2", true, "1 failed"),
+        ]);
+        assert!(matches!(
+            read(&f, &repo, None, None).unwrap().verify(),
+            Verify::Failing(_)
+        ));
+        // `cargo test 2>&1 | tail` exits 0 when tests fail; the output tells.
+        write(&[
+            user(r#""go""#),
+            edit("1"),
+            tool("2", "Bash", r#"{"command":"cargo test 2>&1 | tail -5"}"#),
+            result("2", false, "test result: FAILED. 1 passed; 1 failed"),
+        ]);
+        assert!(matches!(
+            read(&f, &repo, None, None).unwrap().verify(),
+            Verify::Failing(_)
+        ));
+        write(&[
+            user(r#""go""#),
+            edit("1"),
+            tool("2", "Bash", r#"{"command":"cargo build"}"#),
+            result("2", false, "ok"),
+        ]);
+        assert!(matches!(
+            read(&f, &repo, None, None).unwrap().verify(),
+            Verify::Passed { tests: false, .. }
+        ));
+        write(&[user(r#""go""#), edit("1")]);
+        assert_eq!(
+            read(&f, &repo, None, None).unwrap().verify(),
+            Verify::Nothing
+        );
+
+        // A turn continued after verdict's feedback keeps the original prompt.
+        let before = [user(r#""add retries""#), edit("1")];
+        write(&before);
+        let from = std::fs::metadata(&f).unwrap().len();
+        let mut lines = before.to_vec();
+        lines.push(user(r##""# Code review of your changes\n...""##));
+        lines.push(edit("2"));
+        write(&lines);
+        let t = read(&f, &repo, Some(from), None).unwrap();
+        assert_eq!(t.prompt.as_deref(), Some("add retries"));
+        assert_eq!(t.edits.len(), 1);
+
+        // Read later, by hand: the turn that made the changes, not the chat after.
+        let to = std::fs::metadata(&f).unwrap().len();
+        lines.push(user(r#""why is it like this?""#));
+        write(&lines);
+        let t = read(&f, &repo, Some(from), Some(to)).unwrap();
+        assert_eq!(t.prompt.as_deref(), Some("add retries"));
+        assert_eq!(t.edits.len(), 1);
+        let last = read(&f, &repo, None, None).unwrap();
+        assert_eq!(last.prompt.as_deref(), Some("why is it like this?"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attributes_files_to_subagents() {
+        let dir = testutil::temp_dir("turn-sub");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+        let b = repo
+            .join("b.rs")
+            .display()
+            .to_string()
+            .replace('\\', "\\\\");
+        let f = repo.join("s.jsonl");
+        std::fs::write(
+            &f,
+            [
+                user(r#""refactor""#),
+                tool(
+                    "1",
+                    "Agent",
+                    r#"{"description":"Port the parser","prompt":"port it"}"#,
+                ),
+                tool("2", "Bash", r#"{"command":"cargo test"}"#),
+                result("2", false, "test result: ok. 3 passed"),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let sub = repo.join("s").join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("agent-x.jsonl"),
+            [
+                user(r#""port it""#),
+                tool("9", "Write", &format!(r#"{{"file_path":"{b}"}}"#)),
+                tool("10", "Bash", r#"{"command":"cargo test"}"#),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let t = read(&f, &repo, None, None).unwrap();
+        // The sub-agent edited, then the main agent tested after it came back:
+        // the edit comes before that test, so the test covers it.
+        let main_test = t.commands.iter().find(|c| c.by.is_none()).unwrap();
+        assert!(t.edits[0] < main_test.seq, "{t:?}");
+        assert!(
+            matches!(t.verify(), Verify::Passed { .. }),
+            "{:?}",
+            t.verify()
+        );
+        assert_eq!(t.subagents, ["Port the parser"]);
+        assert_eq!(
+            t.subagent_authors("b.rs").as_deref(),
+            Some("Port the parser")
+        );
+        assert_eq!(t.commands[1].by.as_deref(), Some("Port the parser"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

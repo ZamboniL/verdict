@@ -1,0 +1,632 @@
+pack = "php"
+
+# Tests removed
+[[case]]
+name = "PHPUnit test method removed"
+path = "tests/Unit/CartTest.php"
+old = '''
+<?php
+class CartTest extends TestCase
+{
+    public function testTotal(): void
+    {
+        $this->assertSame(3, total());
+    }
+}
+'''
+new = '''
+<?php
+class CartTest extends TestCase
+{
+}
+'''
+flags = ["test_removed", "assert_weakened"]
+
+[[case]]
+name = "PHPUnit #[Test] method removed"
+path = "tests/Unit/CartTest.php"
+old = '''
+<?php
+class CartTest extends TestCase
+{
+    #[Test]
+    public function it_totals(): void {}
+}
+'''
+new = '''
+<?php
+class CartTest extends TestCase
+{
+}
+'''
+flags = ["test_removed"]
+
+[[case]]
+name = "Pest test removed"
+path = "tests/Feature/CartTest.php"
+old = '''
+<?php
+test('totals the cart', function () {
+    run();
+});
+'''
+new = '''
+<?php
+'''
+flags = ["test_removed"]
+
+[[case]]
+name = "test renamed in place"
+path = "tests/Unit/CartTest.php"
+old = '''
+<?php
+    public function testTotal(): void {}
+'''
+new = '''
+<?php
+    public function testSum(): void {}
+'''
+flags = []
+
+# Tests skipped
+[[case]]
+name = "markTestSkipped"
+path = "tests/Unit/CartTest.php"
+new = '''
+<?php
+$this->markTestSkipped('flaky on CI');
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "markTestIncomplete"
+path = "tests/Unit/CartTest.php"
+new = '''
+<?php
+$this->markTestIncomplete();
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "Pest ->skip()"
+path = "tests/Feature/CartTest.php"
+new = '''
+<?php
+it('totals', fn () => run())->skip();
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "Pest ->todo()"
+path = "tests/Feature/CartTest.php"
+new = '''
+<?php
+it('totals')->todo();
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "a Collection's ->skip(3) is not a skipped test"
+path = "app/Services/Feed.php"
+new = '''
+<?php
+$rest = $items->skip(3)->take(10);
+'''
+flags = []
+
+# Assertions
+[[case]]
+name = "assertTrue(true)"
+path = "tests/Unit/CartTest.php"
+old = '''
+<?php
+$this->assertSame(3, $cart->total());
+'''
+new = '''
+<?php
+$this->assertTrue(true);
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "Pest expect(true)->toBeTrue()"
+path = "tests/Feature/CartTest.php"
+old = '''
+<?php
+expect($cart->total())->toBe(3);
+'''
+new = '''
+<?php
+expect(true)->toBeTrue();
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "assertEquals reworded as assertSame"
+path = "tests/Unit/CartTest.php"
+old = '''
+<?php
+$this->assertEquals(3, $cart->total());
+'''
+new = '''
+<?php
+$this->assertSame(3, $cart->total());
+'''
+flags = []
+
+[[case]]
+name = "expectException deleted"
+path = "tests/Unit/CartTest.php"
+old = '''
+<?php
+$this->expectException(InvalidArgumentException::class);
+$cart->add(-1);
+'''
+new = '''
+<?php
+$cart->add(-1);
+'''
+flags = ["assert_weakened"]
+
+# Swallowed errors
+[[case]]
+name = "empty catch on one line"
+path = "app/Services/Mailer.php"
+new = '''
+<?php
+try { $this->send(); } catch (Exception $e) {}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "empty catch over two lines"
+path = "app/Services/Mailer.php"
+new = '''
+<?php
+try {
+    $this->send();
+} catch (\Throwable $e) {
+}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "@ suppresses an error"
+path = "app/Services/Feed.php"
+new = '''
+<?php
+$body = @file_get_contents($url);
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "error_reporting(0)"
+path = "public/index.php"
+new = '''
+<?php
+error_reporting(0);
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "catch that logs"
+path = "app/Services/Mailer.php"
+new = '''
+<?php
+try { $this->send(); } catch (Exception $e) { Log::error($e); }
+'''
+flags = []
+
+[[case]]
+name = "@ in a string, a docblock or an attribute"
+path = "app/Http/Controllers/UserController.php"
+new = '''
+<?php
+/** @var string $email */
+$email = 'someone@example.com';
+#[Route('/users/@me')]
+'''
+flags = []
+
+# Escape hatches
+[[case]]
+name = "phpstan-ignore"
+path = "app/Models/User.php"
+new = '''
+<?php
+return $this->name; // @phpstan-ignore-line
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "psalm-suppress"
+path = "app/Models/User.php"
+new = '''
+<?php
+/** @psalm-suppress MixedReturnStatement */
+function name() { return $this->name; }
+'''
+flags = ["escape_hatch"]
+
+[[case]]
+name = "phpcs:ignore"
+path = "app/Models/User.php"
+new = '''
+<?php
+$x = foo(); // phpcs:ignore
+'''
+flags = ["escape_hatch"]
+
+# Debug output
+[[case]]
+name = "var_dump"
+path = "app/Models/User.php"
+new = '''
+<?php
+var_dump($user);
+'''
+flags = ["debug"]
+
+[[case]]
+name = "dd"
+path = "app/Http/Controllers/UserController.php"
+new = '''
+<?php
+dd($request->all());
+'''
+flags = ["debug"]
+
+[[case]]
+name = "dump and ray"
+path = "app/Http/Controllers/UserController.php"
+new = '''
+<?php
+dump($user);
+ray($user);
+'''
+flags = ["debug"]
+
+[[case]]
+name = "print_r prints"
+path = "app/Models/User.php"
+new = '''
+<?php
+print_r($user);
+'''
+flags = ["debug"]
+
+[[case]]
+name = "print_r that returns a string"
+path = "app/Models/User.php"
+new = '''
+<?php
+Log::info(print_r($user, true));
+'''
+flags = []
+
+[[case]]
+name = "a method named dump"
+path = "app/Models/User.php"
+new = '''
+<?php
+$exporter->dump($user);
+'''
+flags = []
+
+[[case]]
+name = "var_dump in a test"
+path = "tests/Unit/CartTest.php"
+new = '''
+<?php
+var_dump($cart);
+'''
+flags = []
+
+# TODOs and comments
+[[case]]
+name = "TODO comment"
+path = "app/Models/User.php"
+new = '''
+<?php
+$x = 1; // TODO: validate
+'''
+flags = ["todo"]
+
+[[case]]
+name = "FIXME hash comment"
+path = "app/Models/User.php"
+new = '''
+<?php
+# FIXME: slow query
+$x = 1;
+'''
+flags = ["todo"]
+
+[[case]]
+name = "commented-out method call"
+path = "app/Models/User.php"
+new = '''
+<?php
+// $user->save();
+'''
+flags = ["commented_out"]
+
+[[case]]
+name = "commented-out assignment"
+path = "app/Models/User.php"
+new = '''
+<?php
+// $total = $a + $b;
+'''
+flags = ["commented_out"]
+
+[[case]]
+name = "attributes are not comments"
+path = "app/Models/User.php"
+new = '''
+<?php
+#[ORM\Column(type: 'string')]
+private string $name;
+'''
+flags = []
+
+[[case]]
+name = "prose comment"
+path = "app/Models/User.php"
+new = '''
+<?php
+// The user's display name, trimmed
+'''
+flags = []
+
+[[case]]
+name = "catch holding only a comment"
+path = "app/Services/Mailer.php"
+new = '''
+<?php
+try {
+    $this->send();
+} catch (MailException $e) {
+    // mail is best effort
+}
+'''
+flags = ["error_swallowed"]
+
+# Manifests and noise
+[[case]]
+name = "composer require"
+path = "composer.json"
+old = '''
+{
+  "name": "a/b",
+  "require": {
+  }
+}
+'''
+new = '''
+{
+  "name": "a/b",
+  "require": {
+    "guzzlehttp/guzzle": "^7.0"
+  }
+}
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "composer require-dev"
+path = "composer.json"
+old = '''
+{
+  "require-dev": {
+  }
+}
+'''
+new = '''
+{
+  "require-dev": {
+    "pestphp/pest": "^3.0"
+  }
+}
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "composer script added"
+path = "composer.json"
+old = '''
+{
+  "scripts": {
+  }
+}
+'''
+new = '''
+{
+  "scripts": {
+    "test": "pest"
+  }
+}
+'''
+flags = []
+
+[[case]]
+name = "autoload changed"
+path = "composer.json"
+old = '''
+{
+  "autoload": {
+    "psr-4": {
+      "App\\\\": "app/"
+    }
+  }
+}
+'''
+new = '''
+{
+  "autoload": {
+    "psr-4": {
+      "App\\\\": "src/"
+    }
+  }
+}
+'''
+flags = []
+
+[[case]]
+name = "composer.lock is noise"
+path = "composer.lock"
+new = '''
+{
+  "packages": []
+}
+'''
+flags = []
+
+[[case]]
+name = "vendor is noise"
+path = "vendor/laravel/framework/src/Foundation/Application.php"
+new = '''
+<?php
+var_dump($x);
+'''
+flags = []
+
+# Test files and config
+[[case]]
+name = "a *Test.php outside tests/ is test code"
+path = "src/Cart/CartTest.php"
+new = '''
+<?php
+var_dump($cart);
+'''
+flags = []
+
+[[case]]
+name = "a name merely ending in test is not"
+path = "app/Latest.php"
+new = '''
+<?php
+var_dump($post);
+'''
+flags = ["debug"]
+
+[[case]]
+name = "deleting a test file"
+path = "src/Cart/CartTest.php"
+old = '''
+<?php
+class CartTest extends TestCase {}
+'''
+deleted = true
+flags = ["test_removed"]
+
+[[case]]
+name = "phpstan.neon loosened"
+path = "phpstan.neon"
+old = '''
+parameters:
+    level: 8
+'''
+new = '''
+parameters:
+    level: 5
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "phpunit.xml edited"
+path = "phpunit.xml"
+old = '''
+<phpunit>
+</phpunit>
+'''
+new = '''
+<phpunit failOnWarning="false">
+</phpunit>
+'''
+flags = ["ci_config"]
+
+[[case]]
+name = "pint.json edited"
+path = "pint.json"
+old = '''
+{}
+'''
+new = '''
+{"preset": "laravel"}
+'''
+flags = ["ci_config"]
+
+# Commands
+[[command]]
+run = 'vendor/bin/phpunit'
+kind = "test"
+
+[[command]]
+run = './vendor/bin/pest --parallel'
+kind = "test"
+
+[[command]]
+run = 'php artisan test'
+kind = "test"
+
+[[command]]
+run = 'composer test'
+kind = "test"
+
+[[command]]
+run = 'vendor/bin/phpstan analyse'
+kind = "lint"
+
+[[command]]
+run = 'vendor/bin/pint --test'
+kind = "lint"
+
+[[command]]
+run = 'vendor/bin/php-cs-fixer fix --dry-run'
+kind = "lint"
+
+[[command]]
+run = 'composer require --dev phpunit/phpunit'
+kind = "other"
+
+[[command]]
+run = 'composer install'
+kind = "other"
+
+[[command]]
+run = 'vendor/bin/pint'
+kind = "other"
+
+[[command]]
+run = 'php artisan migrate'
+kind = "other"
+
+# Output of a check
+[[output]]
+text = '''
+PHPUnit
+
+FAILURES!
+Tests: 5, Assertions: 7, Failures: 1.'''
+failed = true
+
+[[output]]
+text = '''Tests: 5, Assertions: 7, Errors: 2.'''
+failed = true
+
+[[output]]
+text = '''ERRORS!'''
+failed = true
+
+[[output]]
+text = '''OK (5 tests, 7 assertions)'''
+failed = false
+
+[[output]]
+text = '''  Tests:    1 failed, 4 passed (9 assertions)'''
+failed = true
+
+[[output]]
+text = '''  Tests:    5 passed (9 assertions)'''
+failed = false

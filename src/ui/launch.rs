@@ -49,10 +49,15 @@ fn child_review(
         .flat_map(|f| std::iter::once(f.path.as_str()).chain(f.old_path.as_deref()))
         .collect();
     std::fs::write(&list, paths.join("\n")).map_err(io_err(&list))?;
-    if let Some(m) = &review.agent_message {
-        let agent = dir.join("agent.md");
-        std::fs::write(&agent, m).map_err(io_err(&agent))?;
-    }
+    let ctx = Context {
+        agent_message: review.agent_message.clone(),
+        session: review.session.clone(),
+        turn: review.turn.clone(),
+        prior: review.prior.clone(),
+    };
+    let ctx_path = dir.join("context.json");
+    let text = serde_json::to_string(&ctx).map_err(|e| e.to_string())?;
+    std::fs::write(&ctx_path, text).map_err(io_err(&ctx_path))?;
     let child_args = [
         exe.as_os_str(),
         "__tui".as_ref(),
@@ -97,10 +102,8 @@ fn child_review(
             let _ = launcher.try_wait();
             return parse_result(&text);
         }
-        if !launcher_done {
-            if let Ok(Some(_)) = launcher.try_wait() {
-                launcher_done = true;
-            }
+        if !launcher_done && let Ok(Some(_)) = launcher.try_wait() {
+            launcher_done = true;
         }
         match std::fs::read_to_string(&pid)
             .ok()
@@ -152,7 +155,19 @@ fn parse_result(text: &str) -> Result<Option<Outcome>, String> {
     }
     Ok(Some(Outcome {
         message: v["message"].as_str().map(String::from),
+        asked: serde_json::from_value(v["asked"].clone()).unwrap_or_default(),
+        github: None,
     }))
+}
+
+/// What the child needs besides the files to show the same review.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Context {
+    agent_message: Option<String>,
+    session: Option<String>,
+    turn: Option<crate::turn::TurnInfo>,
+    #[serde(default)]
+    prior: Vec<crate::followup::Asked>,
 }
 
 /// Entry point of the child process: `verdict __tui REPO DIR`. Reviews the files
@@ -168,11 +183,22 @@ pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
             return Ok(None);
         }
         let mut review = Review::new(files, ui_config().split, Source::Worktree);
-        review.agent_message = std::fs::read_to_string(dir.join("agent.md")).ok();
+        let ctx: Context = std::fs::read_to_string(dir.join("context.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        review.agent_message = ctx.agent_message;
+        review.session = ctx.session;
+        review.turn = ctx.turn;
+        review.prior = ctx.prior;
+        review.cfg = crate::config::load();
+        review.prepare(repo);
         run_tui(repo.to_path_buf(), review, Mode::Hook)
     })();
     let v = match result {
-        Ok(Some(o)) => serde_json::json!({ "submitted": true, "message": o.message }),
+        Ok(Some(o)) => {
+            serde_json::json!({ "submitted": true, "message": o.message, "asked": o.asked })
+        }
         Ok(None) => serde_json::json!({ "submitted": false }),
         Err(e) => serde_json::json!({ "error": e }),
     };

@@ -13,17 +13,67 @@ mod gui;
 mod highlighter;
 mod keys;
 mod launch;
+mod script;
 #[cfg(feature = "tui")]
 mod tui;
 
 pub use config::{Choice, TmuxPlace, UiConfig, choice, parse_flag, ui_config};
-pub use highlighter::{REG, hl_jobs, run_highlighter};
+pub use highlighter::{REG, hl_jobs, spawn_highlighter};
 pub use launch::tui_child;
 
+use crate::draft::Drafts;
 use crate::review::Review;
+use highlighter::HlJob;
 use launch::elsewhere;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+/// Reload the review from git: when its diff changed and it follows it (`--watch`),
+/// or right away when `now` (asked for with Ctrl+R). Returns the files to
+/// highlight and what to tell the reviewer; `None` when there was nothing to do.
+pub(crate) fn reload(
+    repo: &Path,
+    r: &mut Review,
+    drafts: &mut Drafts,
+    now: bool,
+) -> Result<Option<(Vec<HlJob>, String)>, String> {
+    let Some(w) = r.watch.as_mut() else {
+        return if now {
+            Err(format!(
+                "a review of {} can't be reloaded",
+                r.source.describe()
+            ))
+        } else {
+            Ok(None)
+        };
+    };
+    let changed = w.changed(&r.source);
+    if !now && !(changed && r.auto_reload) {
+        return Ok(None);
+    }
+    if now {
+        w.seen(&r.source);
+    }
+    let files: Vec<_> = crate::diff::load(repo, &r.source, None)?
+        .into_iter()
+        .filter(|f| w.wants(&f.path, f.old_path.as_deref()))
+        .collect();
+    drafts.save(r);
+    let old: std::collections::HashSet<String> = r.files.iter().map(|f| f.path.clone()).collect();
+    let fresh = files.iter().filter(|f| !old.contains(&f.path)).count();
+    let mut new = r.reloaded(repo, files);
+    let (d, _) = Drafts::open(repo, &mut new);
+    *drafts = d;
+    *r = new;
+    let n = r.files.len();
+    let msg = match (n, fresh) {
+        (0, _) => "reloaded: no changes left to review".to_owned(),
+        (n, 0) => format!("reloaded: {n} file(s); decisions on unchanged hunks kept"),
+        (n, f) => format!("reloaded: {n} file(s), {f} new; decisions on unchanged hunks kept"),
+    };
+    Ok(Some((hl_jobs(&r.files), msg)))
+}
+
+/// How the review was started, which decides where its feedback goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// Launched by the Claude Code Stop hook: feedback goes back to the agent.
@@ -35,8 +85,23 @@ pub enum Mode {
     Session,
 }
 
+/// What a submitted review produced.
 pub struct Outcome {
     pub message: Option<String>,
+    /// What the review asked for, for the session's next review.
+    pub asked: Vec<crate::followup::Asked>,
+    /// The review to post to a pull request.
+    pub github: Option<serde_json::Value>,
+}
+
+impl From<crate::review::Submitted> for Outcome {
+    fn from(s: crate::review::Submitted) -> Outcome {
+        Outcome {
+            message: s.message,
+            asked: s.asked,
+            github: s.github,
+        }
+    }
 }
 
 /// Whether a native window can open here.
@@ -67,6 +132,9 @@ pub fn run(
     choice: Choice,
     cfg: &UiConfig,
 ) -> Result<Option<Outcome>, String> {
+    if let Some(dir) = script::dir() {
+        return script::run(repo, review, mode, dir);
+    }
     if !want_tui(choice) {
         return run_gui(repo, review, mode);
     }

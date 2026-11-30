@@ -1,0 +1,109 @@
+# JavaScript and TypeScript, with Jest, Vitest, Mocha and Chai style tests.
+version = 1
+name = "javascript"
+extensions = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"]
+grammars = ["javascript", "typescript", "jsx", "tsx"]
+line_comments = ["//"]
+doc_comments = ["/**", "///"]
+
+# Files to skim, whatever pack covers them: lockfiles, generated and vendored code.
+noise = ["**/package-lock.json", "**/npm-shrinkwrap.json", "**/yarn.lock", "**/pnpm-lock.yaml", "**/bun.lockb", "**/bun.lock", "**/*.min.js", "**/*.map", "**/__snapshots__/**", "**/node_modules/**"]
+
+# Test files, wherever they are.
+test_paths = ["**/*.test.*", "**/*.spec.*", "**/__mocks__/**"]
+
+# CI files and tools' config: loosening them makes checks pass quietly.
+config = [
+  "**/.eslintrc*",
+  "**/eslint.config.*",
+  "**/tsconfig*.json",
+  "**/jest.config.*",
+  "**/vitest.config.*",
+  "**/.prettierrc*",
+  "**/prettier.config.*",
+  "**/biome.json*",
+  "**/.npmrc",
+  "**/babel.config.*",
+]
+
+# Function names too common to search callers of by name.
+common_names = ["constructor", "toString", "valueOf", "toJSON", "then"]
+
+[roles]
+# After a comment marker: what reads as code rather than prose.
+code_like = [
+  '^\s*(let|const|var|function|async|if|else|for|while|switch|return|class|export|await|try|throw)\b.*[;{:)]\s*$',
+  '''^\s*import\s.+\sfrom\s+['"].*['"];?\s*$''',
+  '''^\s*import\s+['"].*['"];?\s*$''',
+  '^\s*return\s+[\w.$()\[\]]+\s*;?\s*$',
+  '^\s*[\w$.\[\]]+\s*\(.*\)\s*[;{]?\s*$',
+  '^\s*[\w$.\[\]]+\s*[+\-*/]?=\s*([^=\s].*;|[^=\s]\S*|[^=\s].*[)\]}])\s*$',
+  '^\s*[{}]\s*$',
+]
+test_def = ['''\b(it|test)\s*\(\s*['`"]''']
+assert = [
+  '\bassert\w*\s*[\(\s]',
+  '(?<![.\w])expect\s*\(',
+  '\.should\b',
+  '\.to(Be|Equal|Throw)\w*\(',
+]
+definition = ['^\s*(export\s+)?(default\s+)?(async\s+)?function\s*\*?\s*(?<n>\w+)\s*\(']
+# A catch block opened, and closed on the next line of code: `catch (e) {` then `}`.
+swallow_open = ['\bcatch\s*(\([^)]*\))?\s*\{\s*$']
+swallow_body = ['^\s*\}']
+
+# The commands of its tools, matched by whole words; installs run none of them.
+[commands]
+# What a failed run prints, to catch one a pipe hid from the exit code.
+failure = ['npm ERR!', '(?m)^Tests:.*\b[1-9]\d* failed', '✖ [1-9]\d* problems?']
+test = ["npm test", "npm run test", "npm t", "yarn test", "pnpm test", "pnpm run test", "bun test", "deno test", "jest", "vitest", "mocha"]
+lint = ["eslint", "prettier --check", "npm run lint", "yarn lint", "pnpm lint", "biome", "deno lint", "deno fmt --check"]
+build = ["tsc", "npm run build", "yarn build", "pnpm build", "webpack", "vite build"]
+install = ["npm install", "npm i", "npm add", "pnpm add", "pnpm install", "pnpm i", "yarn add", "bun add", "bun install", "bun i"]
+
+[[rule]]
+kind = "test_skipped"
+pattern = ['\.skip\(', '\bx(it|describe|test)\(', '\b(it|test)\.todo\(']
+
+[[rule]]
+kind = "assert_weakened"
+pattern = '\bassert\s*\(\s*true\s*\)\s*;?\s*$'
+
+[[rule]]
+kind = "error_swallowed"
+pattern = [
+  'catch\s*(\([^)]*\))?\s*\{\s*\}',
+  '\.catch\(\s*\(\s*\w*\s*\)\s*=>\s*(\{\s*\}|null|undefined)\s*\)',
+]
+
+[[rule]]
+kind = "escape_hatch"
+pattern = ['(?<!\w)as any\b', ':\s*any\b', '\bas unknown as\b']
+
+[[rule]]
+kind = "escape_hatch"
+on = "comment"
+pattern = '(//|/\*)\s*(@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable)'
+
+[[rule]]
+kind = "debug"
+pattern = ['\bconsole\.(log|debug|trace)\(', '^\s*debugger;?\s*$']
+
+# Where its projects declare dependencies; `dependencies` are the tables,
+# keys or line starts that hold them.
+[[manifest]]
+file = "package.json"
+format = "json"
+dependencies = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+
+# pnpm workspaces pin versions in catalogs and overrides; `packages` only lists
+# the workspace's folders.
+[[manifest]]
+file = "pnpm-workspace.yaml"
+format = "yaml"
+dependencies = ["catalog", "catalogs", "overrides"]
+
+[[manifest]]
+file = "deno.json"
+format = "json"
+dependencies = ["imports"]

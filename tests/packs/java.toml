@@ -1,0 +1,167 @@
+pack = "java"
+
+[[case]]
+name = "junit test removed"
+path = "src/test/java/ATest.java"
+old = '''
+class ATest {
+  @Test
+  void works() {}
+}
+'''
+new = '''
+class ATest {
+}
+'''
+flags = ["test_removed"]
+
+[[case]]
+name = "Disabled"
+path = "src/test/java/ATest.java"
+new = '''
+@Disabled
+@Test
+void works() {}
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "Ignore, in Kotlin"
+path = "src/test/kotlin/ATest.kt"
+new = '''
+@Ignore
+@Test
+fun works() {}
+'''
+flags = ["test_skipped"]
+
+[[case]]
+name = "assertEquals deleted"
+path = "src/test/java/ATest.java"
+old = '''
+@Test
+void works() {
+  assertEquals(2, f());
+}
+'''
+new = '''
+@Test
+void works() {
+}
+'''
+flags = ["assert_weakened"]
+
+[[case]]
+name = "empty catch"
+path = "src/main/java/A.java"
+new = '''
+try { go(); } catch (Exception e) {}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "catch that rethrows"
+path = "src/main/java/A.java"
+new = '''
+try { go(); } catch (IOException e) { throw new UncheckedIOException(e); }
+'''
+flags = []
+
+[[case]]
+name = "empty catch over two lines"
+path = "src/main/java/A.java"
+new = '''
+try {
+  go();
+} catch (IOException e) {
+}
+'''
+flags = ["error_swallowed"]
+
+[[case]]
+name = "catch over several lines that logs"
+path = "src/main/java/A.java"
+new = '''
+try {
+  go();
+} catch (IOException e) {
+  log.warn("failed", e);
+}
+'''
+flags = []
+
+# Manifests and noise
+[[case]]
+name = "pom.xml edited"
+path = "pom.xml"
+old = '''
+<project>
+</project>
+'''
+new = '''
+<project>
+  <version>2</version>
+</project>
+'''
+flags = ["dependency"]
+
+# Test files and config
+[[case]]
+name = "an integration test is test code"
+path = "src/main/java/CartIT.java"
+new = '''
+try { go(); } catch (Exception e) {}
+'''
+flags = []
+
+[[case]]
+name = "deleting a test file"
+path = "app/src/test/java/CartTest.java"
+old = '''
+class CartTest {}
+'''
+deleted = true
+flags = ["test_removed"]
+
+[[case]]
+name = "checkstyle config edited"
+path = "config/checkstyle.xml"
+old = '''
+<module/>
+'''
+new = '''
+<module name="x"/>
+'''
+flags = ["ci_config"]
+
+# Commands
+[[command]]
+run = './gradlew test'
+kind = "test"
+
+[[command]]
+run = 'mvn verify'
+kind = "test"
+
+[[command]]
+run = './gradlew build'
+kind = "build"
+
+[[command]]
+run = 'mvn package -DskipTests'
+kind = "build"
+
+# Output of a check
+[[output]]
+text = '''[ERROR] BUILD FAILURE'''
+failed = true
+
+[[output]]
+text = '''Tests run: 12, Failures: 1, Errors: 0, Skipped: 0'''
+failed = true
+
+[[output]]
+text = '''
+Tests run: 12, Failures: 0, Errors: 0, Skipped: 0
+BUILD SUCCESS'''
+failed = false

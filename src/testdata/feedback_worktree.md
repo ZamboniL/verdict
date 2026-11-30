@@ -1,14 +1,14 @@
 # Code review of your changes
 
-The reviewer went through your diff hunk by hunk. Approved hunks are now staged in the git index: keep them as they are. Rejected hunks have been reverted in the working tree. Hunks the reviewer edited already contain their version, which is staged. Address everything below.
+The reviewer went through your diff hunk by hunk. The review changed nothing in your files or in git: every change it asks for is yours to make. Keep the approved hunks as they are. Undo or redo each rejected hunk as its reason says, and if you already committed it, commit the fix too. Address everything below.
 
-Summary: 1 approved, 3 rejected, 1 edited by reviewer, 0 commented, 1 not reviewed yet.
+Summary: 1 approved, 3 rejected, 0 commented, 1 asked about, 1 not reviewed yet.
 
 ## General feedback
 
 be careful
 
-## Rejected (reverted in the working tree)
+## Rejected (still in your code: undo or redo each as its reason says)
 
 ### `src/a.rs` (1 of 2 hunks)
 
@@ -27,7 +27,7 @@ Hunk 1/2 @@ -1,5 +1,5 @@
 
 ### `new/b.txt` (renamed from `old/b.txt`) (whole file)
 
-The rename was reverted too: the file is back at its old path.
+The move is rejected too: put the file back at `old/b.txt`, unless the reason says otherwise.
 
 **Why the file was rejected:** don't move it
 
@@ -50,41 +50,13 @@ The rename was reverted too: the file is back at its old path.
 
 **Why it was rejected:** (no reason given; reconsider the approach)
 
-## Edited by the reviewer (already applied)
-
-### `src/a.rs` (1 of 2 hunks)
-
-Hunk 2/2 @@ -9,5 +9,6 @@
-
-Your version:
-```diff
- i
- j
- k
--l
-+L
- m
-+n
-```
-
-Replaced by the reviewer with:
-```rs
-j
-k
-l2
-m
-n
-```
-
-**Reviewer's note:** use l2
-
-## Comments (kept changes are still unstaged; adjust as asked)
+## Comments (adjust as asked)
 
 ### `c.md` (whole file, all 2 hunks)
 
 **About the whole file:** add docs
 
-Hunk 1/2 @@ -1,5 +1,5 @@ (approved and staged)
+Hunk 1/2 @@ -1,5 +1,5 @@ (approved)
 
 ```diff
  a
@@ -117,4 +89,24 @@ Hunk 2/2 @@ -9,5 +9,6 @@ (not reviewed yet)
 ```diff
  i
 ```
+
+## Questions (answer them in your reply; don't change the code for these unless the answer shows it's wrong)
+
+### `src/a.rs` (1 of 2 hunks)
+
+Hunk 2/2 @@ -9,5 +9,6 @@
+
+```diff
+ i
+ j
+ k
+-l
++L
+ m
++n
+```
+
+**Question:** why not l2?
+
+To show an answer right under its question in the reviewer's next review, also record it on the question's lines: `verdict note PATH:LINE "your answer"`.
 
