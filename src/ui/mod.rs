@@ -18,7 +18,7 @@ mod script;
 mod tui;
 
 pub use config::{Choice, TmuxPlace, UiConfig, choice, parse_flag, ui_config};
-pub use highlighter::{REG, hl_jobs, run_highlighter};
+pub use highlighter::{REG, hl_jobs, spawn_highlighter};
 pub use launch::tui_child;
 
 use crate::draft::Drafts;

@@ -16,7 +16,7 @@ use crate::diff::{Decision, FileHl};
 use crate::draft::Drafts;
 use crate::review::{Effect, Review};
 use crate::ui::keys::{self, Command};
-use crate::ui::{Mode, Outcome, hl_jobs, run_highlighter};
+use crate::ui::{Mode, Outcome, hl_jobs, spawn_highlighter};
 use backend::event_loop_hook;
 use capture::Capture;
 use eframe::egui::{self, Event, Key};
@@ -77,7 +77,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
             let jobs = hl_jobs(&review.files);
             let hl_left = jobs.len();
             let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || run_highlighter(jobs, tx, move || ctx.request_repaint()));
+            spawn_highlighter(jobs, tx, move || ctx.request_repaint());
             Ok(Box::new(App {
                 repo,
                 r: review,
@@ -159,9 +159,7 @@ impl App {
                 self.hl_left = jobs.len();
                 let (tx, rx) = mpsc::channel();
                 let wake = ctx.clone();
-                std::thread::spawn(move || {
-                    run_highlighter(jobs, tx, move || wake.request_repaint())
-                });
+                spawn_highlighter(jobs, tx, move || wake.request_repaint());
                 self.hl_rx = rx;
                 self.focus = Focus::default();
                 self.notice = Some(msg);

@@ -34,9 +34,24 @@ pub fn hl_jobs(files: &[FileDiff]) -> Vec<HlJob> {
         .collect()
 }
 
+/// Run [`run_highlighter`] on a thread of its own, with the 8 MiB of stack the main
+/// thread gets (see `build.rs`). A spawned thread's default is 2 MiB, and some
+/// grammars come close to that in a debug build.
+pub fn spawn_highlighter(
+    jobs: Vec<HlJob>,
+    tx: mpsc::Sender<(usize, FileHl)>,
+    wake: impl Fn() + Send + 'static,
+) {
+    std::thread::Builder::new()
+        .name("highlighter".into())
+        .stack_size(8 << 20)
+        .spawn(move || run_highlighter(jobs, tx, wake))
+        .expect("start the highlighter thread");
+}
+
 /// Highlight every job, sending results as they finish. `wake` is called after the
 /// registry loads and after each file, so the interface can redraw.
-pub fn run_highlighter(jobs: Vec<HlJob>, tx: mpsc::Sender<(usize, FileHl)>, wake: impl Fn()) {
+fn run_highlighter(jobs: Vec<HlJob>, tx: mpsc::Sender<(usize, FileHl)>, wake: impl Fn()) {
     let reg = crate::highlight::registry();
     wake();
     for j in jobs {

@@ -14,7 +14,7 @@ mod tty;
 use crate::diff::{self, Decision, FileHl};
 use crate::draft::Drafts;
 use crate::review::{Effect, Review};
-use crate::ui::{Mode, Outcome, hl_jobs, run_highlighter};
+use crate::ui::{Mode, Outcome, hl_jobs, spawn_highlighter};
 use crossterm::event;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
@@ -98,7 +98,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
     let jobs = hl_jobs(&review.files);
     let (drafts, restored) = Drafts::open(&repo, &mut review);
     review.start_checks(&repo, || {});
-    std::thread::spawn(move || run_highlighter(jobs, tx, || {}));
+    spawn_highlighter(jobs, tx, || {});
     let mut app = App {
         repo,
         r: review,
@@ -173,7 +173,7 @@ impl App {
         match crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now) {
             Ok(Some((jobs, msg))) => {
                 let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || run_highlighter(jobs, tx, || {}));
+                spawn_highlighter(jobs, tx, || {});
                 self.hl_rx = rx;
                 self.info(msg);
             }
