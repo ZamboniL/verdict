@@ -2,7 +2,7 @@
 //! Reading the changed files from git, and pairing deletions with additions into
 //! renames.
 
-use super::{FileDiff, Hunk, compute_hunks, is_binary, split_lines};
+use super::{BINARY, FileDiff, Hunk, MODE_CHANGED, compute_hunks, is_binary, split_lines};
 use crate::git::{self, Index, Mode, Rev, Status};
 use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
 use std::collections::HashMap;
@@ -69,8 +69,9 @@ pub fn load(
         git::Error::Invalid(format!("{p}: not in {rev}"))
     };
 
+    let exec_bit = worktree && git::tracks_exec_bit(repo);
     let mut wanted = Vec::new();
-    for e in entries {
+    for mut e in entries {
         let old = match e.status {
             Status::Untracked => None,
             _ => Some(
@@ -81,15 +82,22 @@ pub fn load(
         };
         let (new, mode) = if worktree {
             let meta = std::fs::symlink_metadata(repo.join(&e.path)).ok();
-            if meta
-                .as_ref()
-                .is_some_and(|m| m.file_type().is_symlink() || m.is_dir())
-            {
-                continue; // symlinks & submodules: out of scope
+            match meta.as_ref().filter(|m| !m.is_dir()) {
+                // A symlink's content is its target, as git stores it.
+                Some(m) => (
+                    Some(New::Disk),
+                    git::worktree_mode(m, old.map(|i| i.mode), exec_bit),
+                ),
+                // A directory: a submodule or a nested repository, out of scope; or
+                // where a file was, which makes that file deleted.
+                None if meta.is_some() && old.is_none_or(|i| !i.mode.is_blob()) => continue,
+                None => {
+                    if meta.is_some() {
+                        e.status = Status::Deleted;
+                    }
+                    (None, old.map_or(Mode::Regular, |i| i.mode))
+                }
             }
-            // A tracked file keeps its mode from the base; a new one gets it from disk.
-            let mode = old.map_or_else(|| disk_mode(meta.as_ref()), |i| i.mode);
-            (meta.map(|_| New::Disk), mode)
         } else {
             let new = match e.status {
                 Status::Deleted => None,
@@ -103,13 +111,14 @@ pub fn load(
             let mode = new.or(old).map_or(Mode::Regular, |i| i.mode);
             (new.map(|i| New::Blob(i.oid.as_str())), mode)
         };
-        if mode.is_file() {
-            wanted.push((e, mode, old.map(|i| i.oid.as_str()), new));
+        if mode.is_blob() && old.is_none_or(|i| i.mode.is_blob()) {
+            let old_mode = old.map(|i| i.mode);
+            wanted.push((e, mode, old_mode, old.map(|i| i.oid.as_str()), new));
         }
     }
     let oids: Vec<&str> = wanted
         .iter()
-        .flat_map(|(_, _, old, new)| {
+        .flat_map(|(_, _, _, old, new)| {
             let new = match new {
                 Some(New::Blob(oid)) => Some(*oid),
                 _ => None,
@@ -121,19 +130,25 @@ pub fn load(
     let mut blobs = git::blobs(repo, &oids)?.into_iter();
     let on_disk: Vec<&str> = wanted
         .iter()
-        .filter(|w| matches!(w.3, Some(New::Disk)))
+        .filter(|w| matches!(w.4, Some(New::Disk)))
         .map(|w| w.0.path.as_str())
         .collect();
     let mut stored = stored_forms(repo, &on_disk)?;
 
     let mut files = Vec::new();
-    for (e, mode, old, new) in wanted {
+    for (e, mode, old_mode, old, new) in wanted {
         let old = old.map(|_| blobs.next().unwrap_or_default());
         let new = match new {
             Some(New::Blob(_)) => Some(blobs.next().unwrap_or_default()),
             Some(New::Disk) => Some(match stored.remove(&e.path) {
                 Some(b) => b,
-                None => std::fs::read(repo.join(&e.path)).map_err(git::Error::io(&e.path))?,
+                None => {
+                    let p = repo.join(&e.path);
+                    match git::link_target(&p) {
+                        Some(target) => target,
+                        None => std::fs::read(&p).map_err(git::Error::io(&e.path))?,
+                    }
+                }
             }),
             None => None,
         };
@@ -142,6 +157,7 @@ pub fn load(
             old_path: None,
             status: e.status,
             mode,
+            old_mode,
             old: old.unwrap_or_default(),
             new,
         }));
@@ -185,24 +201,6 @@ enum New<'a> {
     Disk,
 }
 
-/// The mode of a file not yet in git, from its permissions on disk.
-#[cfg(unix)]
-fn disk_mode(meta: Option<&std::fs::Metadata>) -> Mode {
-    use std::os::unix::fs::PermissionsExt;
-    if meta.is_some_and(|m| m.permissions().mode() & 0o111 != 0) {
-        Mode::Executable
-    } else {
-        Mode::Regular
-    }
-}
-
-/// Files have no executable bit here, so a new file is a regular one, as git
-/// records it with `core.fileMode` off.
-#[cfg(not(unix))]
-fn disk_mode(_: Option<&std::fs::Metadata>) -> Mode {
-    Mode::Regular
-}
-
 /// Deleted files paired with added files of mostly the same content (half their
 /// lines or more, like git's rename detection), each pair turned into one renamed
 /// file whose hunks are the edits made along with the move.
@@ -239,6 +237,7 @@ fn pair_renames(files: Vec<FileDiff>) -> Vec<FileDiff> {
             old_path: Some(del.path),
             status: Status::Renamed,
             mode: add.mode,
+            old_mode: Some(del.mode),
             old: del.old_bytes,
             new: Some(add.new_bytes),
         }));
@@ -278,6 +277,8 @@ pub(super) struct Versions {
     pub(super) old_path: Option<String>,
     pub(super) status: Status,
     pub(super) mode: Mode,
+    /// The mode the file had, when it had one.
+    pub(super) old_mode: Option<Mode>,
     /// Empty for an added file.
     pub(super) old: Vec<u8>,
     /// `None` when the file was deleted.
@@ -292,17 +293,32 @@ pub(super) fn build(v: Versions) -> Option<FileDiff> {
         old_path,
         status,
         mode,
+        old_mode,
         old: old_bytes,
         new,
     } = v;
     let new_exists = new.is_some();
     let new_bytes = new.unwrap_or_default();
     let binary = is_binary(&old_bytes) || is_binary(&new_bytes);
+    // A mode change is one more thing to approve or reject, apart from the content.
+    let mode_hunk = old_mode.filter(|m| new_exists && *m != mode).map(|m| {
+        Hunk::placeholder(
+            MODE_CHANGED,
+            format!(
+                "{} -> {} ({} -> {})",
+                m.describe(),
+                mode.describe(),
+                m.as_str(),
+                mode.as_str()
+            ),
+        )
+    });
     let mut f = FileDiff {
         path,
         old_path,
         status,
         mode,
+        old_mode,
         binary,
         new_exists,
         old: Vec::new(),
@@ -314,9 +330,10 @@ pub(super) fn build(v: Versions) -> Option<FileDiff> {
         file_mode: None,
         note: String::new(),
     };
+    f.hunks.extend(mode_hunk);
     if binary {
         f.hunks.push(Hunk::placeholder(
-            "binary file",
+            BINARY,
             format!(
                 "binary content: {} bytes -> {} bytes",
                 f.old_bytes.len(),
@@ -329,14 +346,19 @@ pub(super) fn build(v: Versions) -> Option<FileDiff> {
     let text = |b: &[u8]| split_lines(std::str::from_utf8(b).unwrap_or_default());
     f.old = text(&f.old_bytes);
     f.new = text(&f.new_bytes);
-    f.hunks = compute_hunks(&f.old, &f.new);
+    f.hunks.extend(compute_hunks(&f.old, &f.new));
     if f.hunks.is_empty() {
-        let from = f.old_path.as_ref()?;
-        // Moved without a change: one hunk stands for the move, to approve or reject.
-        f.hunks.push(Hunk::placeholder(
-            "renamed, content unchanged",
-            format!("{from} -> {}", f.path),
-        ));
+        // One hunk stands for a change with no lines to show, to approve or reject.
+        let (header, text) = match (&f.old_path, f.status, f.new_exists) {
+            (Some(from), _, _) => (
+                "renamed, content unchanged",
+                format!("{from} -> {}", f.path),
+            ),
+            (None, Status::Untracked, true) => ("new empty file", f.path.clone()),
+            (None, _, false) => ("deleted empty file", f.path.clone()),
+            _ => return None,
+        };
+        f.hunks.push(Hunk::placeholder(header, text));
     }
     Some(f)
 }

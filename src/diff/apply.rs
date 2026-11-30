@@ -3,7 +3,7 @@
 //! base (see `base.rs`). Nothing else changes. The working tree, git's index and
 //! HEAD are the agent's, and the rest of the review goes to it as feedback.
 
-use super::{Decision, FileDiff, Hunk};
+use super::{BINARY, Decision, FileDiff, Hunk, MODE_CHANGED};
 use crate::git::{self, Mode};
 use std::path::Path;
 
@@ -39,14 +39,22 @@ fn versions(repo: &Path, f: &FileDiff) -> git::Result<Vec<Version>> {
     if !f.new_exists && f.all(Decision::Approve) {
         return Ok(vec![(f.path.clone(), None)]);
     }
-    let content = if f.binary {
-        f.new_bytes.clone()
-    } else {
+    let picked = |header: &str| f.hunks.iter().find(|h| h.header == header).map(approved);
+    let content = if !f.binary {
         mix(f, approved).concat().into_bytes()
+    } else if picked(BINARY) == Some(false) {
+        f.old_bytes.clone()
+    } else {
+        f.new_bytes.clone()
+    };
+    // A rejected mode change keeps the mode the file had.
+    let mode = match (picked(MODE_CHANGED), f.old_mode) {
+        (Some(false), Some(m)) => m,
+        _ => f.mode,
     };
     let mut out = vec![(
         f.path.clone(),
-        Some((f.mode, git::hash_object(repo, &content)?)),
+        Some((mode, git::hash_object(repo, &content)?)),
     )];
     if let Some(from) = &f.old_path {
         out.push((from.clone(), None));
@@ -63,7 +71,12 @@ pub fn apply(repo: &Path, files: &[FileDiff]) -> git::Result<()> {
         all.extend(versions(repo, f)?);
     }
     let everything = files.iter().all(|f| f.all(Decision::Approve));
-    crate::base::record(repo, all, everything)
+    let shown = files
+        .iter()
+        .flat_map(|f| std::iter::once(&f.path).chain(&f.old_path))
+        .cloned()
+        .collect();
+    crate::base::record(repo, all, everything, &shown)
 }
 
 #[cfg(test)]

@@ -514,8 +514,52 @@ fn replacing_a_file_with_a_symlink_is_not_hidden() {
         .open()
         .expect("a file swapped for a symlink must be reviewed");
     assert_eq!(s.files(), ["conf.txt"]);
+    // The type change, then the content: the link's target.
+    assert_eq!(s.hunks("conf.txt"), 2);
+    assert_eq!(s.file("conf.txt")["hunks"][0]["header"], "mode changed");
+    assert_eq!(s.changes("conf.txt"), ["-safe = true", "+/etc/passwd"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+    w.verdict_quiet(&[]);
+    // Pointing the link somewhere else is a change.
+    w.remove("conf.txt");
+    std::os::unix::fs::symlink("other.txt", w.repo.join("conf.txt")).unwrap();
+    let mut r = w.review(&[]);
+    let s = r.open().unwrap();
+    assert_eq!(s.changes("conf.txt"), ["-/etc/passwd", "+other.txt"]);
     r.quit();
     r.finish();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rejected_mode_change_stays_and_the_content_can_still_be_approved() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::with("plain-chmod-reject", &[("run.sh", "echo hi\n")]);
+    w.write("run.sh", "echo bye\n");
+    let p = w.repo.join("run.sh");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut r = w.review(&[]);
+    let s = r.open().unwrap();
+    assert_eq!(s.hunks("run.sh"), 2);
+    assert_eq!(s.file("run.sh")["hunks"][0]["header"], "mode changed");
+    r.reject("run.sh", 0, "not executable");
+    r.approve("run.sh", 1);
+    let msg = r.submit().unwrap();
+    assert!(msg.contains("not executable"), "{msg}");
+    r.finish();
+    let mut r = w.review(&[]);
+    let s = r.open().unwrap();
+    // Only the mode change is left; the content was approved.
+    assert_eq!(s.hunks("run.sh"), 1);
+    assert_eq!(s.file("run.sh")["hunks"][0]["header"], "mode changed");
+    assert!(s.changes("run.sh").is_empty());
+    r.quit();
+    r.finish();
+    // Undoing the mode change leaves nothing.
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+    w.verdict_quiet(&[]);
 }
 
 #[cfg(unix)]

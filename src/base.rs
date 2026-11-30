@@ -24,7 +24,7 @@
 use crate::git::{self, Entry, Index, Item, Mode, Rev, Status};
 use crate::store;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// `base.json`.
@@ -57,6 +57,14 @@ pub struct Approval {
 impl Approval {
     fn deleted(&self) -> bool {
         self.oid == "-"
+    }
+
+    /// `item` is this approved version, mode included.
+    fn is(&self, item: Option<&Item>) -> bool {
+        match item {
+            None => self.deleted(),
+            Some(i) => i.oid == self.oid && Mode::parse(&self.mode).is_none_or(|m| m == i.mode),
+        }
     }
 }
 
@@ -151,7 +159,7 @@ pub fn load(repo: &Path) -> git::Result<Base> {
         let present: Vec<&str> = all
             .keys()
             .map(String::as_str)
-            .filter(|p| repo.join(p).is_file())
+            .filter(|p| git::on_disk(repo, p))
             .collect();
         let hashes = git::hash_files(repo, &present, git::Hash::Stored)?;
         let on_disk: HashMap<&str, String> = present.into_iter().zip(hashes).collect();
@@ -214,11 +222,7 @@ fn advance(
         .into_iter()
         .filter_map(|(p, mut a)| {
             let now = oid_at(&at, &p);
-            let committed = if a.deleted() {
-                now.is_empty()
-            } else {
-                a.oid == now
-            };
+            let committed = a.is(at.get(&p));
             let superseded = absorb && now != a.base;
             (!committed && !superseded).then(|| {
                 now.clone_into(&mut a.base);
@@ -263,16 +267,29 @@ pub fn mark_pending(repo: &Path) {
 }
 
 /// Record approved versions of files: a path with its mode and blob, or `None` for
-/// an approved deletion. `everything` says the review approved all it showed,
-/// which moves the base to HEAD.
+/// an approved deletion. `everything` says the review approved all it showed, and
+/// `shown` is every path it showed. That moves the base to HEAD, but what the review
+/// didn't show (other paths under review, a pathspec, another session's files) stays
+/// under review: the base commit's version of each is kept as an approval, so it's
+/// still the old side after the move.
 pub fn record(
     repo: &Path,
     versions: Vec<(String, Option<(Mode, String)>)>,
     everything: bool,
+    shown: &HashSet<String>,
 ) -> git::Result<()> {
     let b = load(repo)?;
     let paths: Vec<&str> = versions.iter().map(|v| v.0.as_str()).collect();
     let at = items_at(repo, &b.commit, &paths)?;
+    let unshown: Vec<String> = if everything {
+        b.changed(repo)?
+            .into_iter()
+            .map(|e| e.path)
+            .filter(|p| !shown.contains(p) && !b.approved.contains_key(p))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut approved = b.approved;
     for (path, version) in versions {
         let base = oid_at(&at, &path).to_owned();
@@ -280,20 +297,42 @@ pub fn record(
             Some((mode, oid)) => (oid, mode.as_str().to_owned()),
             None => ("-".to_owned(), String::new()),
         };
+        let a = Approval { base, oid, mode };
         // Approving the base commit's own content leaves nothing to remember.
-        let same = if oid == "-" {
-            base.is_empty()
-        } else {
-            oid == base
-        };
-        if same {
+        if a.is(at.get(&path)) {
             approved.remove(&path);
         } else {
-            approved.insert(path, Approval { base, oid, mode });
+            approved.insert(path, a);
         }
     }
     if everything {
-        return advance(repo, approved, &head(repo), false, false);
+        let head = head(repo);
+        let paths: Vec<&str> = unshown.iter().map(String::as_str).collect();
+        let (then, now) = (
+            items_at(repo, &b.commit, &paths)?,
+            items_at(repo, &head, &paths)?,
+        );
+        // Only paths the move changes need their old version kept.
+        let mut kept = false;
+        for p in unshown {
+            let a = match then.get(&p) {
+                Some(i) => Approval {
+                    base: i.oid.clone(),
+                    oid: i.oid.clone(),
+                    mode: i.mode.as_str().to_owned(),
+                },
+                None => Approval {
+                    base: String::new(),
+                    oid: "-".to_owned(),
+                    mode: String::new(),
+                },
+            };
+            if !a.is(now.get(&p)) {
+                approved.insert(p, a);
+                kept = true;
+            }
+        }
+        return advance(repo, approved, &head, kept, false);
     }
     write(repo, "approved.json", &approved)?;
     write(
@@ -389,7 +428,7 @@ impl Base {
         while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
             let meta = String::from_utf8_lossy(meta);
             let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
-            let [_, _, old_oid, _, st] = f.as_slice() else {
+            let [old_mode, new_mode, old_oid, _, st] = f.as_slice() else {
                 continue;
             };
             let path = String::from_utf8_lossy(path).into_owned();
@@ -397,7 +436,10 @@ impl Base {
                 Some(b'A') => Status::Untracked,
                 Some(b'D') => Status::Deleted,
                 Some(b'M' | b'T') => {
-                    maybe.push((path.clone(), (*old_oid).to_owned()));
+                    // A mode change is a change even when the content isn't.
+                    if old_mode == new_mode {
+                        maybe.push((path.clone(), (*old_oid).to_owned()));
+                    }
                     Status::Modified
                 }
                 _ => continue,
@@ -406,7 +448,7 @@ impl Base {
         }
         let on_disk: Vec<&(String, String)> = maybe
             .iter()
-            .filter(|(p, _)| repo.join(p).is_file())
+            .filter(|(p, _)| git::on_disk(repo, p))
             .collect();
         let paths: Vec<&str> = on_disk.iter().map(|(p, _)| p.as_str()).collect();
         let hashes = git::hash_files(repo, &paths, git::Hash::Stored)?;
@@ -433,16 +475,25 @@ impl Base {
                 .approved
                 .keys()
                 .map(String::as_str)
-                .filter(|p| repo.join(p).is_file())
+                .filter(|p| git::on_disk(repo, p))
                 .collect();
             let hashes = git::hash_files(repo, &present, git::Hash::Stored)?;
             let on_disk: HashMap<&str, String> = present.into_iter().zip(hashes).collect();
+            let exec_bit = git::tracks_exec_bit(repo);
+            // The file on disk has the approved mode.
+            let same_mode = |p: &str, a: &Approval| {
+                let Some(m) = Mode::parse(&a.mode) else {
+                    return true;
+                };
+                std::fs::symlink_metadata(repo.join(p))
+                    .is_ok_and(|meta| git::worktree_mode(&meta, Some(m), exec_bit) == m)
+            };
             for (p, a) in &self.approved {
                 let status = match (a.deleted(), on_disk.get(p.as_str())) {
                     (true, None) => None,
                     (true, Some(_)) => Some(Status::Untracked),
                     (false, None) => Some(Status::Deleted),
-                    (false, Some(h)) if *h == a.oid => None,
+                    (false, Some(h)) if *h == a.oid && same_mode(p, a) => None,
                     (false, Some(_)) => Some(Status::Modified),
                 };
                 match status {
@@ -526,7 +577,8 @@ pub(crate) mod tests {
         let v = std::fs::read(dir.join(path))
             .ok()
             .map(|c| (Mode::Regular, git::hash_object(dir, &c).unwrap()));
-        record(dir, vec![(path.to_owned(), v)], everything).unwrap();
+        let shown = HashSet::from([path.to_owned()]);
+        record(dir, vec![(path.to_owned(), v)], everything, &shown).unwrap();
     }
 
     /// Paths whose content is approved.

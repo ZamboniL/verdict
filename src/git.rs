@@ -174,6 +174,79 @@ impl Mode {
     pub fn is_file(self) -> bool {
         matches!(self, Mode::Regular | Mode::Executable)
     }
+
+    /// Stored as a blob: a file, or a symlink, whose blob is its target.
+    pub fn is_blob(self) -> bool {
+        self != Mode::Gitlink
+    }
+
+    /// What it is, in words.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Mode::Regular => "regular file",
+            Mode::Executable => "executable file",
+            Mode::Symlink => "symlink",
+            Mode::Gitlink => "submodule",
+        }
+    }
+}
+
+/// Whether git records the executable bit in this repository (`core.fileMode`).
+/// Never where files have no such bit.
+pub fn tracks_exec_bit(repo: &Path) -> bool {
+    cfg!(unix)
+        && run(repo, &["config", "--bool", "core.fileMode"])
+            .map_or(true, |o| String::from_utf8_lossy(&o).trim() != "false")
+}
+
+/// The mode git would record for a working-tree file with metadata `meta` (from
+/// `symlink_metadata`): a symlink is one, and the executable bit counts when
+/// `exec_bit` says git tracks it. Otherwise the file keeps `tracked`, the mode it
+/// had, or is a regular file.
+pub fn worktree_mode(meta: &std::fs::Metadata, tracked: Option<Mode>, exec_bit: bool) -> Mode {
+    if meta.file_type().is_symlink() {
+        return Mode::Symlink;
+    }
+    #[cfg(unix)]
+    if exec_bit {
+        use std::os::unix::fs::PermissionsExt;
+        // Like git: the owner's bit decides.
+        return if meta.permissions().mode() & 0o100 != 0 {
+            Mode::Executable
+        } else {
+            Mode::Regular
+        };
+    }
+    let _ = exec_bit;
+    match tracked {
+        Some(m @ (Mode::Regular | Mode::Executable)) => m,
+        // A symlink checked out as a plain file, where there are none.
+        Some(Mode::Symlink) if !cfg!(unix) => Mode::Symlink,
+        _ => Mode::Regular,
+    }
+}
+
+/// Whether `path` (repo-relative) is something git stores as a blob in the working
+/// tree: a file, or a symlink (dangling ones too).
+pub fn on_disk(repo: &Path, path: &str) -> bool {
+    std::fs::symlink_metadata(repo.join(path)).is_ok_and(|m| m.is_file() || m.is_symlink())
+}
+
+/// What git stores for the symlink at `path`: its target. `None` when it isn't one.
+pub fn link_target(path: &Path) -> Option<Vec<u8>> {
+    if !std::fs::symlink_metadata(path).ok()?.is_symlink() {
+        return None;
+    }
+    let target = std::fs::read_link(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(target.as_os_str().as_bytes().to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        Some(target.to_string_lossy().replace('\\', "/").into_bytes())
+    }
 }
 
 /// An entry of a tree or of the index.
@@ -510,9 +583,22 @@ pub fn hash_files(repo: &Path, paths: &[&str], how: Hash) -> Result<Vec<String>>
             .collect()
     };
     let mut oids = vec![String::new(); paths.len()];
+    // hash-object reads through a symlink, but git stores its target.
+    let mut rest = Vec::with_capacity(paths.len());
+    for (i, p) in paths.iter().enumerate() {
+        match link_target(&repo.join(p)) {
+            Some(target) => {
+                let tail: &[&'static str] = &["--stdin"];
+                let out = run_stdin(repo, &args(tail), &target)?;
+                oids[i] = String::from_utf8_lossy(&out).trim().to_owned();
+            }
+            None => rest.push(i),
+        }
+    }
     // `--stdin-paths` reads one path per line and unquotes a leading '"', so the few
     // paths it would misread are hashed one at a time.
-    let (odd, plain): (Vec<usize>, Vec<usize>) = (0..paths.len())
+    let (odd, plain): (Vec<usize>, Vec<usize>) = rest
+        .into_iter()
         .partition(|&i| paths[i].contains(['\n', '\r']) || paths[i].starts_with('"'));
     if !plain.is_empty() {
         let input: String = plain.iter().map(|&i| format!("{}\n", paths[i])).collect();

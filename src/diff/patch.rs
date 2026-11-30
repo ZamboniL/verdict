@@ -402,13 +402,14 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
                 old_path: renamed,
                 status,
                 mode,
+                old_mode: None,
                 old: Vec::new(),
                 new: (!p.deleted).then(Vec::new),
             })
             .unwrap_or_else(|| empty_file(&path, status, mode));
             f.binary = true;
             f.hunks = vec![Hunk::placeholder(
-                "binary file",
+                super::BINARY,
                 "binary content changed (not shown in the patch)".into(),
             )];
             out.push(f);
@@ -438,6 +439,7 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
                 old_path: renamed,
                 status,
                 mode,
+                old_mode: None,
                 old: join(&old),
                 new: (!p.deleted).then(|| join(&new)),
             },
@@ -511,6 +513,7 @@ fn empty_file(path: &str, status: Status, mode: Mode) -> FileDiff {
         old_path: None,
         status,
         mode,
+        old_mode: None,
         binary: true,
         new_exists: status != Status::Deleted,
         old_bytes: Vec::new(),
@@ -549,6 +552,7 @@ pub fn files_from_pair(left: &Path, right: &Path, path: &str) -> Result<Vec<File
         old_path: None,
         status,
         mode: Mode::Regular,
+        old_mode: None,
         old: old.unwrap_or_default(),
         new,
     })

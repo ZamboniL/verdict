@@ -34,7 +34,7 @@ Go through these in order:
   changed. `verdict --no-session` shows every change.
 - `-- PATH...` only shows files under those paths, relative to the current
   directory.
-- Symlinks and submodules aren't reviewed.
+- Submodules aren't reviewed.
 
 ## The window doesn't open
 

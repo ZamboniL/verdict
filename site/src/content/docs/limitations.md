@@ -34,8 +34,8 @@ the result builds.
 
 Line comments can only point at lines inside a hunk, not at the unchanged lines
 the full-file view shows between hunks. Binary files can be approved or rejected
-as a whole, but not commented on line by line. Symlinks and submodules
-aren't reviewed at all.
+as a whole, but not commented on line by line. Submodules aren't reviewed
+at all.
 
 ## Pull requests
 

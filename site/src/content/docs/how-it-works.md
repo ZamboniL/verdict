@@ -58,7 +58,9 @@ The base commit moves to HEAD in three cases:
    made between turns, your own and the ones a `git pull` brings in, are taken as
    they are.
 2. You submit a review that approves every hunk in it. Whatever is committed by
-   then has been reviewed.
+   then has been reviewed, except in files the review didn't show. A review limited
+   with `-- PATH`, or to one session's files, leaves the other changes under
+   review, and their commits stay in front of you after the move.
 3. HEAD moves to another branch, or to a commit that doesn't have the base commit
    in its history (a reset or a rebase). What the move brings in isn't a change
    to review. This also holds in the middle of a turn: if the agent switches
@@ -105,10 +107,21 @@ match, and shows the pair as one renamed file with only the edits made along wit
 the move. Approving any of its hunks approves the move too. Rejecting all of them
 asks the agent to move the file back.
 
-## Binary files, symlinks and submodules
+## Binary files, symlinks, modes and submodules
 
 A binary file shows as one hunk that you can approve or reject, but not comment on
-line by line. Symlinks and submodules are left out of reviews.
+line by line.
+
+A symlink is reviewed as a file whose content is its target, which is how git
+stores it. Replacing a file with a symlink shows the old content removed and the
+target added.
+
+A change of mode, such as making a file executable or turning it into a symlink,
+gets a hunk of its own at the top of the file, headed "mode changed". You can
+reject it and still approve the content. An empty file that's created or deleted
+shows as one hunk too, since it has no lines to show.
+
+Submodules are left out of reviews.
 
 ## Unsubmitted reviews
 

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 /// What changes when the diff under review does.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Print {
-    /// The changed files' content, and verdict's base (a review approving part of a
-    /// file changes its diff). Git's own index doesn't matter: staging changes
-    /// nothing under review.
+    /// The changed files' content, of the files the review follows, and verdict's
+    /// base (a review approving part of a file changes its diff). Git's own index
+    /// doesn't matter: staging changes nothing under review.
     Worktree(crate::session::Snapshot, String),
     /// `git diff --cached --raw`.
     Staged(Vec<u8>),
@@ -58,12 +58,25 @@ impl Watch {
         only: Option<HashSet<String>>,
         pathspec: Vec<String>,
     ) -> Watch {
-        Watch {
+        let mut w = Watch {
             repo: repo.to_path_buf(),
-            last: print(repo, source),
+            last: None,
             next: Instant::now() + Duration::from_secs(1),
             only,
             pathspec,
+        };
+        w.last = w.print(source);
+        w
+    }
+
+    /// What the diff under review is now, limited to the files this review shows.
+    fn print(&self, source: &Source) -> Option<Print> {
+        match print(&self.repo, source)? {
+            Print::Worktree(mut snap, base) => {
+                snap.retain(|p, _| self.wants(p, None));
+                Some(Print::Worktree(snap, base))
+            }
+            p => Some(p),
         }
     }
 
@@ -74,7 +87,7 @@ impl Watch {
             return false;
         }
         self.next = now + Duration::from_secs(1);
-        let p = print(&self.repo, source);
+        let p = self.print(source);
         if p.is_none() || p == self.last {
             return false;
         }
@@ -84,7 +97,7 @@ impl Watch {
 
     /// Take the current state as seen, after a reload by hand.
     pub fn seen(&mut self, source: &Source) {
-        self.last = print(&self.repo, source);
+        self.last = self.print(source);
     }
 
     /// Whether `path` is one this review shows.

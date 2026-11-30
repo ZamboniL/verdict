@@ -243,6 +243,7 @@ mod tests {
             hunks: compute_hunks(&o, &n),
             hl: None,
             file_mode: None,
+            old_mode: None,
             note: String::new(),
             old: o,
             new: n,

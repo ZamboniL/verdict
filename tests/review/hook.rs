@@ -630,3 +630,22 @@ fn hook_sessionend_then_new_session_starts_clean() {
     r.quit();
     r.finish();
 }
+
+#[cfg(unix)]
+#[test]
+fn hook_reviews_a_file_the_agent_made_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::with("hook-chmod", &[("run.sh", "echo hi\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("make it runnable");
+    let p = w.repo.join("run.sh");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    agent.tool("Bash", json!({ "command": "chmod +x run.sh" }));
+    let mut r = agent.stop();
+    let s = r.open().expect("a chmod is a change the turn made");
+    assert_eq!(s.files(), ["run.sh"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+    w.verdict_quiet(&["--no-session"]);
+}

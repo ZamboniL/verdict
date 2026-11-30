@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// path -> blob sha of the working-tree content, or "-" if the file is deleted.
+/// path -> blob sha of the working-tree content, or "-" if the file is deleted. An
+/// executable file's sha is followed by " x", so that making a file executable, or
+/// not, changes it.
 pub type Snapshot = BTreeMap<String, String>;
 
 /// The content hash of every changed file in `repo`, as the hooks record it.
@@ -28,7 +30,7 @@ pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
     let mut snap = Snapshot::new();
     let mut present = Vec::new();
     for e in entries {
-        if e.status == Status::Deleted || !repo.join(&e.path).is_file() {
+        if e.status == Status::Deleted || !git::on_disk(repo, &e.path) {
             snap.insert(e.path, "-".into());
         } else {
             present.push(e.path);
@@ -36,7 +38,14 @@ pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
     }
     let paths: Vec<&str> = present.iter().map(String::as_str).collect();
     let shas = git::hash_files(repo, &paths, git::Hash::Raw)?;
-    snap.extend(present.into_iter().zip(shas));
+    let exec_bit = git::tracks_exec_bit(repo);
+    snap.extend(present.into_iter().zip(shas).map(|(p, sha)| {
+        let exec = exec_bit
+            && std::fs::symlink_metadata(repo.join(&p))
+                .is_ok_and(|m| git::worktree_mode(&m, None, exec_bit) == git::Mode::Executable);
+        let sha = if exec { sha + " x" } else { sha };
+        (p, sha)
+    }));
     Ok(snap)
 }
 

@@ -153,6 +153,9 @@ pub struct FileDiff {
     pub old_path: Option<String>,
     pub status: Status,
     pub mode: Mode,
+    /// The mode the file had, when it had one. When it isn't `mode`, the file's first
+    /// hunk is the mode change (headed [`MODE_CHANGED`]).
+    pub old_mode: Option<Mode>,
     pub binary: bool,
     pub new_exists: bool,
     pub old_bytes: Vec<u8>,
@@ -168,6 +171,11 @@ pub struct FileDiff {
     /// The reason / comment for the whole file.
     pub note: String,
 }
+
+/// The header of the hunk that stands for a file's mode change.
+pub const MODE_CHANGED: &str = "mode changed";
+/// The header of the hunk that stands for a binary file's content.
+pub const BINARY: &str = "binary file";
 
 /// A file's syntax highlighting, for both versions.
 pub struct FileHl {
@@ -317,6 +325,7 @@ mod tests {
             old_path: None,
             status: Status::Modified,
             mode: Mode::Regular,
+            old_mode: None,
             binary: false,
             new_exists: true,
             old_bytes: old.into(),

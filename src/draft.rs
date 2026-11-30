@@ -424,6 +424,7 @@ mod tests {
             old_path: None,
             status: Status::Modified,
             mode: crate::git::Mode::Regular,
+            old_mode: None,
             binary: false,
             new_exists: true,
             old_bytes: old.into(),
