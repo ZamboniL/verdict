@@ -127,6 +127,31 @@ is a change to one file and exactly the flags it should raise. The format is in
 its own test and fails if a pack has no case file. When you add or change a
 pattern, add a case it should flag and a similar one it shouldn't.
 
+### Tests on Windows
+
+CI runs the tests on Windows too, and these are the things that have broken
+there:
+
+- Windows gives the main thread 1 MiB of stack. `build.rs` raises it to 8 MiB,
+  as on Linux, because highlighting some grammars needs more in a debug build.
+  Spawned threads get Rust's default of 2 MiB on every platform, so a thread that
+  highlights needs the 8 MiB that `spawn_highlighter` gives its thread.
+- `std::fs::canonicalize` returns `\\?\C:\...` paths. Use them to compare paths,
+  and strip the `\\?\` before you pass one to git, which can't use them.
+- A remote or a path can start with a drive letter, `C:\`, so a colon doesn't
+  mean `host:path`.
+- Files checked out on Windows, and the output of Windows tools, can end lines
+  with CRLF. Rust's `regex` doesn't match `$` before `\r`, so turn `\r\n` into
+  `\n` before you match.
+- File names can't contain `"`, `*`, `?`, `<`, `>`, `|` or `:`. Leave such a file
+  out of a test on Windows with `cfg!(windows)`.
+- Tests that run shell commands only work on Unix. Put `#[cfg(unix)]` on them,
+  or on the whole test module when every test in it needs a shell, so that
+  `use super::*;` isn't left unused.
+
+CI runs `cargo test --no-fail-fast`, so one run shows every failing test, not
+just those in the first test binary that fails.
+
 ## Before you open a pull request
 
 Run what CI runs. Each must pass with no warnings:

@@ -33,7 +33,7 @@ jobs:
       - name: Clippy (window only)
         run: cargo clippy --all-targets --locked --no-default-features --features gui -- -D warnings
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
   # Catches code that only compiles on Linux, like the X11 window backend.
   macos:
@@ -48,7 +48,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
   # Catches Unix-only code, and git behaving differently there: Git for Windows
   # converts line endings by default, and command lines are capped at 32K.
@@ -64,7 +64,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
   # Every action must have an entry in .github/workflows/actions.lock, pinned to a
   # commit that still matches its tag. Run `gh actions-lock` to update it.
