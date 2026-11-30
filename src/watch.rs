@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 /// What changes when the diff under review does.
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum Print {
-    /// The changed files' content, and what the reviewed baseline holds for them
-    /// (a review approving part of a file changes its diff). Git's own index
-    /// doesn't matter: staging changes nothing under review.
-    Worktree(crate::session::Snapshot, Vec<u8>),
+    /// The changed files' content, and verdict's base (a review approving part of a
+    /// file changes its diff). Git's own index doesn't matter: staging changes
+    /// nothing under review.
+    Worktree(crate::session::Snapshot, String),
     /// `git diff --cached --raw`.
     Staged(Vec<u8>),
 }
@@ -24,15 +24,8 @@ fn print(repo: &Path, source: &Source) -> Option<Print> {
     match source {
         Source::Worktree => {
             let snap = crate::session::snapshot(repo).ok()?;
-            let index = if snap.is_empty() {
-                Vec::new()
-            } else {
-                let base = crate::baseline::path(repo).ok()?;
-                let mut args = vec!["ls-files", "-s", "-z", "--"];
-                args.extend(snap.keys().map(String::as_str));
-                git::run_in(repo, git::Index::File(&base), &args).ok()?
-            };
-            Some(Print::Worktree(snap, index))
+            let base = crate::base::load(repo).ok()?;
+            Some(Print::Worktree(snap, format!("{base:?}")))
         }
         Source::Staged => git::run(repo, &["diff", "--cached", "--raw", "-z", "--no-renames"])
             .ok()
@@ -131,7 +124,7 @@ mod tests {
         git(&dir, &["add", "a.txt"]);
         w.next = Instant::now();
         assert!(!w.changed(&Source::Worktree));
-        crate::baseline::accept(&dir, &[]).unwrap();
+        crate::base::tests::approve(&dir, "a.txt", false);
         w.next = Instant::now();
         assert!(w.changed(&Source::Worktree));
         std::fs::write(dir.join("a.txt"), "two\nthree\n").unwrap();

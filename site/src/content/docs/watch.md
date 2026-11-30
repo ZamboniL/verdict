@@ -10,8 +10,8 @@ with `--watch` (or `-w`):
 verdict --watch
 ```
 
-Once a second, verdict hashes the files under review and checks what its
-[baseline](how-it-works.md) holds for them. Staging doesn't count as a change. When something changed, it reloads the diff. Decisions on hunks
+Once a second, verdict hashes the files under review and checks its
+[base](how-it-works.md) for new approvals. Staging doesn't count as a change. When something changed, it reloads the diff. Decisions on hunks
 whose lines are exactly the same as before carry over, and new or changed hunks
 come in undecided. So you can approve what's settled, comment on what isn't, and
 look at each new hunk as it arrives.

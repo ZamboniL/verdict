@@ -20,11 +20,11 @@ verdict [OPTIONS] [PATH] [-- PATH...]
 ```
 
 Reviews the changes you haven't reviewed yet in the repository that contains
-`PATH`, new files included. These are the differences between verdict's baseline
-and the working tree, so changes that are staged or committed but not reviewed
-show up too. On submit, approved hunks are recorded as reviewed, and everything
-else goes to the agent as feedback. Your files and git's index don't change. See
-[Reviews and the baseline](how-it-works.md).
+`PATH`, new files included. These are the differences between verdict's base and
+the working tree, so changes that are staged or committed but not reviewed show
+up too. On submit, approved hunks are recorded as reviewed, and everything else
+goes to the agent as feedback. Your files and git's index don't change. See
+[Reviews and the base](how-it-works.md).
 
 When the Claude Code hooks have recorded sessions in this repository, verdict
 reviews the files of the session whose changes are still on disk, and sends the
@@ -37,34 +37,6 @@ the feedback in `.git/verdict-feedback.md`. See [Sessions and turns](sessions.md
 **Example**
 
 ```sh
-verdict
-```
-
-```text
-verdict: no unreviewed changes
-```
-
-### `verdict accept`
-
-```text
-verdict accept [PATH...]
-```
-
-Marks changes as reviewed without opening a review. verdict takes the working
-tree's version of every changed file under the given paths as reviewed, and they
-leave the review until they change again. Git's index isn't touched.
-
-Use it for changes you've checked some other way, such as your own commits. See
-[Marking changes as reviewed](how-it-works.md#marking-changes-as-reviewed).
-
-`PATH...`
-: Files or directories, relative to the current directory. Without any, verdict
-  accepts every change under the current directory.
-
-**Example**
-
-```sh
-verdict accept src/limiter.rs
 verdict
 ```
 

@@ -2,7 +2,7 @@
 //! Per-session turn tracking, so a session only reviews what *it* changed.
 //!
 //! On `UserPromptSubmit` we snapshot the working tree (content hash of every file
-//! that differs from the reviewed baseline, new files included). On `Stop` we snapshot again
+//! that differs from verdict's base, new files included). On `Stop` we snapshot again
 //! and review only files whose content changed during the turn. A session that
 //! only chatted changes nothing, so it never opens a review, even if the repo has
 //! unreviewed changes from someone else.
@@ -24,8 +24,7 @@ pub type Snapshot = BTreeMap<String, String>;
 
 /// The content hash of every changed file in `repo`, as the hooks record it.
 pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
-    let base = crate::baseline::path(repo)?;
-    let entries = git::changed(repo, git::Index::File(&base))?;
+    let entries = crate::base::load(repo)?.changed(repo)?;
     let mut snap = Snapshot::new();
     let mut present = Vec::new();
     for e in entries {
@@ -111,7 +110,7 @@ pub fn start_turn(repo: &Path, session: &str, transcript: Option<&Path>) {
     }
 }
 
-/// End the session's turn without moving its baseline.
+/// End the session's turn, keeping the snapshot it started from.
 pub fn end_turn(repo: &Path, session: &str) {
     if let Some(t) = load(repo, session).filter(|t| t.open) {
         save(repo, session, &Turn::closed(t.base));
@@ -492,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_mid_turn_keeps_the_turns_baseline() {
+    fn a_prompt_mid_turn_keeps_the_turns_snapshot() {
         let dir = testutil::repo("turn-queued");
 
         // The turn starts, then the agent writes a file.
@@ -517,7 +516,7 @@ mod tests {
         assert!(turn.open);
         assert!(touched(&turn.base, &snapshot(&dir).unwrap()).is_empty());
 
-        // A baseline saved by an older version (a bare snapshot) still loads.
+        // A turn saved by an older version (a bare snapshot) still loads.
         let old = r#"{"x.txt":"abc"}"#;
         std::fs::write(file(&dir, "old").unwrap(), old).unwrap();
         let turn = load(&dir, "old").unwrap();

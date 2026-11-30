@@ -264,14 +264,13 @@ Summary: 1 approved, 1 rejected,
 				<article class="card">
 					<h3>Its own record of what you reviewed</h3>
 					<p>
-						Approvals go into a baseline only verdict writes, so the agent's <code>git add</code> and
+						Reviews start from the commit the agent's turn started on, so its <code>git add</code> and
 						<code>git commit</code> can't sneak a change past you.
 					</p>
-					<pre class="mini mini-term"><code><span class="c-dim">$</span> git diff refs/verdict/baseline
-<span class="c-dim"># everything still in review</span>
-<span class="c-dim">$</span> verdict accept src/
-<span class="c-dim"># mark changes reviewed by hand</span></code></pre>
-					<a class="more" href={docs('how-it-works')}>Reviews and the baseline →</a>
+					<pre class="mini mini-term"><code><span class="c-dim">$</span> git commit -am "agent: refill rule"
+<span class="c-dim">$</span> verdict
+<span class="c-dim"># the commit is still in review</span></code></pre>
+					<a class="more" href={docs('how-it-works')}>Reviews and the base →</a>
 				</article>
 
 				<article class="card">

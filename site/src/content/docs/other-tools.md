@@ -30,10 +30,10 @@ want it.
 
 ## Your editor
 
-Hunks you approve in verdict show as staged in your editor's source control panel.
-The other way doesn't work: staging a hunk in the editor doesn't approve it, because
-verdict keeps its own record of what you've reviewed. To mark files reviewed
-without a review, use [`verdict accept`](cli.md#verdict-accept).
+Approving a hunk in verdict doesn't stage it, so your editor's source control panel
+shows the agent's changes as they are. Staging a hunk in the editor doesn't approve
+it either: verdict keeps its own record of what you've reviewed. See
+[Reviews and the base](how-it-works.md).
 
 ## GitHub
 

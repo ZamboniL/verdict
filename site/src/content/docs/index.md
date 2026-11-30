@@ -10,13 +10,14 @@ your review into a message for the agent, which makes the changes you asked for.
 
 ![verdict reviewing a change: agent notes over the hunks, a debug println rejected with a reason](images/agent-notes.png)
 
-verdict keeps its own record of the code you've reviewed, called the baseline, and
-each review shows what changed since. Changes the agent stages or commits stay in
-the review until you decide on them. Approving a hunk adds it to the baseline.
+verdict compares the working tree with a base: the commit HEAD was on when the
+agent's turn started, plus the hunks you've approved since. Changes the agent
+stages or commits stay in the review until you decide on them. Approving a hunk
+takes it out of the review until its code changes again.
 Rejecting a hunk sends your reason to the agent, which undoes or redoes it, and the
 next review shows what it did. Comments and questions go to the agent too. A review
 never changes your files, git's index or your commits. [Reviews and the
-baseline](how-it-works.md) explains this model, and most of verdict follows from
+base](how-it-works.md) explains this model, and most of verdict follows from
 it.
 
 With the Claude Code hooks set up, verdict opens on its own when the agent finishes

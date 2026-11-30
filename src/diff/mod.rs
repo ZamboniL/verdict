@@ -4,8 +4,8 @@
 //! - [`load`] reads the changed files from git.
 //! - [`hunks`] cuts a file's two versions into hunks and marks the words that
 //!   changed in each line.
-//! - [`apply`] records the approvals in the reviewed baseline. Nothing else in git
-//!   or the working tree changes.
+//! - [`apply`] records the approvals in verdict's base. Nothing else in git or
+//!   the working tree changes.
 //! - [`feedback`] writes the message handed back to the agent.
 
 mod apply;

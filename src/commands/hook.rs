@@ -79,6 +79,9 @@ impl<'a> Hook<'a> {
 
     fn prompt_submit(&self, prompt: &str) {
         let continuing = session::load(&self.repo, self.session).is_some_and(|t| t.open);
+        if !continuing {
+            crate::base::start_turn(&self.repo);
+        }
         session::start_turn(&self.repo, self.session, self.transcript_path());
         let queued = handoff::take(&self.repo, self.session);
         // A new request that isn't the last review being delivered: what that review
@@ -157,6 +160,7 @@ impl<'a> Hook<'a> {
             o.turn_from = turn.transcript_at;
             o.turn_to = turn_to;
         });
+        crate::base::mark_pending(repo);
         let cfg = ui::ui_config();
         let choice = ui::choice(flag, &cfg);
         let mut review = review::Review::new(files, cfg.split, git::Source::Worktree);
@@ -181,9 +185,9 @@ impl<'a> Hook<'a> {
         ));
         review.prepare(repo);
         let outcome = ui::run(repo.clone(), review, ui::Mode::Hook, choice, &cfg);
-        // Whatever happened, the reviewed state is the new baseline. Feedback sends the
-        // agent back to work in the same turn, and the next Stop shows only what it
-        // changes in response; otherwise the turn is over.
+        // Whatever happened, the reviewed state is where the next Stop starts from.
+        // Feedback sends the agent back to work in the same turn, and the next Stop
+        // shows only the files it changes in response; otherwise the turn is over.
         let continues = matches!(
             &outcome,
             Ok(Some(ui::Outcome {
@@ -203,7 +207,7 @@ impl<'a> Hook<'a> {
             };
             session::save(repo, sess, &next);
             // What's left of the session's changes after the review. Files no longer
-            // in the snapshot were fully approved (staged) or reverted.
+            // in the snapshot were fully approved or reverted.
             handoff::update(repo, sess, |o| {
                 o.track(&touched, &snap);
                 o.asked = asked;

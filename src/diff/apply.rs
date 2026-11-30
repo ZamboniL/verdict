@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Recording the approvals: approved hunks go into the reviewed baseline. Nothing
-//! else changes. The working tree, git's index and HEAD are the agent's, and the
-//! rest of the review goes to it as feedback.
+//! Recording the approvals: the approved version of each file goes in verdict's
+//! base (see `base.rs`). Nothing else changes. The working tree, git's index and
+//! HEAD are the agent's, and the rest of the review goes to it as feedback.
 
 use super::{Decision, FileDiff, Hunk};
-use crate::git::{self, IndexOp};
+use crate::git::{self, Mode};
 use std::path::Path;
 
 /// `f` with the new side of the hunks `pick` chooses and the old side of the rest.
@@ -25,51 +25,51 @@ fn mix(f: &FileDiff, pick: impl Fn(&Hunk) -> bool) -> Vec<String> {
     out
 }
 
-/// What approving `f`'s approved hunks does to the baseline. Approving a renamed
-/// file's hunks approves the move: the old path leaves the baseline.
-fn ops(repo: &Path, f: &FileDiff) -> git::Result<Vec<IndexOp>> {
+/// An approved version of a file: its path and its mode and blob, or `None` when
+/// the approved version is a deletion.
+type Version = (String, Option<(Mode, String)>);
+
+/// The versions approving `f`'s approved hunks makes. Approving a renamed file's
+/// hunks approves the move: the old path is approved as deleted.
+fn versions(repo: &Path, f: &FileDiff) -> git::Result<Vec<Version>> {
     let approved = |h: &Hunk| h.decision == Decision::Approve;
     if !f.hunks.iter().any(approved) {
         return Ok(Vec::new());
     }
-    let mut ops = Vec::new();
     if !f.new_exists && f.all(Decision::Approve) {
-        ops.push(IndexOp::Remove {
-            path: f.path.clone(),
-        });
-        return Ok(ops);
+        return Ok(vec![(f.path.clone(), None)]);
     }
     let content = if f.binary {
         f.new_bytes.clone()
     } else {
         mix(f, approved).concat().into_bytes()
     };
-    ops.push(IndexOp::Set {
-        path: f.path.clone(),
-        mode: f.mode,
-        oid: git::hash_object(repo, &content)?,
-    });
+    let mut out = vec![(
+        f.path.clone(),
+        Some((f.mode, git::hash_object(repo, &content)?)),
+    )];
     if let Some(from) = &f.old_path {
-        ops.push(IndexOp::Remove { path: from.clone() });
+        out.push((from.clone(), None));
     }
-    Ok(ops)
+    Ok(out)
 }
 
-/// Add every approved hunk in `files` to the reviewed baseline, in one step that
-/// either fully happens or doesn't. Approved hunks then leave the review until
-/// their code changes again; everything else stays in it.
+/// Record every approved hunk in `files`. Approved hunks then leave the review
+/// until their code changes again; everything else stays in it. When every hunk
+/// is approved, the base moves to HEAD.
 pub fn apply(repo: &Path, files: &[FileDiff]) -> git::Result<()> {
     let mut all = Vec::new();
     for f in files {
-        all.extend(ops(repo, f)?);
+        all.extend(versions(repo, f)?);
     }
-    crate::baseline::write(repo, &all)
+    let everything = files.iter().all(|f| f.all(Decision::Approve));
+    crate::base::record(repo, all, everything)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::baseline::tests::blob;
+    use crate::base::tests::blob;
     use crate::diff::tests::{BODY, NEW, OLD, file};
     use crate::diff::*;
     use crate::testutil::{self, git};
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("t.txt")).unwrap(), NEW);
         assert!(dir.join("new.txt").exists());
         assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), index_before);
-        // The baseline has the approvals.
+        // The base has the approvals.
         assert_eq!(blob(&dir, "gone.txt"), None);
         assert_eq!(blob(&dir, "new.txt"), None);
         assert_eq!(blob(&dir, "t.txt").unwrap(), OLD.replace("b\n", "B\n"));
@@ -128,8 +128,8 @@ mod tests {
         std::fs::write(dir.join("t.txt"), OLD).unwrap();
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-qm", "init"]);
-        // Verdict's baseline is made before the agent works (the prompt hook).
-        crate::baseline::path(&dir).unwrap();
+        // Verdict's base is set before the agent works (the prompt hook).
+        crate::base::start_turn(&dir);
         // The agent edits, stages everything and adds a file, then commits part.
         std::fs::write(dir.join("t.txt"), NEW).unwrap();
         std::fs::write(dir.join("new.txt"), "fresh\n").unwrap();
@@ -150,7 +150,7 @@ mod tests {
 
     /// Review a file git converts between disk and index: `setup` configures the
     /// repo, `disk` turns stored text into what's on disk. The diff must show only
-    /// the real edits, and the baseline must get the stored form.
+    /// the real edits, and the approval must record the stored form.
     fn review_converted(name: &str, setup: impl Fn(&Path), disk: impl Fn(&str) -> String) {
         let dir = testutil::repo(name);
         setup(&dir);

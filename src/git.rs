@@ -58,7 +58,7 @@ impl Error {
 pub enum Index<'a> {
     /// The repository's own index: what `git add` stages.
     Git,
-    /// Another index file: verdict's reviewed baseline (see `baseline.rs`).
+    /// Another index file.
     File(&'a Path),
 }
 
@@ -257,6 +257,24 @@ pub fn items(repo: &Path, rev: Rev, paths: &[&str]) -> Result<HashMap<String, It
     Ok(found)
 }
 
+/// Which of `oids` the object database holds, in one git call.
+pub fn present(repo: &Path, oids: &[&str]) -> Result<std::collections::HashSet<String>> {
+    if oids.is_empty() {
+        return Ok(Default::default());
+    }
+    let input = oids.join("\n") + "\n";
+    let out = run_stdin(repo, &["cat-file", "--batch-check"], input.as_bytes())?;
+    // "<oid> <type> <size>", or "<oid> missing".
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split(' ');
+            let oid = f.next()?;
+            (f.next()? != "missing").then(|| oid.to_owned())
+        })
+        .collect())
+}
+
 /// The contents of each blob in `oids`, in order, in one git call.
 pub fn blobs(repo: &Path, oids: &[&str]) -> Result<Vec<Vec<u8>>> {
     if oids.is_empty() {
@@ -321,40 +339,11 @@ pub struct Entry {
     pub status: Status,
 }
 
-/// Files whose working-tree content differs from `index` (plus files not in it).
-pub fn changed(repo: &Path, index: Index) -> Result<Vec<Entry>> {
-    let out = run_in(
-        repo,
-        index,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-    )?;
-    let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
-    let mut entries = Vec::new();
-    while let Some(f) = fields.next() {
-        if f.len() < 4 {
-            continue;
-        }
-        let (x, y) = (f[0], f[1]);
-        let path = String::from_utf8_lossy(&f[3..]).into_owned();
-        if x == b'R' || x == b'C' {
-            fields.next(); // rename source path
-        }
-        let status = match (x, y) {
-            (b'?', b'?') => Status::Untracked,
-            (_, b'M' | b'T') => Status::Modified,
-            (_, b'D') => Status::Deleted,
-            _ => continue,
-        };
-        entries.push(Entry { path, status });
-    }
-    Ok(entries)
-}
-
 /// What a review compares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// verdict's reviewed baseline -> working tree, new files included. Approvals
-    /// are recorded in the baseline; nothing else changes.
+    /// verdict's base (see `base.rs`) -> working tree, new files included.
+    /// Approvals are recorded with the base; nothing else changes.
     Worktree,
     /// HEAD -> index. Feedback only.
     Staged,
@@ -445,7 +434,7 @@ pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
     match source {
         Source::Worktree => {
             return Err(Error::Invalid(
-                "the working tree is compared with the baseline".into(),
+                "the working tree is compared with verdict's base".into(),
             ));
         }
         Source::Staged => args.push("--cached"),
@@ -546,54 +535,6 @@ pub fn hash_files(repo: &Path, paths: &[&str], how: Hash) -> Result<Vec<String>>
     Ok(oids)
 }
 
-/// A change to one index entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum IndexOp {
-    /// Set `path` to the blob `oid`.
-    Set {
-        path: String,
-        mode: Mode,
-        oid: String,
-    },
-    /// Take `path` out of the index.
-    Remove { path: String },
-}
-
-/// Make every change in `ops` to `index` in one git call: git writes the new index
-/// only if it can make all of them.
-pub fn update_index(repo: &Path, index: Index, ops: &[IndexOp]) -> Result<()> {
-    if ops.is_empty() {
-        return Ok(());
-    }
-    // Removing an entry is mode 0 with an all-zero id as long as the repository's.
-    let zero = if ops.iter().any(|o| matches!(o, IndexOp::Remove { .. })) {
-        let fmt = run(repo, &["rev-parse", "--show-object-format"])?;
-        let len = if String::from_utf8_lossy(&fmt).trim() == "sha256" {
-            64
-        } else {
-            40
-        };
-        "0".repeat(len)
-    } else {
-        String::new()
-    };
-    let mut input = String::new();
-    for op in ops {
-        let (mode, oid, path) = match op {
-            IndexOp::Set { path, mode, oid } => (mode.as_str(), oid.as_str(), path),
-            IndexOp::Remove { path } => ("0", zero.as_str(), path),
-        };
-        input.push_str(&format!("{mode} {oid}\t{path}\0"));
-    }
-    run_stdin_in(
-        repo,
-        index,
-        &["update-index", "-z", "--index-info"],
-        input.as_bytes(),
-    )?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,7 +558,14 @@ mod tests {
             .unwrap();
         let index = dir.join(".git/index");
         let before = std::fs::read(&index).unwrap();
-        assert!(changed(&dir, Index::Git).unwrap().is_empty());
+        assert!(run(&dir, &["status", "--porcelain"]).unwrap().is_empty());
+        assert!(
+            crate::base::load(&dir)
+                .unwrap()
+                .changed(&dir)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(std::fs::read(&index).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }

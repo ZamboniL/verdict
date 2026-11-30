@@ -886,7 +886,7 @@ impl Review {
             || diff::has_line_comments(&self.files)
     }
 
-    /// Record the approvals in the reviewed baseline (unless the review is read
+    /// Record the approvals in verdict's base (unless the review is read
     /// only), and return the feedback. Project rules go in it too, for the agent to
     /// add to the rules file.
     pub fn submit(&self, repo: &Path) -> Result<Submitted, String> {

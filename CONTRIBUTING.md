@@ -52,8 +52,8 @@ when it isn't the `verdict` on your `PATH`.
 | `src/main.rs` | argument parsing, the `--help` text, dispatch to a command |
 | `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `pack.rs` (`pack`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
 | `src/git.rs` | a thin wrapper over the `git` CLI |
-| `src/baseline.rs` | the reviewed baseline (`.git/verdict/index`) that the working tree is compared with: seeding it from git's index, following HEAD, `verdict accept` |
-| `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), recording approvals in the baseline (`apply.rs`), the feedback message (`feedback.rs`) |
+| `src/base.rs` | what the working tree is compared with: the base commit (`.git/verdict/base.json`), when it moves, and the approved versions of files (`.git/verdict/approved.json`) |
+| `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), recording approvals (`apply.rs`), the feedback message (`feedback.rs`) |
 | `src/review.rs` | review state shared by both interfaces: decisions, selection, folds, line mode, submitting |
 | `src/draft.rs` | saving unsubmitted reviews and restoring them |
 | `src/session.rs` | per-session turn snapshots, and what a session's transcript says it touched |
@@ -91,7 +91,7 @@ when it isn't the `verdict` on your `PATH`.
 - Git goes through `git.rs`, which calls the `git` CLI. Don't add libgit2 or
   another git library.
 - A review never changes the user's files, git's index or HEAD. Submitting only
-  records approvals in the baseline (`.git/verdict/index`) and builds the feedback;
+  records approvals (`.git/verdict/approved.json`) and builds the feedback;
   the agent makes every change, project rules included. Keep it that way.
 - Both interfaces have to build alone. `gui` and `tui` are Cargo features, and
   people build without the window (`--no-default-features --features tui`). Put

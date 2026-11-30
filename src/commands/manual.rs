@@ -30,45 +30,6 @@ pub struct Opts {
     pub post: bool,
 }
 
-/// `verdict accept --help`.
-pub const ACCEPT_HELP: &str = "\
-verdict accept: mark changes as reviewed without reviewing them
-
-USAGE:
-  verdict accept [PATH...]
-      Take the working tree's version of every changed file under PATH (default:
-      the current directory) as reviewed. They leave the review until they change
-      again. Git's index isn't touched.
-
-verdict compares the working tree with a baseline of its own, in
-.git/verdict/index, not with git's index, so staging or committing a change
-doesn't take it out of review. Use this for changes you've checked another way,
-such as your own commits.
-";
-
-/// `verdict accept [PATH...]`: paths are relative to the current directory.
-pub fn accept(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        print!("{ACCEPT_HELP}");
-        return Ok(());
-    }
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let repo = git::toplevel(&cwd).ok_or("not inside a git repository")?;
-    let prefix = git::run(&cwd, &["rev-parse", "--show-prefix"])?;
-    let prefix = String::from_utf8_lossy(&prefix).trim().to_owned();
-    let paths: Vec<String> = if args.is_empty() {
-        vec![if prefix.is_empty() {
-            ".".into()
-        } else {
-            prefix
-        }]
-    } else {
-        args.iter().map(|a| format!("{prefix}{a}")).collect()
-    };
-    crate::baseline::accept(&repo, &paths)?;
-    Ok(())
-}
-
 /// Which session a review by hand sends its feedback to.
 #[derive(Default)]
 pub enum SessionArg {
@@ -224,6 +185,9 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
             s => eprintln!("verdict: no {} to review", s.describe()),
         }
         return Ok(());
+    }
+    if source == git::Source::Worktree {
+        crate::base::mark_pending(&repo);
     }
     let cfg = ui::ui_config();
     let choice = ui::choice(flag, &cfg);

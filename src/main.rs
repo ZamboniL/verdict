@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-mod baseline;
+mod base;
 mod brief;
 mod checks;
 mod commands;
@@ -41,9 +41,6 @@ USAGE:
                      too. On submit, approved hunks are marked reviewed; nothing in
                      your files or in git changes. The feedback is printed to stdout
                      and saved to .git/verdict-feedback.md
-  verdict accept [PATH...]
-                     Mark changes as reviewed without a review (see
-                     verdict accept --help)
   verdict --staged [PATH]
                      Review staged changes (HEAD -> index; --cached works too)
   verdict RANGE [PATH]
@@ -140,15 +137,6 @@ fn main() -> ExitCode {
         Some("setup") => return commands::setup::setup(&raw[1..]),
         Some("skill") => return commands::setup::skill(&raw[1..]),
         Some("pack") => return commands::pack::run(&raw[1..]),
-        Some("accept") => {
-            return match manual::accept(&raw[1..]) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("verdict: {e}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
         _ => {}
     }
     let mut opts = manual::Opts::default();

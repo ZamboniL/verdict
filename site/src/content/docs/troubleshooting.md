@@ -26,10 +26,10 @@ Go through these in order:
 ## The review is empty, or a change is missing
 
 - A plain `verdict` only shows changes you haven't reviewed. A change you
-  approved, or marked reviewed with `verdict accept`, stays out until it changes
-  again. Changes that were staged before verdict first ran in the repository
-  count as reviewed too. `verdict --staged` reviews everything staged. See
-  [Reviews and the baseline](how-it-works.md).
+  approved stays out until it changes again. Commits made before the current
+  turn started count as reviewed when the last review approved everything.
+  `verdict --staged` reviews everything staged, and `verdict HEAD~3..` reviews
+  recent commits. See [Reviews and the base](how-it-works.md).
 - After a Claude Code session, `verdict` only shows the files that session
   changed. `verdict --no-session` shows every change.
 - `-- PATH...` only shows files under those paths, relative to the current

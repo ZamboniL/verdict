@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// Load the files changed in `source`, restricted to `only` (repo-relative paths)
-/// when given. For the working tree, the old side is verdict's reviewed baseline
-/// and the new side is read from disk; otherwise both sides are read from git.
+/// when given. For the working tree, the old side is verdict's base (the approved
+/// version of a file, else the base commit's) and the new side is read from disk;
+/// otherwise both sides are read from git.
 pub fn load(
     repo: &Path,
     source: &git::Source,
@@ -18,12 +19,12 @@ pub fn load(
 ) -> git::Result<Vec<FileDiff>> {
     let worktree = *source == git::Source::Worktree;
     let base = if worktree {
-        Some(crate::baseline::path(repo)?)
+        Some(crate::base::load(repo)?)
     } else {
         None
     };
     let (old_rev, new_rev) = match (&base, source.revs()) {
-        (Some(b), _) => (Rev::Index(Index::File(b)), Rev::Index(Index::File(b))),
+        (Some(_), _) => (Rev::Tree("HEAD"), Rev::Tree("HEAD")),
         (None, Some(r)) => r,
         (None, None) => {
             return Err(git::Error::Invalid(format!(
@@ -33,7 +34,7 @@ pub fn load(
         }
     };
     let changed = match &base {
-        Some(b) => git::changed(repo, Index::File(b))?,
+        Some(b) => b.changed(repo)?,
         None => git::changed_in(repo, source)?,
     };
     let entries: Vec<git::Entry> = changed
@@ -49,17 +50,21 @@ pub fn load(
     };
     // Added files have no old side and deleted files no new side. The working
     // tree's side is read from disk instead.
-    let old_items = git::items(repo, old_rev, &paths(Status::Untracked))?;
+    let old_items = match &base {
+        Some(b) => b.items(repo, &paths(Status::Untracked))?,
+        None => git::items(repo, old_rev, &paths(Status::Untracked))?,
+    };
     let new_items = if worktree {
         Default::default()
     } else {
         git::items(repo, new_rev, &paths(Status::Deleted))?
     };
     let missing = |rev: Rev, p: &str| {
-        let rev = match rev {
-            Rev::Index(Index::Git) => "the index",
-            Rev::Index(Index::File(_)) => "the reviewed baseline",
-            Rev::Tree(t) => t,
+        let rev = match (rev, &base) {
+            (_, Some(b)) => b.describe(),
+            (Rev::Index(Index::Git), _) => "the index".into(),
+            (Rev::Index(Index::File(_)), _) => "an index file".into(),
+            (Rev::Tree(t), _) => t.to_owned(),
         };
         git::Error::Invalid(format!("{p}: not in {rev}"))
     };
@@ -82,7 +87,7 @@ pub fn load(
             {
                 continue; // symlinks & submodules: out of scope
             }
-            // A tracked file keeps its mode from the baseline; a new one gets it from disk.
+            // A tracked file keeps its mode from the base; a new one gets it from disk.
             let mode = old.map_or_else(|| disk_mode(meta.as_ref()), |i| i.mode);
             (meta.map(|_| New::Disk), mode)
         } else {
@@ -429,7 +434,7 @@ mod tests {
         let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
         files[1].hunks[0].decision = Decision::Approve;
         apply(&dir, &files).unwrap();
-        use crate::baseline::tests::blob;
+        use crate::base::tests::blob;
         assert_eq!(blob(&dir, "old.txt"), None);
         assert_eq!(
             blob(&dir, "sub/new.txt").unwrap(),

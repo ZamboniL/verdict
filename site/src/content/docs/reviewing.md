@@ -27,7 +27,7 @@ instead. Noise is still folded then.
 
 Pressing the key of the decision a hunk already has clears it. A hunk you leave
 undecided stays under review, and shows up again in the next review. [Reviews and
-the baseline](how-it-works.md#what-submitting-does) explains what each decision
+the base](how-it-works.md#what-submitting-does) explains what each decision
 records.
 
 A reason for a rejection is optional. Without one, the agent is told to reconsider

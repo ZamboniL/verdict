@@ -70,7 +70,7 @@ way.
    ```
 
    Nothing changed. A review never touches your files or git's index. verdict
-   recorded your approval of `Cargo.toml` in its own baseline, so the next
+   recorded your approval of `Cargo.toml` in its own record, so the next
    `verdict` won't show it again. The `println!` line and the refill rule are
    still in `src/limiter.rs`, waiting for the agent: it removes the line you
    rejected and answers your question.
