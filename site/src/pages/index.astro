@@ -68,7 +68,7 @@ const commands = [
 	<section class="index-section" aria-label="How Verdict works">
 		<div class="wrap">
 			<div class="index-list">
-				<div class="index-row">
+				<div class="index-row" data-reveal>
 					<div class="index-label">
 						<span class="index-num">01 · Base commit</span>
 						<h2>Commits can't dodge review.</h2>
@@ -87,7 +87,7 @@ const commands = [
 					</div>
 				</div>
 
-				<div class="index-row">
+				<div class="index-row" data-reveal>
 					<div class="index-label">
 						<span class="index-num">02 · Transcript audit</span>
 						<h2>Know if the diff was actually tested.</h2>
@@ -108,7 +108,7 @@ const commands = [
 					</div>
 				</div>
 
-				<div class="index-row">
+				<div class="index-row" data-reveal>
 					<div class="index-label">
 						<span class="index-num">03 · Private risk flags</span>
 						<h2>Red flags stay between you and the diff.</h2>
@@ -126,7 +126,7 @@ const commands = [
 					</div>
 				</div>
 
-				<div class="index-row">
+				<div class="index-row" data-reveal>
 					<div class="index-label">
 						<span class="index-num">04 · Multi-round memory</span>
 						<h2>Follow-ups stick. Rules graduate.</h2>
@@ -147,7 +147,7 @@ const commands = [
 					</div>
 				</div>
 
-				<div class="index-row">
+				<div class="index-row" data-reveal>
 					<div class="index-label">
 						<span class="index-num">05 · One binary</span>
 						<h2>Window, SSH terminal, PRs, and Jujutsu.</h2>
@@ -181,12 +181,12 @@ const commands = [
 	<!-- Honest Field Notes (replaces generic checkmark comparison table) -->
 	<section class="notes-section">
 		<div class="wrap">
-			<div class="notes-head">
+			<div class="notes-head" data-reveal>
 				<span class="index-num">Field notes</span>
 				<h2>How Verdict fits beside existing tools.</h2>
 			</div>
 			<div class="notes-grid">
-				<div class="note-col">
+				<div class="note-col" data-reveal style="--i: 1">
 					<h3>Standalone with any agent</h3>
 					<p>
 						Not using Claude Code? Run <code>verdict</code> in any repository with Cursor, Codex,
@@ -194,7 +194,7 @@ const commands = [
 						paste or pipe.
 					</p>
 				</div>
-				<div class="note-col">
+				<div class="note-col" data-reveal style="--i: 2">
 					<h3>Beyond a diff pager</h3>
 					<p>
 						<code>delta</code> and <code>difftastic</code> make diffs pleasant to read, but have no
@@ -202,7 +202,7 @@ const commands = [
 						feedback back is still manual.
 					</p>
 				</div>
-				<div class="note-col">
+				<div class="note-col" data-reveal style="--i: 3">
 					<h3>Compatible with Hunk</h3>
 					<p>
 						Verdict reads Hunk's agent-note format directly, while adding automatic Claude Code
@@ -211,14 +211,14 @@ const commands = [
 					</p>
 				</div>
 			</div>
-			<a class="more" href={docs('other-tools')}>Using Verdict with other tools →</a>
+			<a class="more" href={docs('other-tools')} data-reveal>Using Verdict with other tools →</a>
 		</div>
 	</section>
 
 	<!-- Bottom Install Strip -->
 	<section class="final">
 		<div class="wrap final-grid">
-			<div class="final-text">
+			<div class="final-text" data-reveal>
 				<h2>Install and wire up Claude Code.</h2>
 				<p>
 					<code>verdict setup</code> asks your preferred interface, theme, and checks, then installs
@@ -229,7 +229,7 @@ const commands = [
 					<a class="btn btn-ghost" href={`${repo}/releases`}>Download binary</a>
 				</div>
 			</div>
-			<div class="final-cmd">
+			<div class="final-cmd" data-reveal style="--i: 1">
 				<CopyCommand
 					lines={['cargo install --git https://github.com/ZamboniL/verdict', 'verdict setup']}
 					comments={['', '']}
@@ -283,4 +283,37 @@ const commands = [
 		});
 		reduced.addEventListener('change', schedule);
 	}
+
+	// Fade sections up as they scroll into view. The hidden starting state only
+	// applies with scripting on (see site.css), so the page never stays blank.
+	const reveals = document.querySelectorAll<HTMLElement>('[data-reveal]');
+	if (!('IntersectionObserver' in window) || reduced.matches) {
+		reveals.forEach((el) => el.classList.add('is-in'));
+	} else {
+		const io = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					if (!entry.isIntersecting) continue;
+					entry.target.classList.add('is-in');
+					io.unobserve(entry.target);
+				}
+			},
+			{ rootMargin: '0px 0px -8% 0px', threshold: 0.12 },
+		);
+		reveals.forEach((el) => io.observe(el));
+	}
+
+	// Wrap the trailing arrow of each "more" link so it can nudge on hover.
+	document.querySelectorAll<HTMLAnchorElement>('a.more').forEach((link) => {
+		const last = link.lastChild;
+		if (!last || last.nodeType !== Node.TEXT_NODE) return;
+		const text = (last.textContent ?? '').trimEnd();
+		if (!text.endsWith('→')) return;
+		last.textContent = text.slice(0, -1);
+		const arrow = document.createElement('span');
+		arrow.className = 'more-arrow';
+		arrow.setAttribute('aria-hidden', 'true');
+		arrow.textContent = '→';
+		link.append(arrow);
+	});
 </script>
