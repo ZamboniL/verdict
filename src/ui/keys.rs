@@ -226,7 +226,7 @@ pub const HELP: &[HelpRow] = {
             "write or change the note for the hunk or file",
             Tui,
         ),
-        row("m", "general message to the agent", Tui),
+        row("m", "general message to the agent", Both),
         row(
             "t",
             "the turn: what you asked, what the agent ran and said",
@@ -257,7 +257,7 @@ pub const HELP: &[HelpRow] = {
         row("S", "submit: apply and send the review (asks first)", Tui),
         row("Ctrl+S, Ctrl+Enter", "submit without asking", Both),
         row("q, Ctrl+C", "quit without applying anything", Tui),
-        row("Esc", "leave a text box", Gui),
+        row("Esc", "leave a text box, close a drawer or Turn tab", Gui),
     ]
 };
 

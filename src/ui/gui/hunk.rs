@@ -292,14 +292,16 @@ fn hunk_header(
     .rect
 }
 
-/// Optional function/heading context git places after the closing `@@`.
+/// Function/heading context git places after the closing `@@`, or the plain
+/// label of a placeholder hunk (`"mode changed"`, `"binary file"`, etc.).
 fn hunk_context(header: &str) -> &str {
-    if let Some(rest) = header.strip_prefix("@@")
-        && let Some(end) = rest.find("@@")
-    {
-        return header[2 + end + 2..].trim();
+    if let Some(rest) = header.strip_prefix("@@") {
+        if let Some(end) = rest.find("@@") {
+            return header[2 + end + 2..].trim();
+        }
+        return "";
     }
-    ""
+    header.trim()
 }
 
 /// Single-line collapsible strip for agent notes, risk flags, and prior feedback.
@@ -606,4 +608,17 @@ pub(super) fn fold_arrow(ui: &mut egui::Ui, collapsed: bool, pal: &Palette) -> e
     arrow
         .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hunk_context;
+
+    #[test]
+    fn hunk_context_extracts_tail_and_preserves_placeholders() {
+        assert_eq!(hunk_context("@@ -10,5 +10,6 @@ fn refill()"), "fn refill()");
+        assert_eq!(hunk_context("@@ -10,5 +10,6 @@"), "");
+        assert_eq!(hunk_context("mode changed"), "mode changed");
+        assert_eq!(hunk_context("binary file"), "binary file");
+    }
 }
