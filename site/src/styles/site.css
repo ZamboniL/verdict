@@ -2687,8 +2687,10 @@ h3 {
 	.hero {
 		padding: 40px 0 48px;
 	}
+	/* Sides only: the footer and other wraps keep their own top and bottom padding */
 	.wrap {
-		padding: 0 16px;
+		padding-left: 16px;
+		padding-right: 16px;
 	}
 }
 
