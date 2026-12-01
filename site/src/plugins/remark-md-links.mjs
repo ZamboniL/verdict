@@ -1,6 +1,6 @@
 // Lets the doc pages link to each other the way they read on GitHub, by file
 // name: [Keys](keys.md) or [UI](configuration.md#ui). At build time each link
-// becomes the page's URL on the site, so `keys.md` turns into `/verdict/docs/keys/`.
+// becomes the page's URL on the site, so `keys.md` turns into `/docs/keys/`.
 import { visit } from 'unist-util-visit';
 
 const MD_LINK = /^(?:\.\/)?([\w-]+)\.md(#.*)?$/;

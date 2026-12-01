@@ -3,7 +3,7 @@
 Bug reports, fixes, docs and new features are all welcome. This file is for
 contributors: how to report a problem, how the code is laid out, the rules that
 keep it that way, and what a pull request needs. How to use verdict is in the
-[docs](https://zambonil.github.io/verdict/docs/).
+[docs](https://verdict-two-peach.vercel.app/docs/).
 
 ## Reporting a bug
 
@@ -234,12 +234,11 @@ You need Node.js 22.23 or later and pnpm. To preview the site with live reload:
 ```sh
 cd site
 pnpm install
-pnpm dev                 # http://localhost:4321/verdict/
+pnpm dev                 # http://localhost:4321/
 ```
 
 `pnpm build` writes the static site to `site/dist/` and fails on a broken
-internal link or anchor. The pages workflow builds and publishes the site when
-`site/` changes.
+internal link or anchor. Vercel builds and publishes the site from `site/`.
 
 ## Releasing
 

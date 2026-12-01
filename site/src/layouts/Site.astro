@@ -42,14 +42,14 @@ const docs = (page = '') => `${base}/docs/${page ? `${page}/` : ''}`;
 	</head>
 	<body>
 		<header class="nav">
-			<div class="wrap nav-in">
+			<div class="wrap wrap-hero nav-in">
 				<a class="brand" href={`${base}/`}>
 					<span class="wordmark">Verdict</span>
 				</a>
 				<nav class="nav-links" aria-label="Site">
 					<a href={docs()}>Docs</a>
 					<a href={docs('quick-start')}>Quick start</a>
-					<a href={docs('cli')}>Reference</a>
+					<a href={docs('cli')}>CLI</a>
 					<a href={`${repo}/releases`}>Releases</a>
 				</nav>
 				<div class="nav-right">
@@ -61,13 +61,14 @@ const docs = (page = '') => `${base}/docs/${page ? `${page}/` : ''}`;
 							></path></svg
 						>
 					</a>
-					<a class="btn btn-solid btn-sm" href={docs('install')}>Get started</a>
+					<a class="btn btn-solid btn-sm" href={docs('install')}>Install</a>
 				</div>
 			</div>
 			<div class="nav-hairline" aria-hidden="true">
 				<span class="seg-green"></span>
-				<span class="seg-amber"></span>
 				<span class="seg-red"></span>
+				<span class="seg-amber"></span>
+				<span class="seg-rest"></span>
 			</div>
 		</header>
 
@@ -81,15 +82,15 @@ const docs = (page = '') => `${base}/docs/${page ? `${page}/` : ''}`;
 					<a class="brand" href={`${base}/`}>
 						<span class="wordmark">Verdict</span>
 					</a>
-					<p>Free software under the GNU GPL v3 or later.</p>
+					<p>Free software under the GNU GPL v3 or later. Written in Rust.</p>
 				</div>
 				<div class="footer-cols">
 					<div>
 						<h4>Get started</h4>
 						<a href={docs('install')}>Install</a>
 						<a href={docs('quick-start')}>Your first review</a>
-						<a href={docs('claude-code')}>Set up Claude Code</a>
-						<a href={docs('how-it-works')}>How it works</a>
+						<a href={docs('claude-code')}>Claude Code hooks</a>
+						<a href={docs('how-it-works')}>Reviews and the base</a>
 					</div>
 					<div>
 						<h4>Reference</h4>

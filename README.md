@@ -18,7 +18,7 @@ next instruction. It runs as a native window or in your terminal.
 Download the archive for your system from the
 [releases page](https://github.com/ZamboniL/verdict/releases), unpack it, and put
 `verdict` on your `PATH`. To build it from source instead, see
-[Install](https://zambonil.github.io/verdict/docs/install/#build-from-source).
+[Install](https://verdict-two-peach.vercel.app/docs/install/#build-from-source).
 
 Then set it up:
 
@@ -35,19 +35,19 @@ hand.
 
 ## Documentation
 
-The [documentation](https://zambonil.github.io/verdict/docs/) has everything
+The [documentation](https://verdict-two-peach.vercel.app/docs/) has everything
 else:
 
-- [Install](https://zambonil.github.io/verdict/docs/install/), including
+- [Install](https://verdict-two-peach.vercel.app/docs/install/), including
   platform notes for Linux, WSL2, macOS and Windows
-- [Your first review](https://zambonil.github.io/verdict/docs/quick-start/)
-- [Set up Claude Code](https://zambonil.github.io/verdict/docs/claude-code/)
-- [Reviewing a change](https://zambonil.github.io/verdict/docs/reviewing/)
-  and the [keys](https://zambonil.github.io/verdict/docs/keys/)
-- [Configuration](https://zambonil.github.io/verdict/docs/configuration/)
-  and [plugins](https://zambonil.github.io/verdict/docs/plugins/)
-- [Command line](https://zambonil.github.io/verdict/docs/cli/)
-- [Troubleshooting](https://zambonil.github.io/verdict/docs/troubleshooting/)
+- [Your first review](https://verdict-two-peach.vercel.app/docs/quick-start/)
+- [Set up Claude Code](https://verdict-two-peach.vercel.app/docs/claude-code/)
+- [Reviewing a change](https://verdict-two-peach.vercel.app/docs/reviewing/)
+  and the [keys](https://verdict-two-peach.vercel.app/docs/keys/)
+- [Configuration](https://verdict-two-peach.vercel.app/docs/configuration/)
+  and [plugins](https://verdict-two-peach.vercel.app/docs/plugins/)
+- [Command line](https://verdict-two-peach.vercel.app/docs/cli/)
+- [Troubleshooting](https://verdict-two-peach.vercel.app/docs/troubleshooting/)
 
 The docs' source is in [`site/src/content/docs`](site/src/content/docs), part of the Astro site in [`site/`](site).
 
