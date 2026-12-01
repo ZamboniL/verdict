@@ -38,6 +38,51 @@ impl ThemeKind {
             Self::StoneLight => Some("light-plus".into()),
         }
     }
+
+    /// The theme picked last time, from `window.json` in the config dir.
+    pub(super) fn load() -> Self {
+        load_theme(&window_state_path())
+    }
+
+    /// Remember this theme for the next window. Failing to write only means the
+    /// next window opens in the default theme, so errors are ignored.
+    pub(super) fn save(self) {
+        let _ = save_theme(&window_state_path(), self);
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Graphite => "dark",
+            Self::StoneLight => "light",
+        }
+    }
+}
+
+/// `window.json` in the config dir: what the window remembers between reviews.
+fn window_state_path() -> std::path::PathBuf {
+    crate::highlight::config_dir().join("window.json")
+}
+
+fn load_theme(path: &std::path::Path) -> ThemeKind {
+    let theme = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("theme")?.as_str().map(str::to_owned));
+    match theme.as_deref() {
+        Some("light") => ThemeKind::StoneLight,
+        _ => ThemeKind::Graphite,
+    }
+}
+
+/// Set `theme` in `path`, keeping any other keys the file has.
+fn save_theme(path: &std::path::Path, theme: ThemeKind) -> std::io::Result<()> {
+    let mut state = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&t).ok())
+        .unwrap_or_default();
+    state.insert("theme".into(), theme.name().into());
+    let text = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
+    crate::store::write_atomic(path, text + "\n")
 }
 
 /// Every surface, hairline, text and signal color for one theme.
@@ -429,4 +474,39 @@ pub(super) fn setup_style(ctx: &egui::Context, pal: Palette) {
         s.spacing.scroll.floating = true;
         s.spacing.scroll.bar_width = 7.0;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil;
+
+    #[test]
+    fn remembers_the_theme_and_keeps_other_keys() {
+        let dir = testutil::temp_dir("window-theme");
+        let p = dir.join("window.json");
+        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&p, r#"{"other": 1}"#).unwrap();
+        save_theme(&p, ThemeKind::StoneLight).unwrap();
+        assert_eq!(load_theme(&p), ThemeKind::StoneLight);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["other"], 1);
+        save_theme(&p, ThemeKind::Graphite).unwrap();
+        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_state_falls_back_to_graphite() {
+        let dir = testutil::temp_dir("window-theme-bad");
+        let p = dir.join("window.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&p, "not json").unwrap();
+        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        std::fs::write(&p, r#"{"theme": "sepia"}"#).unwrap();
+        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

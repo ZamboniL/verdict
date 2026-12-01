@@ -98,8 +98,10 @@ To start in the split view, set `layout = "split"` in
 window or terminal is wide enough.
 
 In the window, the sun/moon button in the top bar switches between the dark
-**Graphite** theme and the light **Stone Light** theme, switching syntax
-highlighting to match.
+**Graphite** theme and the light **Stone Light** theme, and the syntax
+highlighting changes to match. The next window opens in the theme you picked
+last. verdict keeps that choice in `window.json` in the
+[config directory](configuration.md). Delete the file to go back to Graphite.
 
 ## Messages and rules
 

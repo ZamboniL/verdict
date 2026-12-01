@@ -60,6 +60,12 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let frame = chrome::Frame::pick();
+    // Scripted screenshots always use the default theme, so they look the same.
+    let theme = if capture.is_some() {
+        ThemeKind::default()
+    } else {
+        ThemeKind::load()
+    };
     let opts = eframe::NativeOptions {
         viewport: frame.viewport(
             egui::ViewportBuilder::default()
@@ -76,7 +82,6 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         "verdict",
         opts,
         Box::new(move |cc| {
-            let theme = ThemeKind::default();
             setup_fonts(&cc.egui_ctx);
             setup_style(&cc.egui_ctx, theme.palette());
             let mut review = review;
@@ -183,9 +188,13 @@ impl Focus {
 
 impl App {
     /// Switch between Graphite (dark) and Stone Light (light), updating egui
-    /// visuals and re-highlighting files with a matching syntax theme.
+    /// visuals and re-highlighting files with a matching syntax theme. The next
+    /// window opens in the theme picked here.
     pub(super) fn toggle_theme(&mut self, ctx: &egui::Context) {
         self.theme = self.theme.toggle();
+        if self.capture.is_none() {
+            self.theme.save();
+        }
         setup_style(ctx, self.theme.palette());
         for f in &mut self.r.files {
             f.hl = None;
