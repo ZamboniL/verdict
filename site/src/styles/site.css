@@ -714,37 +714,6 @@ h3 {
 	display: block;
 }
 
-.wb-toggle-btn {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	height: 28px;
-	padding: 0 9px;
-	border: 1px solid var(--border);
-	border-radius: 6px;
-	background: transparent;
-	color: var(--muted);
-	font: 400 12px var(--font-sans);
-	white-space: nowrap;
-	flex-shrink: 0;
-	cursor: pointer;
-	transition:
-		background 0.14s,
-		border-color 0.14s,
-		color 0.14s;
-}
-
-.wb-toggle-btn:hover {
-	background: var(--subtle);
-	border-color: var(--faint);
-	color: var(--fg);
-}
-
-.wb-key-hint {
-	color: var(--faint);
-	font: 300 10.5px var(--font-mono);
-}
-
 .wb-send-btn {
 	height: 28px;
 	padding: 0 12px;

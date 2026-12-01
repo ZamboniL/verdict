@@ -83,12 +83,6 @@ impl App {
                     self.toggle_theme(&ctx);
                 }
 
-                if self.tab == Tab::Turn
-                    && toggle_button(ui, "Back to diff", Some("t"), false, true, pal).clicked()
-                {
-                    self.tab = Tab::Review;
-                }
-
                 if icon_button(
                     ui,
                     Icon::Skip,

@@ -98,15 +98,6 @@ import heroShot from '../assets/hero-workbench.png';
 
 							<button
 								type="button"
-								class="wb-toggle-btn is-hidden"
-								data-wb-gui-only-turn
-								data-wb-tab="review"
-							>
-								<span>Back to diff</span><span class="wb-key-hint">t</span>
-							</button>
-
-							<button
-								type="button"
 								class="wb-icon-btn wb-theme-btn"
 								data-wb-theme-toggle
 								title="Switch between Graphite and Stone Light theme"
@@ -1317,9 +1308,6 @@ import heroShot from '../assets/hero-workbench.png';
 				const on = b.dataset.wbTab === tab;
 				b.classList.toggle('is-active', on);
 				b.setAttribute('aria-selected', String(on));
-			});
-			root!.querySelectorAll<HTMLElement>('[data-wb-gui-only-turn]').forEach((el) => {
-				el.classList.toggle('is-hidden', tab !== 'turn');
 			});
 
 			// Split & Full state
