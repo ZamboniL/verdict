@@ -34,6 +34,7 @@ const { lines, comments = [] } = Astro.props;
 		display: inline-flex;
 		align-items: center;
 		max-width: 100%;
+		min-width: 0;
 		margin: 0 auto;
 		border: 1px solid var(--border);
 		border-radius: 7px;
@@ -42,6 +43,8 @@ const { lines, comments = [] } = Astro.props;
 	}
 	pre {
 		margin: 0;
+		min-width: 0;
+		max-width: 100%;
 		padding: 0.85rem 3.25rem 0.85rem 1.05rem;
 		overflow-x: auto;
 		font: 0.82rem/1.7 var(--font-mono);

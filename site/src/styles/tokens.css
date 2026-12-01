@@ -16,6 +16,8 @@
 	--border: #242936;
 	--border-soft: #1c202a;
 	--gutter: #12151b;
+	--gap: #101319;
+	--empty: #0e1015;
 
 	--fg: #e5e8ef;
 	--muted: #8f97a8;
@@ -25,10 +27,14 @@
 	--ink-bg: #e8ebf2;
 	--ink-fg: #0f1116;
 
-	/* Diff tints */
+	/* Diff tints (mirrored from src/ui/gui/theme.rs Palette::GRAPHITE) */
 	--add-bg: #142621;
+	--add-gutter: #173128;
+	--add-ln: #389267;
 	--add-emph: #1f4c3a;
 	--del-bg: #2a181e;
+	--del-gutter: #371d24;
+	--del-ln: #a44d58;
 	--del-emph: #5d2632;
 
 	/* Restrained semantic signals */
@@ -63,6 +69,8 @@
 	--border: #e4e1d7;
 	--border-soft: #efece4;
 	--gutter: #faf9f6;
+	--gap: #f6f5f0;
+	--empty: #f4f2ec;
 
 	--fg: #1c1b18;
 	--muted: #5c574f;
@@ -72,8 +80,12 @@
 	--ink-fg: #ffffff;
 
 	--add-bg: #eef9f2;
+	--add-gutter: #ddf3e5;
+	--add-ln: #5fa47d;
 	--add-emph: #bce8cc;
 	--del-bg: #fdf1f0;
+	--del-gutter: #fae1df;
+	--del-ln: #d97c73;
 	--del-emph: #f4c2be;
 
 	--green: #1f7a4c;

@@ -1,0 +1,1811 @@
+---
+// Interactive Verdict preview faithfully reproducing both the running native
+// eframe window (Graphite / Stone Light) and the ratatui terminal interface
+// from a single shared review state, using the ratelimit demo fixture.
+// On mobile (<= 720px), displays a crisp screenshot of the running native app.
+import { Image } from 'astro:assets';
+import heroShot from '../assets/hero-workbench.png';
+---
+
+<div class="wb-mobile-shot">
+	<div class="wb-mobile-frame">
+		<Image
+			src={heroShot}
+			alt="Verdict native window reviewing ratelimit changes in Cargo.toml and src/limiter.rs"
+			widths={[480, 760, 1200]}
+			sizes="(max-width: 720px) calc(100vw - 32px), 1px"
+			loading="eager"
+			decoding="async"
+		/>
+	</div>
+	<p class="wb-mobile-cap">Interactive preview available on larger screens.</p>
+</div>
+
+<div class="wb-wrap" data-workbench>
+	<div class="wb-toolbar">
+		<div class="wb-mode-switch" role="tablist" aria-label="Interface view" data-wb-mode-switch>
+			<span class="wb-mode-slider" aria-hidden="true" data-wb-mode-slider></span>
+			<button
+				type="button"
+				role="tab"
+				aria-selected="true"
+				class="wb-mode-btn is-active"
+				data-wb-mode="gui"
+			>
+				Native window
+			</button>
+			<button
+				type="button"
+				role="tab"
+				aria-selected="false"
+				class="wb-mode-btn"
+				data-wb-mode="tui"
+			>
+				Terminal (TUI)
+			</button>
+		</div>
+		<p class="wb-hint">
+			Try it — click hunks or press <kbd>a</kbd> <kbd>r</kbd> <kbd>c</kbd> <kbd>w</kbd> <kbd>s</kbd> <kbd>t</kbd>
+		</p>
+	</div>
+
+	<div class="wb-frame" tabindex="0" aria-label="Interactive Verdict review preview">
+		<div class="wb-stage">
+			<!-- ===================== NATIVE WINDOW (eframe GUI) ===================== -->
+			<div class="wb-pane wb-gui is-active" data-wb-gui>
+				<div class="wb-topbar-wrap">
+					<div class="wb-topbar">
+						<div class="wb-topbar-left">
+							<span class="wordmark">Verdict</span>
+							<span class="wb-slash">/</span>
+							<span class="wb-repo">ratelimit</span>
+						</div>
+
+						<div class="wb-view-tabs" role="tablist" aria-label="Review and Turn views">
+							<button
+								type="button"
+								role="tab"
+								aria-selected="true"
+								class="wb-tab is-active"
+								data-wb-tab="review"
+							>
+								<span>Review</span><span class="wb-tab-count" data-wb-count>2/3</span>
+							</button>
+							<button
+								type="button"
+								role="tab"
+								aria-selected="false"
+								class="wb-tab"
+								data-wb-tab="turn"
+							>
+								<span>Turn</span><span class="wb-dot wb-dot-amber" aria-hidden="true"></span>
+							</button>
+						</div>
+
+						<div class="wb-topbar-right">
+							<button
+								type="button"
+								class="wb-icon-btn"
+								title="Skip: reset this preview review"
+								aria-label="Skip review"
+								data-wb-reset
+							>
+								<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<polygon points="3.5,3.5 10,8 3.5,12.5"></polygon>
+									<line x1="12.5" y1="3.5" x2="12.5" y2="12.5"></line>
+								</svg>
+							</button>
+
+							<button
+								type="button"
+								class="wb-toggle-btn is-hidden"
+								data-wb-gui-only-turn
+								data-wb-tab="review"
+							>
+								<span>Back to diff</span><span class="wb-key-hint">t</span>
+							</button>
+
+							<button
+								type="button"
+								class="wb-icon-btn wb-theme-btn"
+								data-wb-theme-toggle
+								title="Switch between Graphite and Stone Light theme"
+								aria-label="Switch theme"
+							>
+								<svg class="i-sun" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+									<circle cx="8" cy="8" r="2.8"></circle>
+									<path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M12.4 3.6l-1.2 1.2M4.8 11.2l-1.2 1.2"></path>
+								</svg>
+								<svg class="i-moon" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+									<path d="M13.5 9.6A5.6 5.6 0 1 1 6.4 2.5a4.6 4.6 0 0 0 7.1 7.1z"></path>
+								</svg>
+							</button>
+
+							<button type="button" class="wb-send-btn" data-wb-send title="Send your feedback to the agent (S)">
+								Send review
+							</button>
+
+							<span class="wb-win-btns" aria-hidden="true">
+								<span class="wb-win-btn">
+									<svg viewBox="0 0 12 12" width="10" height="10" stroke="currentColor" stroke-width="1.2"><line x1="1.5" y1="6" x2="10.5" y2="6"></line></svg>
+								</span>
+								<span class="wb-win-btn">
+									<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.5" y="1.5" width="9" height="9" rx="1"></rect></svg>
+								</span>
+								<span class="wb-win-btn wb-win-close">
+									<svg viewBox="0 0 12 12" width="10" height="10" stroke="currentColor" stroke-width="1.2"><line x1="1.5" y1="1.5" x2="10.5" y2="10.5"></line><line x1="1.5" y1="10.5" x2="10.5" y2="1.5"></line></svg>
+								</span>
+							</span>
+						</div>
+					</div>
+
+					<div class="wb-hairline" aria-hidden="true">
+						<span class="wb-hl-green" data-wb-hl-green style="width: 33.3%"></span>
+						<span class="wb-hl-amber" data-wb-hl-amber style="width: 0%"></span>
+						<span class="wb-hl-red" data-wb-hl-red style="width: 33.3%"></span>
+						<span class="wb-hl-violet" data-wb-hl-violet style="width: 0%"></span>
+					</div>
+				</div>
+
+				<!-- GUI Review View (left file rail + continuous scrollable diff stream) -->
+				<div class="wb-body" data-wb-gui-review>
+					<aside class="wb-rail" aria-label="Changed files">
+						<div class="wb-rail-head">
+							<span>FILES (2)</span>
+							<span data-wb-count>2/3</span>
+						</div>
+
+						<div class="wb-rail-list">
+							<button type="button" class="wb-file" data-wb-file="cargo">
+								<span class="wb-file-top">
+									<span class="wb-file-name">Cargo.toml</span>
+									<span class="wb-pips">
+										<span class="wb-warn" title="Medium risk: dependencies changed">
+											<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+												<polygon points="8,2.5 14,13 2,13"></polygon>
+												<line x1="8" y1="6.5" x2="8" y2="9.5"></line>
+												<circle cx="8" cy="11.3" r="0.85" fill="currentColor" stroke="none"></circle>
+											</svg>
+										</span>
+										<span class="wb-pip is-approve" data-wb-pip="0"></span>
+									</span>
+								</span>
+								<span class="wb-file-sub">
+									<span>./</span>
+									<span>+1</span>
+								</span>
+							</button>
+
+							<button type="button" class="wb-file is-active" data-wb-file="limiter">
+								<span class="wb-file-top">
+									<span class="wb-file-name">limiter.rs</span>
+									<span class="wb-pips">
+										<span class="wb-pip is-reject" data-wb-pip="1"></span>
+										<span class="wb-pip" data-wb-pip="2"></span>
+									</span>
+								</span>
+								<span class="wb-file-sub">
+									<span>src</span>
+									<span>+5 −2</span>
+								</span>
+							</button>
+						</div>
+
+						<div class="wb-rail-foot">
+							<button type="button" class="wb-approve-pending" data-wb-approve-pending title="Approve every undecided hunk">
+								<span>Approve pending</span>
+								<span class="wb-pending-num" data-wb-pending-count>1</span>
+							</button>
+						</div>
+					</aside>
+
+					<div class="wb-main" data-wb-gui-scroll>
+						<div class="wb-stream" data-wb-gui-stream>
+							<!-- File 0: Cargo.toml -->
+							<section class="wb-file-sec" data-wb-file-sec="cargo">
+								<div class="wb-file-header">
+									<div class="wb-file-row">
+										<button type="button" class="wb-file-path" data-wb-fold-btn="cargo" title="Fold or unfold file (Space)">
+											<span class="wb-fold" data-wb-fold-icon="cargo">▾</span>
+											<strong>Cargo.toml</strong>
+										</button>
+										<span class="wb-stat-add">+1</span>
+										<span class="wb-lang">toml</span>
+										<span class="wb-risk-pill" title="Medium risk: dependencies changed">
+											<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+												<polygon points="8,2.5 14,13 2,13"></polygon>
+												<line x1="8" y1="6.5" x2="8" y2="9.5"></line>
+												<circle cx="8" cy="11.3" r="0.85" fill="currentColor" stroke="none"></circle>
+											</svg>
+											<span>1</span>
+										</span>
+
+										<div class="wb-file-actions">
+											<button type="button" class="wb-link-act" data-wb-full="cargo">Full file</button>
+											<span class="wb-act-sep">·</span>
+											<button type="button" class="wb-link-act" data-wb-approve-file="cargo">Approve file</button>
+											<button type="button" class="wb-link-act" data-wb-reject-file="cargo">Reject</button>
+											<button type="button" class="wb-link-act" data-wb-comment-file="cargo">Comment</button>
+										</div>
+									</div>
+
+									<div class="wb-file-note-line is-amber">
+										<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+											<polygon points="8,2.5 14,13 2,13"></polygon>
+											<line x1="8" y1="6.5" x2="8" y2="9.5"></line>
+											<circle cx="8" cy="11.3" r="0.85" fill="currentColor" stroke="none"></circle>
+										</svg>
+										<span>dependencies changed: tracing = "0.1"</span>
+									</div>
+								</div>
+
+								<div class="wb-folded-msg is-hidden" data-wb-folded-msg="cargo">
+									1 hunk folded — click filename or press Space to expand.
+								</div>
+
+								<div class="wb-file-hunks" data-wb-file-hunks="cargo">
+									<div class="wb-hunk" data-wb-hunk="0">
+										<div class="wb-hunk-head">
+											<span class="wb-hunk-idx"></span>
+											<div class="wb-segbar" role="group" aria-label="Decision for Cargo.toml">
+												<button type="button" class="wb-seg is-approve" data-wb-act="approve" data-hunk="0">Approve</button>
+												<button type="button" class="wb-seg" data-wb-act="reject" data-hunk="0">Reject</button>
+												<button type="button" class="wb-seg" data-wb-act="comment" data-hunk="0">Comment</button>
+												<button type="button" class="wb-seg" data-wb-act="ask" data-hunk="0">Ask</button>
+											</div>
+										</div>
+
+										<div class="wb-note-box is-hidden" data-wb-note="0"></div>
+										<div class="wb-code" data-wb-code-box="0"></div>
+									</div>
+								</div>
+							</section>
+
+							<!-- File 1: src/limiter.rs -->
+							<section class="wb-file-sec" data-wb-file-sec="limiter">
+								<div class="wb-file-header">
+									<div class="wb-file-row">
+										<button type="button" class="wb-file-path" data-wb-fold-btn="limiter" title="Fold or unfold file (Space)">
+											<span class="wb-fold" data-wb-fold-icon="limiter">▾</span>
+											<span class="wb-dir">src/</span><strong>limiter.rs</strong>
+										</button>
+										<span class="wb-stat-add">+5</span>
+										<span class="wb-stat-del">−2</span>
+										<span class="wb-lang">rust</span>
+
+										<div class="wb-file-actions">
+											<button type="button" class="wb-link-act" data-wb-full="limiter">Full file</button>
+											<span class="wb-act-sep">·</span>
+											<button type="button" class="wb-link-act" data-wb-approve-file="limiter">Approve file</button>
+											<button type="button" class="wb-link-act" data-wb-reject-file="limiter">Reject</button>
+											<button type="button" class="wb-link-act" data-wb-comment-file="limiter">Comment</button>
+										</div>
+									</div>
+
+									<div class="wb-file-summary">Proportional refill for the token bucket</div>
+								</div>
+
+								<div class="wb-folded-msg is-hidden" data-wb-folded-msg="limiter">
+									2 hunks folded — click filename or press Space to expand.
+								</div>
+
+								<div class="wb-file-hunks" data-wb-file-hunks="limiter">
+									<!-- Hunk 1/2 -->
+									<div class="wb-hunk is-selected" data-wb-hunk="1">
+										<div class="wb-hunk-head">
+											<span class="wb-hunk-idx">1/2</span>
+											<div class="wb-segbar" role="group" aria-label="Decision for limiter.rs hunk 1">
+												<button type="button" class="wb-seg" data-wb-act="approve" data-hunk="1">Approve</button>
+												<button type="button" class="wb-seg is-reject" data-wb-act="reject" data-hunk="1">Reject</button>
+												<button type="button" class="wb-seg" data-wb-act="comment" data-hunk="1">Comment</button>
+												<button type="button" class="wb-seg" data-wb-act="ask" data-hunk="1">Ask</button>
+											</div>
+										</div>
+
+										<div class="wb-note-box is-reject" data-wb-note="1"></div>
+
+										<button type="button" class="wb-context-strip" data-wb-strip="1" aria-expanded="false">
+											<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true">
+												<rect x="2.5" y="3" width="11" height="7.5" rx="2"></rect>
+												<path d="M5.5 10.5L4.5 13.5l4-3"></path>
+												<circle cx="5.25" cy="6.75" r="0.85" fill="currentColor" stroke="none"></circle>
+												<circle cx="8" cy="6.75" r="0.85" fill="currentColor" stroke="none"></circle>
+												<circle cx="10.75" cy="6.75" r="0.85" fill="currentColor" stroke="none"></circle>
+											</svg>
+											<span class="wb-strip-text">Claude: Temporary: shows the token count while I tune the rate (low confidence)</span>
+											<span class="wb-strip-more" data-wb-strip-label="1">more</span>
+										</button>
+
+										<div class="wb-code" data-wb-code-box="1"></div>
+									</div>
+
+									<!-- Unchanged gap lines between hunks (shown in Full file view) -->
+									<div class="wb-gap is-hidden" data-wb-gui-gap></div>
+
+									<!-- Hunk 2/2 -->
+									<div class="wb-hunk" data-wb-hunk="2">
+										<div class="wb-hunk-head">
+											<span class="wb-hunk-idx">2/2</span>
+											<div class="wb-segbar" role="group" aria-label="Decision for limiter.rs hunk 2">
+												<button type="button" class="wb-seg" data-wb-act="approve" data-hunk="2">Approve</button>
+												<button type="button" class="wb-seg" data-wb-act="reject" data-hunk="2">Reject</button>
+												<button type="button" class="wb-seg" data-wb-act="comment" data-hunk="2">Comment</button>
+												<button type="button" class="wb-seg" data-wb-act="ask" data-hunk="2">Ask</button>
+											</div>
+										</div>
+
+										<div class="wb-note-box is-hidden" data-wb-note="2"></div>
+
+										<button type="button" class="wb-context-strip" data-wb-strip="2" aria-expanded="false">
+											<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true">
+												<rect x="2.5" y="3" width="11" height="7.5" rx="2"></rect>
+												<path d="M5.5 10.5L4.5 13.5l4-3"></path>
+												<circle cx="5.25" cy="6.75" r="0.85" fill="currentColor" stroke="none"></circle>
+												<circle cx="8" cy="6.75" r="0.85" fill="currentColor" stroke="none"></circle>
+												<circle cx="10.75" cy="6.75" r="0.85" fill="currentColor" stroke="none"></circle>
+											</svg>
+											<span class="wb-strip-text">Claude: Refill by elapsed time instead of all at once (medium confidence) — A burst right after a long idle period used to get the whole bucket back in one step.</span>
+											<span class="wb-strip-more" data-wb-strip-label="2">more</span>
+										</button>
+
+										<div class="wb-code" data-wb-code-box="2"></div>
+									</div>
+								</div>
+							</section>
+						</div>
+					</div>
+				</div>
+
+				<!-- GUI Turn Overview (matches native turn.png single-column stacked layout) -->
+				<div class="wb-turn is-hidden" data-wb-gui-turn>
+					<div class="wb-turn-inner">
+						<div class="wb-turn-head">
+							<div>
+								<h3>Turn overview</h3>
+								<p class="wb-turn-meta">session a7c4e91b · 2 files changed (+6 −2) · <span data-wb-count>2/3</span> decided</p>
+							</div>
+							<span class="wb-status-pill is-amber">edited after last test</span>
+						</div>
+
+						<div class="wb-turn-stack">
+							<div class="wb-turn-sec">
+								<div class="wb-turn-kicker">WHAT YOU ASKED</div>
+								<div class="wb-turn-card">
+									<p>Make the limiter refill in proportion to elapsed time, and add tracing for logging.</p>
+								</div>
+							</div>
+
+							<div class="wb-turn-sec">
+								<div class="wb-turn-kicker">WHAT THE AGENT SAYS IT DID</div>
+								<div class="wb-turn-card">
+									<p>Refill the limiter in proportion to elapsed time, and add tracing for logging.</p>
+									<p class="wb-turn-sub">4 note(s) from the agent on its hunks and files: {'{'} and {'}'} jump between them</p>
+								</div>
+							</div>
+
+							<div class="wb-turn-sec">
+								<div class="wb-turn-kicker">DID THE AGENT CHECK ITS WORK?</div>
+								<div class="wb-turn-card">
+									<p class="wb-warn-copy">Files were edited after the last passing test: `cargo test`. What you're reviewing hasn't been checked.</p>
+									<p class="wb-pass-line">passed test: cargo test</p>
+								</div>
+							</div>
+
+							<div class="wb-turn-sec">
+								<div class="wb-turn-kicker">WHAT THE AGENT SAID</div>
+								<div class="wb-turn-card">
+									<p>The limiter now refills in proportion to the time elapsed since the last refill, and tracing is added to Cargo.toml. I left a temporary println in try_acquire while tuning the refill rate.</p>
+								</div>
+							</div>
+						</div>
+					</div>
+				</div>
+
+				<!-- GUI Expandable Footer Drawer: General Note & Rules -->
+				<div class="wb-foot-drawer is-hidden" data-wb-foot-feedback>
+					<div class="wb-foot-drawer-grid">
+						<div class="wb-foot-col">
+							<div class="wb-foot-col-head">
+								<span>GENERAL FEEDBACK</span>
+								<span class="wb-foot-col-sub">Sent with your hunk decisions</span>
+							</div>
+							<textarea
+								class="wb-note-input"
+								rows="2"
+								data-wb-general-input
+								placeholder="Optional overall direction across all files…"
+							></textarea>
+						</div>
+						<div class="wb-foot-col">
+							<div class="wb-foot-col-head">
+								<span>LASTING RULES (CLAUDE.md)</span>
+								<button type="button" class="wb-foot-add-rule" data-wb-add-rule>+ Add rule</button>
+							</div>
+							<div class="wb-rules-list" data-wb-rules-list></div>
+						</div>
+					</div>
+				</div>
+
+				<!-- GUI Expandable Footer Drawer: Keyboard Shortcuts -->
+				<div class="wb-foot-drawer is-hidden" data-wb-foot-keys>
+					<div class="wb-keys-grid">
+						<div class="wb-key-row"><code>j / k</code><span>Next / previous hunk</span></div>
+						<div class="wb-key-row"><code>a / r</code><span>Approve / reject hunk</span></div>
+						<div class="wb-key-row"><code>c / w</code><span>Comment / ask about hunk</span></div>
+						<div class="wb-key-row"><code>x</code><span>Clear hunk decision</span></div>
+						<div class="wb-key-row"><code>s</code><span>Unified / split view</span></div>
+						<div class="wb-key-row"><code>f</code><span>Full file / diff only</span></div>
+						<div class="wb-key-row"><code>Space</code><span>Fold / unfold file</span></div>
+						<div class="wb-key-row"><code>t</code><span>Toggle Turn overview</span></div>
+						<div class="wb-key-row"><code>m / ?</code><span>General note / keys</span></div>
+					</div>
+				</div>
+
+				<!-- GUI Bottom Footer Ledger (36px, exact panels.rs) -->
+				<div class="wb-statusbar">
+					<div class="wb-status-left">
+						<span data-wb-decided-text>2/3 decided</span>
+						<span class="wb-mini-bar" aria-hidden="true">
+							<span class="wb-hl-green" data-wb-hl-green style="width: 33.3%"></span>
+							<span class="wb-hl-amber" data-wb-hl-amber style="width: 0%"></span>
+							<span class="wb-hl-red" data-wb-hl-red style="width: 33.3%"></span>
+							<span class="wb-hl-violet" data-wb-hl-violet style="width: 0%"></span>
+						</span>
+						<span class="wb-stat-pair">
+							<span class="wb-stat-add">+6</span>
+							<span class="wb-stat-del">−2</span>
+						</span>
+						<span class="wb-session-id">session a7c4e91b</span>
+					</div>
+					<div class="wb-status-right">
+						<button type="button" class="wb-foot-link" data-wb-toggle-feedback>General note &amp; rules</button>
+						<label class="wb-commit-toggle">
+							<span>Commit after</span>
+							<input type="checkbox" data-wb-commit />
+						</label>
+						<button type="button" class="wb-help-btn" data-wb-toggle-keys title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+					</div>
+				</div>
+			</div>
+
+			<!-- ===================== TERMINAL (ratatui TUI) ===================== -->
+			<div class="wb-pane wb-tui" data-wb-tui aria-hidden="true">
+				<!-- Row 1 + Row 2 (pal::PANEL #1a1d23) -->
+				<div class="tui-top">
+					<div class="tui-row1">
+						<div class="tui-row1-left" data-wb-tui-topstats></div>
+						<button type="button" class="tui-submit-chip" data-wb-send data-wb-tui-submit> S send feedback </button>
+					</div>
+					<div class="tui-row2">
+						<span class="tui-accent"> Asked: </span><span class="tui-text">Make the limiter refill in proportion to elapsed time, and add tracing for logging.</span>
+					</div>
+				</div>
+
+				<!-- Main Split (File List | │ | Continuous Diff Stream) + Turn Overlay -->
+				<div class="tui-stage">
+					<div class="tui-mid">
+						<div class="tui-files" data-wb-tui-files></div>
+						<div class="tui-stream" data-wb-tui-stream></div>
+					</div>
+					<span class="tui-scroll-pct" data-wb-tui-pct aria-hidden="true">0%</span>
+
+					<!-- Floating Turn Modal Box (matches draw.rs turn_box()) -->
+					<div class="tui-turn-overlay is-hidden" data-wb-tui-turn>
+						<div class="tui-turn-modal">
+							<div class="tui-turn-modal-head">
+								<span> The turn (t closes) </span>
+								<button type="button" class="tui-modal-close" data-wb-tui-tab>[Esc]</button>
+							</div>
+							<div class="tui-turn-modal-body">
+								<div class="tui-tsec">
+									<div class="tui-accent tui-bold">What you asked</div>
+									<div>Make the limiter refill in proportion to elapsed time, and add tracing for logging.</div>
+								</div>
+								<div class="tui-tsec">
+									<div class="tui-accent tui-bold">What the agent says it did</div>
+									<div>Refill the limiter in proportion to elapsed time, and add tracing for logging.</div>
+									<div class="tui-dim">4 note(s) from the agent on its hunks and files: {'{'} and {'}'} jump between them</div>
+								</div>
+								<div class="tui-tsec">
+									<div class="tui-accent tui-bold">Did the agent check its work?</div>
+									<div class="tui-amber">Files were edited after the last passing test: `cargo test`. What you're reviewing hasn't been checked.</div>
+									<div class="tui-green">passed test: cargo test</div>
+								</div>
+								<div class="tui-tsec">
+									<div class="tui-accent tui-bold">What the agent said</div>
+									<div>The limiter now refills in proportion to the time elapsed since the last refill, and tracing is added to Cargo.toml. I left a temporary println in try_acquire while tuning the refill rate.</div>
+								</div>
+							</div>
+						</div>
+					</div>
+				</div>
+
+				<!-- Bottom 2-row Bar (pal::PANEL #1a1d23, exact draw.rs) -->
+				<div class="tui-bottom">
+					<div class="tui-status-line" data-wb-tui-status> m: write a general message to the agent (optional)</div>
+					<div class="tui-key-line">
+						<button type="button" class="tui-k" data-wb-tui-nav="next">j/k move</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-tui-act="approve">a approve</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-tui-act="reject">r reject</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-tui-act="comment">c comment</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-tui-act="ask">w ask</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-tui-act="clear">x clear</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-full="limiter">f full</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-split>s split</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-tui-tab>t turn</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-tui-commit>o commit</button>
+						<span class="tui-dot-sep">·</span>
+						<button type="button" class="tui-k" data-wb-send>S submit</button>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<!-- ===================== LIVE FEEDBACK OVERLAY SHEET ===================== -->
+		<div class="wb-sheet-backdrop" data-wb-drawer aria-hidden="true">
+			<div class="wb-sheet" role="dialog" aria-label="Compiled feedback preview">
+				<div class="wb-drawer-bar">
+					<span class="wb-drawer-path">.git/verdict-feedback.md</span>
+					<span class="wb-drawer-sub">Returned to the Claude Code session automatically</span>
+					<button type="button" class="wb-drawer-close" data-wb-drawer-close aria-label="Close feedback preview">Close</button>
+				</div>
+				<pre class="wb-drawer-pre"><code data-wb-feedback></code></pre>
+			</div>
+		</div>
+	</div>
+</div>
+
+<script>
+	type Decision = 'approve' | 'reject' | 'comment' | 'ask' | null;
+	type FileKey = 'cargo' | 'limiter';
+
+	interface DiffLine {
+		oldNo: string;
+		newNo: string;
+		kind: 'ctx' | 'add' | 'del';
+		html: string;
+		tuiHtml: string;
+	}
+
+	interface HunkMeta {
+		file: FileKey;
+		fileLabel: string;
+		idxLabel: string;
+		rangeHeader: string;
+		label: string;
+		agentHeadline: string;
+		agentRationale: string;
+		diffSnippet: string;
+		lines: DiffLine[];
+		defaultNotes: Record<Exclude<Decision, null>, string>;
+	}
+
+	const HUNKS: HunkMeta[] = [
+		{
+			file: 'cargo',
+			fileLabel: 'Cargo.toml',
+			idxLabel: '',
+			rangeHeader: '@@ -4,3 +4,4 @@',
+			label: 'Cargo.toml (1 of 1)',
+			agentHeadline: '',
+			agentRationale: '',
+			diffSnippet: ' [dependencies]\n+tracing = "0.1"',
+			lines: [
+				{
+					oldNo: '4',
+					newNo: '4',
+					kind: 'ctx',
+					html: '<span class="syn-var">edition</span> = <span class="syn-str">"2021"</span>',
+					tuiHtml: '<span class="ts-var">edition</span> <span class="ts-txt">=</span> <span class="ts-str">"2021"</span>',
+				},
+				{
+					oldNo: '5',
+					newNo: '5',
+					kind: 'ctx',
+					html: '',
+					tuiHtml: '',
+				},
+				{
+					oldNo: '6',
+					newNo: '6',
+					kind: 'ctx',
+					html: '[dependencies]',
+					tuiHtml: '<span class="ts-txt">[dependencies]</span>',
+				},
+				{
+					oldNo: '',
+					newNo: '7',
+					kind: 'add',
+					html: '<span class="syn-var">tracing</span> = <span class="syn-str">"0.1"</span>',
+					tuiHtml: '<span class="ts-var">tracing</span> <span class="ts-txt">=</span> <span class="ts-str">"0.1"</span>',
+				},
+			],
+			defaultNotes: {
+				approve: '',
+				reject: 'Pin tracing with default-features = false to keep compile times down.',
+				comment: 'Check whether tracing-subscriber is needed in examples too.',
+				ask: 'Do we need the attributes feature on tracing, or just the macros?',
+			},
+		},
+		{
+			file: 'limiter',
+			fileLabel: 'src/limiter.rs',
+			idxLabel: '1/2',
+			rangeHeader: '@@ -19,6 +19,7 @@',
+			label: 'src/limiter.rs (1 of 2 hunks)',
+			agentHeadline: 'Claude: Temporary: shows the token count while I tune the rate (low confidence)',
+			agentRationale: '',
+			diffSnippet: '     pub fn try_acquire(&mut self) -> bool {\n+        println!("acquire: {} tokens left", self.tokens);\n         self.refill();',
+			lines: [
+				{
+					oldNo: '19',
+					newNo: '19',
+					kind: 'ctx',
+					html: '',
+					tuiHtml: '',
+				},
+				{
+					oldNo: '20',
+					newNo: '20',
+					kind: 'ctx',
+					html: '    <span class="syn-cm">/// Try to take one token.</span>',
+					tuiHtml: '    <span class="ts-cm">/// Try to take one token.</span>',
+				},
+				{
+					oldNo: '21',
+					newNo: '21',
+					kind: 'ctx',
+					html: '    <span class="syn-kw">pub fn</span> <span class="syn-fn">try_acquire</span>(&amp;<span class="syn-kw">mut</span> <span class="syn-var">self</span>) -&gt; <span class="syn-type">bool</span> {',
+					tuiHtml: '    <span class="ts-kw">pub fn</span> <span class="ts-fn">try_acquire</span><span class="ts-txt">(&amp;</span><span class="ts-kw">mut</span> <span class="ts-var">self</span><span class="ts-txt">) -&gt;</span> <span class="ts-kw">bool</span> <span class="ts-txt">{</span>',
+				},
+				{
+					oldNo: '',
+					newNo: '22',
+					kind: 'add',
+					html: '        <span class="syn-fn">println!</span>(<span class="syn-str">"acquire: {} tokens left"</span>, <span class="syn-var">self</span>.tokens);',
+					tuiHtml: '        <span class="ts-txt">println!(</span><span class="ts-str">"acquire: <span class="ts-num">{}</span> tokens left"</span><span class="ts-txt">,</span> <span class="ts-var">self</span><span class="ts-txt">.tokens);</span>',
+				},
+				{
+					oldNo: '22',
+					newNo: '23',
+					kind: 'ctx',
+					html: '        <span class="syn-var">self</span>.<span class="syn-fn">refill</span>();',
+					tuiHtml: '        <span class="ts-var">self</span><span class="ts-txt">.</span><span class="ts-fn">refill</span><span class="ts-txt">();</span>',
+				},
+				{
+					oldNo: '23',
+					newNo: '24',
+					kind: 'ctx',
+					html: '        <span class="syn-kw">if</span> <span class="syn-var">self</span>.tokens &gt; <span class="syn-num">0</span> {',
+					tuiHtml: '        <span class="ts-kw">if</span> <span class="ts-var">self</span><span class="ts-txt">.tokens &gt;</span> <span class="ts-num">0</span> <span class="ts-txt">{</span>',
+				},
+				{
+					oldNo: '24',
+					newNo: '25',
+					kind: 'ctx',
+					html: '            <span class="syn-var">self</span>.tokens -= <span class="syn-num">1</span>;',
+					tuiHtml: '            <span class="ts-var">self</span><span class="ts-txt">.tokens -=</span> <span class="ts-num">1</span><span class="ts-txt">;</span>',
+				},
+			],
+			defaultNotes: {
+				approve: '',
+				reject: 'Remove the debug println, use the tracing crate if you need logs here.',
+				comment: 'Switch this to tracing::trace!(tokens = self.tokens) before merging.',
+				ask: 'Was this println left by mistake after tuning?',
+			},
+		},
+		{
+			file: 'limiter',
+			fileLabel: 'src/limiter.rs',
+			idxLabel: '2/2',
+			rangeHeader: '@@ -30,8 +31,10 @@',
+			label: 'src/limiter.rs (2 of 2 hunks)',
+			agentHeadline: 'Claude: Refill by elapsed time instead of all at once (medium confidence)',
+			agentRationale: 'A burst right after a long idle period used to get the whole bucket back in one step.',
+			diffSnippet: '-        if elapsed >= self.refill_every {\n-            self.tokens = self.capacity;\n+        // Refill proportionally instead of all at once.\n+        let earned = (elapsed.as_millis() / self.refill_every.as_millis().max(1)) as u32;\n+        if earned > 0 {\n+            self.tokens = (self.tokens + earned).min(self.capacity);',
+			lines: [
+				{
+					oldNo: '30',
+					newNo: '31',
+					kind: 'ctx',
+					html: '',
+					tuiHtml: '',
+				},
+				{
+					oldNo: '31',
+					newNo: '32',
+					kind: 'ctx',
+					html: '    <span class="syn-kw">fn</span> <span class="syn-fn">refill</span>(&amp;<span class="syn-kw">mut</span> <span class="syn-var">self</span>) {',
+					tuiHtml: '    <span class="ts-kw">fn</span> <span class="ts-fn">refill</span><span class="ts-txt">(&amp;</span><span class="ts-kw">mut</span> <span class="ts-var">self</span><span class="ts-txt">) {</span>',
+				},
+				{
+					oldNo: '32',
+					newNo: '33',
+					kind: 'ctx',
+					html: '        <span class="syn-kw">let</span> elapsed = <span class="syn-var">self</span>.last.<span class="syn-fn">elapsed</span>();',
+					tuiHtml: '        <span class="ts-kw">let</span> <span class="ts-txt">elapsed =</span> <span class="ts-var">self</span><span class="ts-txt">.last.</span><span class="ts-fn">elapsed</span><span class="ts-txt">();</span>',
+				},
+				{
+					oldNo: '33',
+					newNo: '',
+					kind: 'del',
+					html: '        <span class="syn-kw">if</span> elapsed &gt;= <span class="syn-var">self</span>.refill_every {',
+					tuiHtml: '        <span class="ts-kw">if</span> <span class="ts-txt">elapsed &gt;=</span> <span class="ts-var">self</span><span class="ts-txt">.refill_every {</span>',
+				},
+				{
+					oldNo: '34',
+					newNo: '',
+					kind: 'del',
+					html: '            <span class="syn-var">self</span>.tokens = <span class="syn-var">self</span>.capacity;',
+					tuiHtml: '            <span class="ts-var">self</span><span class="ts-txt">.tokens =</span> <span class="ts-var">self</span><span class="ts-txt">.capacity;</span>',
+				},
+				{
+					oldNo: '',
+					newNo: '34',
+					kind: 'add',
+					html: '        <span class="syn-cm">// Refill proportionally instead of all at once.</span>',
+					tuiHtml: '        <span class="ts-cm">// Refill proportionally instead of all at once.</span>',
+				},
+				{
+					oldNo: '',
+					newNo: '35',
+					kind: 'add',
+					html: '        <span class="syn-kw">let</span> earned = (elapsed.<span class="syn-fn">as_millis</span>() / <span class="syn-var">self</span>.refill_every.<span class="syn-fn">as_millis</span>().<span class="syn-fn">max</span>(<span class="syn-num">1</span>)) <span class="syn-kw">as</span> <span class="syn-type">u32</span>;',
+					tuiHtml: '        <span class="ts-kw">let</span> <span class="ts-txt">earned = (elapsed.</span><span class="ts-fn">as_millis</span><span class="ts-txt">() /</span> <span class="ts-var">self</span><span class="ts-txt">.refill_every.</span><span class="ts-fn">as_millis</span><span class="ts-txt">().</span><span class="ts-fn">max</span><span class="ts-txt">(</span><span class="ts-num">1</span><span class="ts-txt">))</span> <span class="ts-kw">as u32</span><span class="ts-txt">;</span>',
+				},
+				{
+					oldNo: '',
+					newNo: '36',
+					kind: 'add',
+					html: '        <span class="syn-kw">if</span> earned &gt; <span class="syn-num">0</span> {',
+					tuiHtml: '        <span class="ts-kw">if</span> <span class="ts-txt">earned &gt;</span> <span class="ts-num">0</span> <span class="ts-txt">{</span>',
+				},
+				{
+					oldNo: '',
+					newNo: '37',
+					kind: 'add',
+					html: '            <span class="syn-var">self</span>.tokens = (<span class="syn-var">self</span>.tokens + earned).<span class="syn-fn">min</span>(<span class="syn-var">self</span>.capacity);',
+					tuiHtml: '            <span class="ts-var">self</span><span class="ts-txt">.tokens = (</span><span class="ts-var">self</span><span class="ts-txt">.tokens + earned).</span><span class="ts-fn">min</span><span class="ts-txt">(</span><span class="ts-var">self</span><span class="ts-txt">.capacity);</span>',
+				},
+				{
+					oldNo: '35',
+					newNo: '38',
+					kind: 'ctx',
+					html: '            <span class="syn-var">self</span>.last = <span class="syn-type">Instant</span>::<span class="syn-fn">now</span>();',
+					tuiHtml: '            <span class="ts-var">self</span><span class="ts-txt">.last =</span> <span class="ts-txt">Instant::</span><span class="ts-fn">now</span><span class="ts-txt">();</span>',
+				},
+				{
+					oldNo: '36',
+					newNo: '39',
+					kind: 'ctx',
+					html: '        }',
+					tuiHtml: '        <span class="ts-txt">}</span>',
+				},
+				{
+					oldNo: '37',
+					newNo: '40',
+					kind: 'ctx',
+					html: '    }',
+					tuiHtml: '    <span class="ts-txt">}</span>',
+				},
+			],
+			defaultNotes: {
+				approve: '',
+				reject: 'Guard against u128 -> u32 truncation when the limiter sits idle for days.',
+				comment: 'Advance self.last by earned * refill_every so sub-interval remainder is kept.',
+				ask: 'Why milliseconds rather than using Duration arithmetic directly?',
+			},
+		},
+	];
+
+	const FULL_GAP_LINES: DiffLine[] = [
+		{ oldNo: '25', newNo: '26', kind: 'ctx', html: '            <span class="syn-kw">true</span>', tuiHtml: '            <span class="ts-kw">true</span>' },
+		{ oldNo: '26', newNo: '27', kind: 'ctx', html: '        } <span class="syn-kw">else</span> {', tuiHtml: '        <span class="ts-txt">}</span> <span class="ts-kw">else</span> <span class="ts-txt">{</span>' },
+		{ oldNo: '27', newNo: '28', kind: 'ctx', html: '            <span class="syn-kw">false</span>', tuiHtml: '            <span class="ts-kw">false</span>' },
+		{ oldNo: '28', newNo: '29', kind: 'ctx', html: '        }', tuiHtml: '        <span class="ts-txt">}</span>' },
+		{ oldNo: '29', newNo: '30', kind: 'ctx', html: '    }', tuiHtml: '    <span class="ts-txt">}</span>' },
+	];
+
+	const NOTE_TITLES: Record<Exclude<Decision, null>, string> = {
+		approve: 'Approved',
+		reject: 'Why this hunk is rejected',
+		comment: 'Comment on this hunk',
+		ask: 'Question for the agent (code stays unchanged)',
+	};
+
+	const TUI_NOTE_PREFIX: Record<Exclude<Decision, null>, string> = {
+		approve: '',
+		reject: 'Why: ',
+		comment: 'Comment: ',
+		ask: 'Question: ',
+	};
+
+	const root = document.querySelector<HTMLElement>('[data-workbench]');
+	if (root) {
+		const decisions: Decision[] = ['approve', 'reject', null];
+		const notes: string[] = [
+			HUNKS[0].defaultNotes.reject,
+			HUNKS[1].defaultNotes.reject,
+			HUNKS[2].defaultNotes.ask,
+		];
+		const noteHidden = [false, false, false];
+		const stripExpanded: Record<number, boolean> = { 1: false, 2: false };
+		const folded: Record<FileKey, boolean> = { cargo: false, limiter: false };
+
+		let mode: 'gui' | 'tui' = 'gui';
+		let tab: 'review' | 'turn' = 'review';
+		let activeFile: FileKey = 'limiter';
+		let selectedHunk = 1;
+		let splitView = false;
+		let fullFile = false;
+		let commitAfter = false;
+		let footDrawer: 'feedback' | 'keys' | null = null;
+		let generalNote = '';
+		let rules: string[] = [];
+		let sheetOpen = false;
+
+		const guiEl = root.querySelector<HTMLElement>('[data-wb-gui]')!;
+		const tuiEl = root.querySelector<HTMLElement>('[data-wb-tui]')!;
+		const modeSlider = root.querySelector<HTMLElement>('[data-wb-mode-slider]')!;
+		const guiRev = root.querySelector<HTMLElement>('[data-wb-gui-review]')!;
+		const guiTurn = root.querySelector<HTMLElement>('[data-wb-gui-turn]')!;
+		const guiScroll = root.querySelector<HTMLElement>('[data-wb-gui-scroll]')!;
+		const guiStream = root.querySelector<HTMLElement>('[data-wb-gui-stream]')!;
+		const tuiTurn = root.querySelector<HTMLElement>('[data-wb-tui-turn]')!;
+		const tuiStreamEl = root.querySelector<HTMLElement>('[data-wb-tui-stream]')!;
+		const tuiPctEl = root.querySelector<HTMLElement>('[data-wb-tui-pct]')!;
+		const footFbEl = root.querySelector<HTMLElement>('[data-wb-foot-feedback]')!;
+		const footKeysEl = root.querySelector<HTMLElement>('[data-wb-foot-keys]')!;
+		const generalInput = root.querySelector<HTMLTextAreaElement>('[data-wb-general-input]')!;
+		const rulesListEl = root.querySelector<HTMLElement>('[data-wb-rules-list]')!;
+		const sheetEl = root.querySelector<HTMLElement>('[data-wb-drawer]')!;
+		const feedbackEl = root.querySelector<HTMLElement>('[data-wb-feedback]')!;
+		const frameEl = root.querySelector<HTMLElement>('.wb-frame')!;
+
+		function escapeHtml(s: string) {
+			return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+		}
+
+		function buildSplitPairs(lines: DiffLine[]): Array<[DiffLine | null, DiffLine | null]> {
+			const pairs: Array<[DiffLine | null, DiffLine | null]> = [];
+			const dels: DiffLine[] = [];
+			const adds: DiffLine[] = [];
+			const flush = () => {
+				const n = Math.max(dels.length, adds.length);
+				for (let i = 0; i < n; i++) pairs.push([dels[i] ?? null, adds[i] ?? null]);
+				dels.length = 0;
+				adds.length = 0;
+			};
+			for (const l of lines) {
+				if (l.kind === 'del') dels.push(l);
+				else if (l.kind === 'add') adds.push(l);
+				else {
+					flush();
+					pairs.push([l, l]);
+				}
+			}
+			flush();
+			return pairs;
+		}
+
+		function positionSlider() {
+			const activeBtn = root!.querySelector<HTMLButtonElement>(`[data-wb-mode="${mode}"]`);
+			if (!activeBtn || !modeSlider) return;
+			modeSlider.style.width = `${activeBtn.offsetWidth}px`;
+			modeSlider.style.transform = `translateX(${activeBtn.offsetLeft - 2}px)`;
+		}
+
+		function scrollToFile(f: FileKey, instant = false) {
+			if (!guiScroll) return;
+			if (f === 'cargo') {
+				guiScroll.scrollTo({ top: 0, behavior: instant ? 'auto' : 'smooth' });
+				return;
+			}
+			const sec = root!.querySelector<HTMLElement>(`[data-wb-file-sec="${f}"]`);
+			if (!sec) return;
+			guiScroll.scrollTo({ top: sec.offsetTop, behavior: instant ? 'auto' : 'smooth' });
+		}
+
+		function renderGuiLines(lines: DiffLine[], split: boolean): string {
+			if (!split) {
+				return lines
+					.map((l) => {
+						const cls = l.kind === 'add' ? ' is-add' : l.kind === 'del' ? ' is-del' : '';
+						const sign = l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ' ';
+						return `<div class="wb-line${cls}"><span class="wb-gutter"><span class="wb-ln">${l.oldNo}</span><span class="wb-ln">${l.newNo}</span></span><span class="wb-code-cell"><span class="wb-sign">${sign}</span><span class="wb-src">${l.html || ' '}</span></span></div>`;
+					})
+					.join('');
+			}
+
+			return buildSplitPairs(lines)
+				.map(([left, right]) => {
+					const lCls = !left ? ' is-empty' : left.kind === 'del' ? ' is-del' : '';
+					const rCls = !right ? ' is-empty' : right.kind === 'add' ? ' is-add' : '';
+					const lSign = left?.kind === 'del' ? '−' : ' ';
+					const rSign = right?.kind === 'add' ? '+' : ' ';
+					return `<div class="wb-split-row">
+						<div class="wb-split-cell${lCls}"><span class="wb-gutter wb-gutter-1"><span class="wb-ln">${left?.oldNo ?? ''}</span></span><span class="wb-code-cell"><span class="wb-sign">${lSign}</span><span class="wb-src">${left ? (left.html || ' ') : ''}</span></span></div>
+						<div class="wb-split-cell${rCls}"><span class="wb-gutter wb-gutter-1"><span class="wb-ln">${right?.newNo ?? ''}</span></span><span class="wb-code-cell"><span class="wb-sign">${rSign}</span><span class="wb-src">${right ? (right.html || ' ') : ''}</span></span></div>
+					</div>`;
+				})
+				.join('');
+		}
+
+		function renderGuiCode(hunkIdx: number) {
+			const box = root!.querySelector<HTMLElement>(`[data-wb-code-box="${hunkIdx}"]`);
+			if (!box) return;
+			const h = HUNKS[hunkIdx];
+			box.classList.toggle('is-split', splitView);
+			box.innerHTML = renderGuiLines(h.lines, splitView);
+		}
+
+		function updateTuiScrollPct() {
+			if (!tuiStreamEl || !tuiPctEl) return;
+			const max = tuiStreamEl.scrollHeight - tuiStreamEl.clientHeight;
+			if (max <= 2) {
+				tuiPctEl.classList.add('is-hidden');
+				return;
+			}
+			tuiPctEl.classList.remove('is-hidden');
+			const pct = Math.min(100, Math.round((tuiStreamEl.scrollTop / max) * 100));
+			tuiPctEl.textContent = ` ${pct}% `;
+		}
+
+		function renderTuiGap(): string {
+			if (!splitView) {
+				return FULL_GAP_LINES.map((l) => {
+					const o = l.oldNo.padStart(3, ' ');
+					const n = l.newNo.padStart(3, ' ');
+					return `<div class="tui-dline tui-gap"><span class="tui-bar-sp"> </span><span class="tui-dbody"><span class="tui-dim"> ${o} ${n} </span>  ${l.tuiHtml}</span></div>`;
+				}).join('');
+			}
+			return FULL_GAP_LINES.map((l) => {
+				const o = l.oldNo.padStart(3, ' ');
+				const n = l.newNo.padStart(3, ' ');
+				return `<div class="tui-srow tui-gap"><span class="tui-bar-sp"> </span><span class="tui-scell"><span class="tui-dim"> ${o} </span>  ${l.tuiHtml}</span><span class="tui-sdiv">│</span><span class="tui-scell"><span class="tui-dim"> ${n} </span>  ${l.tuiHtml}</span></div>`;
+			}).join('');
+		}
+
+		function renderTuiHunk(hi: number): string {
+			const h = HUNKS[hi];
+			const d = decisions[hi];
+			const sel = selectedHunk === hi;
+			const bar = sel ? '<span class="tui-bar">▌</span>' : '<span class="tui-bar-sp"> </span>';
+			const dotCls = d ? `is-${d}` : 'is-pending';
+			const badgeText = d
+				? { approve: ' approved ', reject: ' rejected ', comment: ' commented ', ask: ' asked ' }[d]
+				: ' pending ';
+			const badgeCls = d ? `tui-hbadge is-${d}` : 'tui-hbadge-dim';
+			const idxPart = h.idxLabel ? `<span class="tui-text tui-bold">${h.idxLabel} </span>` : '';
+
+			let out = `<div class="tui-hunk" data-tui-hunk="${hi}">`;
+			out += `<div class="tui-hhead"><span class="tui-hhead-l">${bar}<span class="tui-hdot ${dotCls}"> ● </span>${idxPart}<span class="tui-dim">${h.rangeHeader}</span></span><span class="${badgeCls}">${badgeText}</span></div>`;
+
+			// Agent note (exact rows.rs:229-238 — ✎ prefix in TEAL, rationale on dim indented line below)
+			if (h.agentHeadline) {
+				out += `<div class="tui-tnote">${bar}<span class="tui-teal">    ✎ ${escapeHtml(h.agentHeadline)}</span></div>`;
+			}
+			if (h.agentRationale) {
+				out += `<div class="tui-tnote">${bar}<span class="tui-dim">        ${escapeHtml(h.agentRationale)}</span></div>`;
+			}
+
+			// Diff code lines
+			if (!splitView) {
+				for (const l of h.lines) {
+					const rowCls = l.kind === 'add' ? ' is-add' : l.kind === 'del' ? ' is-del' : '';
+					const sign = l.kind === 'add' ? '<span class="tui-green">+</span>' : l.kind === 'del' ? '<span class="tui-red">-</span>' : ' ';
+					const o = l.oldNo.padStart(3, ' ');
+					const n = l.newNo.padStart(3, ' ');
+					out += `<div class="tui-dline${rowCls}">${bar}<span class="tui-dbody"><span class="tui-dim"> ${o} ${n} </span>${sign} ${l.tuiHtml}</span></div>`;
+				}
+			} else {
+				for (const [left, right] of buildSplitPairs(h.lines)) {
+					const lCls = !left ? ' is-empty' : left.kind === 'del' ? ' is-del' : '';
+					const rCls = !right ? ' is-empty' : right.kind === 'add' ? ' is-add' : '';
+					const lNo = (left?.oldNo ?? '').padStart(3, ' ');
+					const rNo = (right?.newNo ?? '').padStart(3, ' ');
+					const lSign = left?.kind === 'del' ? '<span class="tui-red">-</span>' : ' ';
+					const rSign = right?.kind === 'add' ? '<span class="tui-green">+</span>' : ' ';
+					out += `<div class="tui-srow">${bar}<span class="tui-scell${lCls}"><span class="tui-dim"> ${lNo} </span>${lSign} ${left?.tuiHtml ?? ''}</span><span class="tui-sdiv">│</span><span class="tui-scell${rCls}"><span class="tui-dim"> ${rNo} </span>${rSign} ${right?.tuiHtml ?? ''}</span></div>`;
+				}
+			}
+
+			// Decision note BELOW the code lines (exact rows.rs:194 decision_rows)
+			if (d && d !== 'approve') {
+				const col = d === 'reject' ? 'tui-red' : d === 'comment' ? 'tui-amber' : 'tui-violet';
+				out += `<div class="tui-tnote">${bar}<span class="${col}">    ${TUI_NOTE_PREFIX[d]}${escapeHtml(notes[hi] || h.defaultNotes[d])}</span></div>`;
+			}
+
+			out += `</div>`;
+			return out;
+		}
+
+		function renderTui() {
+			const approved = decisions.filter((d) => d === 'approve').length;
+			const rejected = decisions.filter((d) => d === 'reject').length;
+			const commented = decisions.filter((d) => d === 'comment').length;
+			const asked = decisions.filter((d) => d === 'ask').length;
+			const pending = decisions.filter((d) => d === null).length;
+
+			const topStats = root!.querySelector<HTMLElement>('[data-wb-tui-topstats]');
+			if (topStats) {
+				const bits: string[] = [
+					`<span class="tui-repo"> ratelimit </span>`,
+					`<span class="tui-dim"> 3 hunks ·</span>`,
+					`<span class="tui-green"> +6</span>`,
+					`<span class="tui-red"> −2</span>`,
+				];
+				if (approved) bits.push(`<span class="tui-green"> · ${approved} approved</span>`);
+				if (rejected) bits.push(`<span class="tui-red"> · ${rejected} rejected</span>`);
+				if (commented) bits.push(`<span class="tui-amber"> · ${commented} commented</span>`);
+				if (asked) bits.push(`<span class="tui-violet"> · ${asked} asked</span>`);
+				if (pending) bits.push(`<span class="tui-dim"> · ${pending} pending</span>`);
+				bits.push(`<span class="tui-amber"> · edited after last test</span>`);
+				if (commitAfter) bits.push(`<span class="tui-green"> · commit on submit (o)</span>`);
+				bits.push(`<span class="tui-accent"> · t: the turn</span>`);
+				topStats.innerHTML = bits.join('');
+			}
+
+			const submitChip = root!.querySelector<HTMLElement>('[data-wb-tui-submit]');
+			const willSend =
+				rejected + commented + asked > 0 ||
+				commitAfter ||
+				generalNote.trim().length > 0 ||
+				rules.some((r) => r.trim().length > 0);
+			if (submitChip) {
+				submitChip.textContent = willSend ? ' S send feedback ' : ' S let agent finish ';
+			}
+
+			const filesEl = root!.querySelector<HTMLElement>('[data-wb-tui-files]');
+			if (filesEl) {
+				const cargoDec = decisions[0] ? 1 : 0;
+				const cargoCol = decisions[0] === 'reject' ? 'tui-red' : cargoDec === 1 ? 'tui-green' : 'tui-dim';
+				const limDec = [decisions[1], decisions[2]].filter(Boolean).length;
+				const limHasRej = decisions[1] === 'reject' || decisions[2] === 'reject';
+				const limCol = limHasRej ? 'tui-red' : limDec === 2 ? 'tui-green' : 'tui-dim';
+
+				filesEl.innerHTML = `
+					<button type="button" class="tui-frow${activeFile === 'cargo' ? ' is-sel' : ''}" data-tui-pick-file="cargo">
+						<span class="tui-fmarks"><span class="tui-amber tui-bold">!</span><span class="tui-amber">M</span></span>
+						<span class="tui-fpath">Cargo.toml</span>
+						<span class="${cargoCol}">${cargoDec}/1</span>
+					</button>
+					<button type="button" class="tui-frow${activeFile === 'limiter' ? ' is-sel' : ''}" data-tui-pick-file="limiter">
+						<span class="tui-fmarks"><span> </span><span class="tui-amber">M</span></span>
+						<span class="tui-fpath">src/limiter.rs</span>
+						<span class="${limCol}">${limDec}/2</span>
+					</button>
+				`;
+				filesEl.querySelectorAll<HTMLButtonElement>('[data-tui-pick-file]').forEach((btn) => {
+					btn.addEventListener('click', () => {
+						const f = btn.dataset.tuiPickFile as FileKey;
+						activeFile = f;
+						if (f === 'cargo') {
+							folded.cargo = false;
+							selectedHunk = 0;
+						} else {
+							folded.limiter = false;
+							selectedHunk = selectedHunk === 2 ? 2 : 1;
+						}
+						tab = 'review';
+						render();
+						const target = tuiStreamEl.querySelector<HTMLElement>(`[data-tui-file-head="${f}"]`);
+						if (target) tuiStreamEl.scrollTo({ top: target.offsetTop, behavior: 'smooth' });
+					});
+				});
+			}
+
+			if (tuiStreamEl) {
+				const prevScroll = tuiStreamEl.scrollTop;
+				const cargoAllApp = decisions[0] === 'approve';
+				const cargoDec = decisions[0] ? 1 : 0;
+				const limDec = [decisions[1], decisions[2]].filter(Boolean).length;
+				const limAllApp = decisions[1] === 'approve' && decisions[2] === 'approve';
+
+				let html = '';
+
+				// Cargo.toml file header + file notes
+				html += `<div class="tui-fhead" data-tui-file-head="cargo" data-tui-fold="cargo"><span class="tui-fhead-l"><span class="tui-dim"> ${folded.cargo ? '▸' : '▾'} </span><span class="tui-amber">M </span><span class="tui-text tui-bold">Cargo.toml</span><span class="tui-dim">  modified ·</span><span class="tui-green"> +1</span><span class="tui-dim"> · toml${splitView ? ' · <span class="tui-accent">split</span>' : ''} · ${cargoDec}/1 decided</span><span class="tui-amber"> · ⚠ 1 medium</span></span>${cargoAllApp ? '<span class="tui-fbadge is-approve"> file approved </span>' : ''}</div>`;
+				html += `<div class="tui-tnote"><span class="tui-bar-sp"> </span><span class="tui-amber">  ⚠ dependencies changed: tracing = "0.1"</span></div>`;
+				html += `<div class="tui-tnote"><span class="tui-bar-sp"> </span><span class="tui-teal">  ✎ Agent: Add tracing dependency for structured logging</span></div>`;
+
+				if (folded.cargo) {
+					html += `<div class="tui-folded" data-tui-fold="cargo">   1 hunk folded (Space to expand)</div>`;
+				} else {
+					html += renderTuiHunk(0);
+				}
+
+				html += `<div class="tui-blank"></div>`;
+
+				// src/limiter.rs file header + summary
+				html += `<div class="tui-fhead" data-tui-file-head="limiter" data-tui-fold="limiter"><span class="tui-fhead-l"><span class="tui-dim"> ${folded.limiter ? '▸' : '▾'} </span><span class="tui-amber">M </span><span class="tui-text tui-bold">src/limiter.rs</span><span class="tui-dim">  modified ·</span><span class="tui-green"> +5</span><span class="tui-red"> −2</span><span class="tui-dim"> · rust${fullFile ? ' · <span class="tui-accent">full file</span>' : ''}${splitView ? ' · <span class="tui-accent">split</span>' : ''} · ${limDec}/2 decided</span></span>${limAllApp ? '<span class="tui-fbadge is-approve"> file approved </span>' : ''}</div>`;
+				html += `<div class="tui-tnote"><span class="tui-bar-sp"> </span><span class="tui-teal">  ✎ Agent: Proportional refill for the token bucket</span></div>`;
+
+				if (folded.limiter) {
+					html += `<div class="tui-folded" data-tui-fold="limiter">   2 hunks folded (Space to expand)</div>`;
+				} else {
+					html += renderTuiHunk(1);
+					if (fullFile) {
+						html += renderTuiGap();
+					} else {
+						html += `<div class="tui-blank"></div>`;
+					}
+					html += renderTuiHunk(2);
+				}
+
+				tuiStreamEl.innerHTML = html;
+				tuiStreamEl.scrollTop = prevScroll;
+				updateTuiScrollPct();
+
+				tuiStreamEl.querySelectorAll<HTMLElement>('[data-tui-fold]').forEach((el) => {
+					el.addEventListener('click', () => {
+						const f = el.dataset.tuiFold as FileKey;
+						folded[f] = !folded[f];
+						activeFile = f;
+						render();
+					});
+				});
+
+				tuiStreamEl.querySelectorAll<HTMLElement>('[data-tui-hunk]').forEach((el) => {
+					el.addEventListener('click', () => {
+						const hi = Number(el.dataset.tuiHunk);
+						selectedHunk = hi;
+						activeFile = HUNKS[hi].file;
+						render();
+					});
+				});
+			}
+
+			const statusEl = root!.querySelector<HTMLElement>('[data-wb-tui-status]');
+			if (statusEl) {
+				const activeRules = rules.map((r) => r.trim()).filter(Boolean);
+				if (activeRules.length > 0) {
+					statusEl.innerHTML = `<span class="tui-violet"> Rules for CLAUDE.md (! edits): </span><span class="tui-text">${escapeHtml(activeRules.join(' · '))}</span>`;
+				} else if (generalNote.trim()) {
+					statusEl.innerHTML = `<span class="tui-accent"> Message to agent: </span><span class="tui-text">${escapeHtml(generalNote.trim())}</span>`;
+				} else if (commitAfter) {
+					statusEl.innerHTML = `<span class="tui-green"> Commit requested: the agent will be asked to commit after applying your review</span>`;
+				} else {
+					statusEl.textContent = ' m: write a general message to the agent (optional)';
+				}
+			}
+		}
+
+		function renderRulesList() {
+			if (!rulesListEl) return;
+			if (rules.length === 0) {
+				rulesListEl.innerHTML = `<p class="wb-rules-empty">No rules queued. Add one to have the agent record a convention in CLAUDE.md.</p>`;
+				return;
+			}
+			rulesListEl.innerHTML = rules
+				.map(
+					(r, i) => `
+					<div class="wb-rule-item">
+						<input type="text" class="wb-rule-input" value="${escapeHtml(r)}" data-rule-idx="${i}" placeholder='A rule for CLAUDE.md, e.g. "Never leave println! in library code"' />
+						<button type="button" class="wb-rule-del" data-rule-del="${i}" aria-label="Remove rule">×</button>
+					</div>`,
+				)
+				.join('');
+
+			rulesListEl.querySelectorAll<HTMLInputElement>('[data-rule-idx]').forEach((inp) => {
+				inp.addEventListener('input', () => {
+					rules[Number(inp.dataset.ruleIdx)] = inp.value;
+					updateFooterCounters();
+					if (sheetOpen) refreshFeedbackSheet();
+				});
+			});
+			rulesListEl.querySelectorAll<HTMLButtonElement>('[data-rule-del]').forEach((btn) => {
+				btn.addEventListener('click', () => {
+					rules.splice(Number(btn.dataset.ruleDel), 1);
+					render();
+				});
+			});
+		}
+
+		function updateFooterCounters() {
+			const ruleCount = rules.filter((r) => r.trim().length > 0).length;
+			const noteCount = (generalNote.trim().length > 0 ? 1 : 0) + ruleCount;
+			const fbBtn = root!.querySelector<HTMLButtonElement>('[data-wb-toggle-feedback]');
+			if (fbBtn) {
+				fbBtn.textContent = noteCount > 0 ? `General note & rules (${noteCount})` : 'General note & rules';
+				fbBtn.classList.toggle('is-active', footDrawer === 'feedback' || noteCount > 0);
+			}
+		}
+
+		function buildFeedback(approved: number, rejected: number, commented: number, asked: number, pending: number): string {
+			const cleanRules = rules.map((r) => r.trim()).filter(Boolean);
+			const cleanGeneral = generalNote.trim();
+			const hasAction = rejected + commented + asked > 0 || cleanRules.length > 0 || cleanGeneral.length > 0;
+
+			if (!hasAction && pending === 0) {
+				return commitAfter
+					? '# Code review of your changes\n\nAll 3 hunks approved. Please commit these changes.'
+					: '# All 3 hunks approved.\n# No feedback message is sent — Claude Code finishes its turn cleanly.';
+			}
+
+			const parts: string[] = [
+				'# Code review of your changes',
+				'',
+				`Summary: ${approved} approved, ${rejected} rejected, ${commented} commented, ${asked} asked about, ${pending} not reviewed yet.`,
+			];
+
+			if (cleanGeneral) {
+				parts.push('', '## General feedback', cleanGeneral);
+			}
+
+			const rej = decisions.map((d, i) => ({ d, i })).filter((x) => x.d === 'reject');
+			if (rej.length) {
+				parts.push('', '## Rejected (still in your code: undo or redo each as its reason says)');
+				for (const { i } of rej) {
+					parts.push(
+						'',
+						`### \`${HUNKS[i].fileLabel}\` (${HUNKS[i].label.split('(')[1]}`,
+						'```diff',
+						HUNKS[i].diffSnippet,
+						'```',
+						'',
+						`**Why it was rejected:** ${notes[i] || HUNKS[i].defaultNotes.reject}`,
+					);
+				}
+			}
+
+			const com = decisions.map((d, i) => ({ d, i })).filter((x) => x.d === 'comment');
+			if (com.length) {
+				parts.push('', '## Comments');
+				for (const { i } of com) {
+					parts.push(`- \`${HUNKS[i].label}\`: ${notes[i] || HUNKS[i].defaultNotes.comment}`);
+				}
+			}
+
+			const q = decisions.map((d, i) => ({ d, i })).filter((x) => x.d === 'ask');
+			if (q.length) {
+				parts.push('', '## Questions');
+				for (const { i } of q) {
+					parts.push(`- \`${HUNKS[i].label}\`: ${notes[i] || HUNKS[i].defaultNotes.ask}`);
+				}
+			}
+
+			if (cleanRules.length) {
+				parts.push('', '## Lasting rules to add to `CLAUDE.md`');
+				for (const r of cleanRules) parts.push(`- ${r}`);
+			}
+
+			if (commitAfter) {
+				parts.push('', '## After these changes', 'Commit the work once the fixes above are in place.');
+			}
+
+			return parts.join('\n');
+		}
+
+		function refreshFeedbackSheet() {
+			const approved = decisions.filter((d) => d === 'approve').length;
+			const rejected = decisions.filter((d) => d === 'reject').length;
+			const commented = decisions.filter((d) => d === 'comment').length;
+			const asked = decisions.filter((d) => d === 'ask').length;
+			const pending = HUNKS.length - (approved + rejected + commented + asked);
+			feedbackEl.textContent = buildFeedback(approved, rejected, commented, asked, pending);
+		}
+
+		function render() {
+			// Mode switch (crossfade inside fixed-height stage — 0px layout shift)
+			guiEl.classList.toggle('is-active', mode === 'gui');
+			guiEl.setAttribute('aria-hidden', String(mode !== 'gui'));
+			tuiEl.classList.toggle('is-active', mode === 'tui');
+			tuiEl.setAttribute('aria-hidden', String(mode !== 'tui'));
+
+			root!.querySelectorAll<HTMLButtonElement>('[data-wb-mode]').forEach((b) => {
+				const on = b.dataset.wbMode === mode;
+				b.classList.toggle('is-active', on);
+				b.setAttribute('aria-selected', String(on));
+			});
+			positionSlider();
+
+			// Review vs Turn tab
+			guiRev.classList.toggle('is-hidden', tab !== 'review');
+			guiTurn.classList.toggle('is-hidden', tab !== 'turn');
+			tuiTurn.classList.toggle('is-hidden', tab !== 'turn');
+			root!.querySelectorAll<HTMLButtonElement>('[data-wb-tab]').forEach((b) => {
+				const on = b.dataset.wbTab === tab;
+				b.classList.toggle('is-active', on);
+				b.setAttribute('aria-selected', String(on));
+			});
+			root!.querySelectorAll<HTMLElement>('[data-wb-gui-only-turn]').forEach((el) => {
+				el.classList.toggle('is-hidden', tab !== 'turn');
+			});
+
+			// Split & Full state
+			guiStream.classList.toggle('is-split-mode', splitView);
+			root!.querySelectorAll<HTMLButtonElement>('.wb-link-act[data-wb-full]').forEach((b) => {
+				b.textContent = fullFile ? 'Diff only' : 'Full file';
+				b.classList.toggle('is-active', fullFile);
+			});
+			const guiGap = root!.querySelector<HTMLElement>('[data-wb-gui-gap]');
+			if (guiGap) {
+				guiGap.classList.toggle('is-hidden', !fullFile);
+				if (fullFile) {
+					guiGap.classList.toggle('is-split', splitView);
+					guiGap.innerHTML = renderGuiLines(FULL_GAP_LINES, splitView);
+				}
+			}
+
+			// File rail active state & folding
+			root!.querySelectorAll<HTMLButtonElement>('[data-wb-file]').forEach((b) => {
+				b.classList.toggle('is-active', b.dataset.wbFile === activeFile);
+			});
+			(['cargo', 'limiter'] as FileKey[]).forEach((f) => {
+				const isF = folded[f];
+				const icon = root!.querySelector<HTMLElement>(`[data-wb-fold-icon="${f}"]`);
+				if (icon) icon.textContent = isF ? '▸' : '▾';
+				root!.querySelector<HTMLElement>(`[data-wb-folded-msg="${f}"]`)?.classList.toggle('is-hidden', !isF);
+				root!.querySelector<HTMLElement>(`[data-wb-file-hunks="${f}"]`)?.classList.toggle('is-hidden', isF);
+			});
+
+			// Whole-file link active states
+			const cargoAllApp = decisions[0] === 'approve';
+			const cargoAllRej = decisions[0] === 'reject';
+			const limAllApp = decisions[1] === 'approve' && decisions[2] === 'approve';
+			const limAllRej = decisions[1] === 'reject' && decisions[2] === 'reject';
+			root!.querySelector<HTMLButtonElement>('[data-wb-approve-file="cargo"]')?.classList.toggle('is-green', cargoAllApp);
+			root!.querySelector<HTMLButtonElement>('[data-wb-reject-file="cargo"]')?.classList.toggle('is-red', cargoAllRej);
+			root!.querySelector<HTMLButtonElement>('[data-wb-approve-file="limiter"]')?.classList.toggle('is-green', limAllApp);
+			root!.querySelector<HTMLButtonElement>('[data-wb-reject-file="limiter"]')?.classList.toggle('is-red', limAllRej);
+
+			// Per-hunk state in GUI
+			let approved = 0;
+			let rejected = 0;
+			let commented = 0;
+			let asked = 0;
+			decisions.forEach((d, idx) => {
+				if (d === 'approve') approved++;
+				else if (d === 'reject') rejected++;
+				else if (d === 'comment') commented++;
+				else if (d === 'ask') asked++;
+
+				const hunkEl = root!.querySelector<HTMLElement>(`[data-wb-hunk="${idx}"]`);
+				if (hunkEl) hunkEl.classList.toggle('is-selected', idx === selectedHunk);
+
+				root!.querySelectorAll<HTMLButtonElement>(`[data-wb-act][data-hunk="${idx}"]`).forEach((btn) => {
+					const act = btn.dataset.wbAct as Exclude<Decision, null>;
+					btn.classList.remove('is-approve', 'is-reject', 'is-comment', 'is-ask');
+					if (d === act) btn.classList.add(`is-${act}`);
+				});
+
+				const pip = root!.querySelector<HTMLElement>(`[data-wb-pip="${idx}"]`);
+				if (pip) pip.className = 'wb-pip' + (d ? ` is-${d}` : '');
+
+				// Context strip expanded state
+				const stripBtn = root!.querySelector<HTMLButtonElement>(`[data-wb-strip="${idx}"]`);
+				if (stripBtn) {
+					const exp = !!stripExpanded[idx];
+					stripBtn.classList.toggle('is-expanded', exp);
+					stripBtn.setAttribute('aria-expanded', String(exp));
+					const lbl = root!.querySelector<HTMLElement>(`[data-wb-strip-label="${idx}"]`);
+					if (lbl) lbl.textContent = exp ? 'less' : 'more';
+				}
+
+				const noteBox = root!.querySelector<HTMLElement>(`[data-wb-note="${idx}"]`);
+				if (noteBox) {
+					if (!d || d === 'approve' || noteHidden[idx]) {
+						noteBox.className = 'wb-note-box is-hidden';
+						noteBox.innerHTML = '';
+					} else {
+						noteBox.className = `wb-note-box is-${d}`;
+						noteBox.innerHTML = `
+							<div class="wb-note-head">
+								<span class="wb-note-title">${NOTE_TITLES[d]}</span>
+								<span class="wb-note-links">
+									<button type="button" class="wb-note-link" data-hide-note="${idx}">Hide</button>
+									<button type="button" class="wb-note-link" data-clear-note="${idx}">Clear</button>
+								</span>
+							</div>
+							<textarea class="wb-note-input" rows="2" data-edit-note="${idx}" aria-label="${NOTE_TITLES[d]}">${escapeHtml(notes[idx] || HUNKS[idx].defaultNotes[d])}</textarea>
+						`;
+						noteBox.querySelector<HTMLButtonElement>(`[data-hide-note="${idx}"]`)?.addEventListener('click', () => {
+							noteHidden[idx] = true;
+							render();
+						});
+						noteBox.querySelector<HTMLButtonElement>(`[data-clear-note="${idx}"]`)?.addEventListener('click', () => {
+							decisions[idx] = null;
+							render();
+						});
+						noteBox.querySelector<HTMLTextAreaElement>(`[data-edit-note="${idx}"]`)?.addEventListener('input', (ev) => {
+							notes[idx] = (ev.target as HTMLTextAreaElement).value;
+							if (sheetOpen) refreshFeedbackSheet();
+						});
+					}
+				}
+
+				renderGuiCode(idx);
+			});
+
+			// Expandable footer drawers
+			footFbEl.classList.toggle('is-hidden', footDrawer !== 'feedback');
+			footKeysEl.classList.toggle('is-hidden', footDrawer !== 'keys');
+			root!.querySelector<HTMLButtonElement>('[data-wb-toggle-keys]')?.classList.toggle('is-active', footDrawer === 'keys');
+			renderRulesList();
+			updateFooterCounters();
+
+			// Totals, primary CTA label, and hairlines
+			const decided = approved + rejected + commented + asked;
+			const pending = HUNKS.length - decided;
+			const willSend =
+				rejected + commented + asked > 0 ||
+				commitAfter ||
+				generalNote.trim().length > 0 ||
+				rules.some((r) => r.trim().length > 0);
+			const guiSend = root!.querySelector<HTMLButtonElement>('.wb-send-btn');
+			if (guiSend) guiSend.textContent = willSend ? 'Send review' : 'Done';
+
+			const gPct = `${((approved / HUNKS.length) * 100).toFixed(1)}%`;
+			const aPct = `${((commented / HUNKS.length) * 100).toFixed(1)}%`;
+			const rPct = `${((rejected / HUNKS.length) * 100).toFixed(1)}%`;
+			const vPct = `${((asked / HUNKS.length) * 100).toFixed(1)}%`;
+
+			root!.querySelectorAll<HTMLElement>('[data-wb-count]').forEach((el) => {
+				el.textContent = `${decided}/${HUNKS.length}`;
+			});
+			root!.querySelectorAll<HTMLElement>('[data-wb-decided-text]').forEach((el) => {
+				el.textContent = `${decided}/${HUNKS.length} decided`;
+			});
+			const pendCount = root!.querySelector<HTMLElement>('[data-wb-pending-count]');
+			const pendBtn = root!.querySelector<HTMLButtonElement>('[data-wb-approve-pending]');
+			if (pendCount) pendCount.textContent = String(pending);
+			if (pendBtn) pendBtn.disabled = pending === 0;
+
+			root!.querySelectorAll<HTMLElement>('[data-wb-hl-green]').forEach((el) => (el.style.width = gPct));
+			root!.querySelectorAll<HTMLElement>('[data-wb-hl-amber]').forEach((el) => (el.style.width = aPct));
+			root!.querySelectorAll<HTMLElement>('[data-wb-hl-red]').forEach((el) => (el.style.width = rPct));
+			root!.querySelectorAll<HTMLElement>('[data-wb-hl-violet]').forEach((el) => (el.style.width = vPct));
+
+			const navGreen = document.querySelector<HTMLElement>('.nav-hairline .seg-green');
+			const navRed = document.querySelector<HTMLElement>('.nav-hairline .seg-red');
+			const navAmber = document.querySelector<HTMLElement>('.nav-hairline .seg-amber');
+			const navRest = document.querySelector<HTMLElement>('.nav-hairline .seg-rest');
+			if (navGreen && navRed && navAmber && navRest) {
+				navGreen.style.flex = String(approved * 33.3 || 0.001);
+				navRed.style.flex = String(rejected * 33.3 || 0.001);
+				navAmber.style.flex = String((commented + asked) * 33.3 || 0.001);
+				navRest.style.flex = String(pending * 33.3 || 0.001);
+			}
+
+			const commitCb = root!.querySelector<HTMLInputElement>('[data-wb-commit]');
+			if (commitCb) commitCb.checked = commitAfter;
+
+			renderTui();
+
+			sheetEl.classList.toggle('is-open', sheetOpen);
+			sheetEl.setAttribute('aria-hidden', String(!sheetOpen));
+			if (sheetOpen) {
+				feedbackEl.textContent = buildFeedback(approved, rejected, commented, asked, pending);
+			}
+		}
+
+		function toggleDecision(idx: number, act: Exclude<Decision, null>) {
+			selectedHunk = idx;
+			activeFile = HUNKS[idx].file;
+			noteHidden[idx] = false;
+			if (decisions[idx] === act) {
+				decisions[idx] = null;
+			} else {
+				decisions[idx] = act;
+				if (!notes[idx] || Object.values(HUNKS[idx].defaultNotes).includes(notes[idx])) {
+					notes[idx] = HUNKS[idx].defaultNotes[act];
+				}
+			}
+			render();
+		}
+
+		// Mode switch
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-mode]').forEach((b) => {
+			b.addEventListener('click', () => {
+				mode = b.dataset.wbMode as 'gui' | 'tui';
+				render();
+			});
+		});
+
+		// Keep slider aligned on resize
+		window.addEventListener('resize', positionSlider);
+
+		// Review / Turn tabs
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-tab]').forEach((b) => {
+			b.addEventListener('click', () => {
+				tab = b.dataset.wbTab as 'review' | 'turn';
+				render();
+			});
+		});
+
+		// Split & Full toggles
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-split]').forEach((b) => {
+			b.addEventListener('click', () => {
+				splitView = !splitView;
+				render();
+			});
+		});
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-full]').forEach((b) => {
+			b.addEventListener('click', () => {
+				fullFile = !fullFile;
+				render();
+			});
+		});
+
+		// Fold buttons in GUI
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-fold-btn]').forEach((b) => {
+			b.addEventListener('click', () => {
+				const f = b.dataset.wbFoldBtn as FileKey;
+				folded[f] = !folded[f];
+				activeFile = f;
+				render();
+			});
+		});
+
+		// Collapsible agent-note context strips
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-strip]').forEach((b) => {
+			b.addEventListener('click', () => {
+				const idx = Number(b.dataset.wbStrip);
+				stripExpanded[idx] = !stripExpanded[idx];
+				render();
+			});
+		});
+
+		// Clicking a hunk selects it
+		root.querySelectorAll<HTMLElement>('[data-wb-hunk]').forEach((el) => {
+			el.addEventListener('click', () => {
+				const idx = Number(el.dataset.wbHunk);
+				if (selectedHunk !== idx) {
+					selectedHunk = idx;
+					activeFile = HUNKS[idx].file;
+					render();
+				}
+			});
+		});
+
+		// Theme toggle synced with site theme
+		root.querySelector<HTMLButtonElement>('[data-wb-theme-toggle]')?.addEventListener('click', () => {
+			const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+			document.documentElement.dataset.theme = next;
+			try {
+				localStorage.setItem('starlight-theme', next);
+			} catch {}
+		});
+
+		// Skip / Reset icon
+		root.querySelector<HTMLButtonElement>('[data-wb-reset]')?.addEventListener('click', () => {
+			decisions[0] = 'approve';
+			decisions[1] = 'reject';
+			decisions[2] = null;
+			notes[0] = HUNKS[0].defaultNotes.reject;
+			notes[1] = HUNKS[1].defaultNotes.reject;
+			notes[2] = HUNKS[2].defaultNotes.ask;
+			noteHidden[0] = noteHidden[1] = noteHidden[2] = false;
+			folded.cargo = false;
+			folded.limiter = false;
+			splitView = false;
+			fullFile = false;
+			commitAfter = false;
+			generalNote = '';
+			generalInput.value = '';
+			rules = [];
+			footDrawer = null;
+			sheetOpen = false;
+			tab = 'review';
+			activeFile = 'limiter';
+			selectedHunk = 1;
+			render();
+			scrollToFile('limiter');
+		});
+
+		// File rail buttons scroll smoothly to the file section
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-file]').forEach((b) => {
+			b.addEventListener('click', () => {
+				const f = b.dataset.wbFile as FileKey;
+				activeFile = f;
+				selectedHunk = f === 'cargo' ? 0 : 1;
+				folded[f] = false;
+				tab = 'review';
+				render();
+				scrollToFile(f);
+			});
+		});
+
+		// File-level actions
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-approve-file]').forEach((b) => {
+			b.addEventListener('click', () => {
+				const f = b.dataset.wbApproveFile as FileKey;
+				HUNKS.forEach((h, i) => {
+					if (h.file === f) decisions[i] = 'approve';
+				});
+				render();
+			});
+		});
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-reject-file]').forEach((b) => {
+			b.addEventListener('click', () => {
+				const f = b.dataset.wbRejectFile as FileKey;
+				HUNKS.forEach((h, i) => {
+					if (h.file === f) {
+						decisions[i] = 'reject';
+						noteHidden[i] = false;
+					}
+				});
+				render();
+			});
+		});
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-comment-file]').forEach((b) => {
+			b.addEventListener('click', () => {
+				const f = b.dataset.wbCommentFile as FileKey;
+				HUNKS.forEach((h, i) => {
+					if (h.file === f) {
+						decisions[i] = 'comment';
+						noteHidden[i] = false;
+						notes[i] = HUNKS[i].defaultNotes.comment;
+					}
+				});
+				render();
+			});
+		});
+
+		// GUI segmented decision buttons
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-act]').forEach((b) => {
+			b.addEventListener('click', (e) => {
+				e.stopPropagation();
+				toggleDecision(Number(b.dataset.hunk), b.dataset.wbAct as Exclude<Decision, null>);
+			});
+		});
+
+		// Approve pending
+		root.querySelector<HTMLButtonElement>('[data-wb-approve-pending]')?.addEventListener('click', () => {
+			decisions.forEach((d, i) => {
+				if (d === null) decisions[i] = 'approve';
+			});
+			render();
+		});
+
+		// Expandable footer drawers
+		root.querySelector<HTMLButtonElement>('[data-wb-toggle-feedback]')?.addEventListener('click', () => {
+			footDrawer = footDrawer === 'feedback' ? null : 'feedback';
+			render();
+			if (footDrawer === 'feedback') generalInput.focus();
+		});
+		root.querySelector<HTMLButtonElement>('[data-wb-toggle-keys]')?.addEventListener('click', () => {
+			footDrawer = footDrawer === 'keys' ? null : 'keys';
+			render();
+		});
+		generalInput?.addEventListener('input', () => {
+			generalNote = generalInput.value;
+			updateFooterCounters();
+			renderTui();
+			if (sheetOpen) refreshFeedbackSheet();
+		});
+		root.querySelector<HTMLButtonElement>('[data-wb-add-rule]')?.addEventListener('click', () => {
+			rules.push('');
+			render();
+			const last = rulesListEl.querySelector<HTMLInputElement>(`[data-rule-idx="${rules.length - 1}"]`);
+			last?.focus();
+		});
+
+		// Commit toggles
+		root.querySelector<HTMLInputElement>('[data-wb-commit]')?.addEventListener('change', (e) => {
+			commitAfter = (e.target as HTMLInputElement).checked;
+			render();
+		});
+		root.querySelector<HTMLButtonElement>('[data-wb-tui-commit]')?.addEventListener('click', () => {
+			commitAfter = !commitAfter;
+			render();
+		});
+
+		// Send review / Sheet close
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-send]').forEach((b) => {
+			b.addEventListener('click', () => {
+				sheetOpen = !sheetOpen;
+				render();
+			});
+		});
+		root.querySelector<HTMLButtonElement>('[data-wb-drawer-close]')?.addEventListener('click', () => {
+			sheetOpen = false;
+			render();
+		});
+		sheetEl.addEventListener('click', (e) => {
+			if (e.target === sheetEl) {
+				sheetOpen = false;
+				render();
+			}
+		});
+
+		// TUI bottom key-line buttons & scroll pct
+		tuiStreamEl?.addEventListener('scroll', updateTuiScrollPct, { passive: true });
+
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-tui-act]').forEach((b) => {
+			b.addEventListener('click', () => {
+				tab = 'review';
+				const act = b.dataset.wbTuiAct!;
+				if (act === 'clear') {
+					decisions[selectedHunk] = null;
+					render();
+				} else {
+					toggleDecision(selectedHunk, act as Exclude<Decision, null>);
+				}
+			});
+		});
+		root.querySelector<HTMLButtonElement>('[data-wb-tui-nav]')?.addEventListener('click', () => {
+			tab = 'review';
+			selectedHunk = (selectedHunk + 1) % HUNKS.length;
+			activeFile = HUNKS[selectedHunk].file;
+			folded[activeFile] = false;
+			render();
+		});
+		root.querySelectorAll<HTMLButtonElement>('[data-wb-tui-tab]').forEach((b) => {
+			b.addEventListener('click', () => {
+				tab = tab === 'review' ? 'turn' : 'review';
+				render();
+			});
+		});
+
+		// Keyboard shortcuts when workbench is focused
+		frameEl.addEventListener('keydown', (e) => {
+			const tag = (e.target as HTMLElement)?.tagName;
+			if (tag === 'TEXTAREA' || tag === 'INPUT') {
+				if (e.key === 'Escape') (e.target as HTMLElement).blur();
+				return;
+			}
+			if (e.metaKey || e.ctrlKey || e.altKey) return;
+			const k = e.key;
+			if (k === 'Escape') {
+				if (sheetOpen) { sheetOpen = false; render(); return; }
+				if (footDrawer) { footDrawer = null; render(); return; }
+				if (tab === 'turn') { tab = 'review'; render(); return; }
+			}
+			if (k === 'a') { tab = 'review'; toggleDecision(selectedHunk, 'approve'); }
+			else if (k === 'r') { tab = 'review'; toggleDecision(selectedHunk, 'reject'); }
+			else if (k === 'c') { tab = 'review'; toggleDecision(selectedHunk, 'comment'); }
+			else if (k === 'w') { tab = 'review'; toggleDecision(selectedHunk, 'ask'); }
+			else if (k === 'x') { decisions[selectedHunk] = null; render(); }
+			else if (k === 's') { splitView = !splitView; render(); }
+			else if (k === 'f') { fullFile = !fullFile; render(); }
+			else if (k === 'o') { commitAfter = !commitAfter; render(); }
+			else if (k === 'm') { footDrawer = footDrawer === 'feedback' ? null : 'feedback'; render(); }
+			else if (k === '?') { footDrawer = footDrawer === 'keys' ? null : 'keys'; render(); }
+			else if (k === ' ') {
+				e.preventDefault();
+				folded[activeFile] = !folded[activeFile];
+				render();
+			} else if (k === 'j' || k === 'ArrowDown') {
+				e.preventDefault();
+				selectedHunk = (selectedHunk + 1) % HUNKS.length;
+				activeFile = HUNKS[selectedHunk].file;
+				folded[activeFile] = false;
+				tab = 'review';
+				render();
+				scrollToFile(activeFile);
+			} else if (k === 'k' || k === 'ArrowUp') {
+				e.preventDefault();
+				selectedHunk = (selectedHunk + HUNKS.length - 1) % HUNKS.length;
+				activeFile = HUNKS[selectedHunk].file;
+				folded[activeFile] = false;
+				tab = 'review';
+				render();
+				scrollToFile(activeFile);
+			} else if (k === 't') {
+				tab = tab === 'review' ? 'turn' : 'review';
+				render();
+			} else if (k === 'S') {
+				sheetOpen = !sheetOpen;
+				render();
+			}
+		});
+
+		render();
+		// Position GUI diff scroll directly at src/limiter.rs on initial load (matches native-gui-review.png)
+		requestAnimationFrame(() => {
+			positionSlider();
+			scrollToFile('limiter', true);
+		});
+	}
+</script>
