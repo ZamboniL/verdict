@@ -89,7 +89,6 @@ const reason = 'Use the tracing crate instead of println.';
 				</div>
 
 				<div class="wb-main v-main">
-					<p class="v-hint" data-loop-hint>Click the file to open it.</p>
 					<div class="v-file" data-loop-hunk hidden>
 						<div class="v-file-head">
 							<span class="v-path"><span class="v-dir">src/</span>limiter.rs</span>
@@ -498,7 +497,6 @@ const reason = 'Use the tracing crate instead of println.';
 	}
 
 	.v-body[hidden],
-	.v-hint[hidden],
 	.v-file[hidden],
 	.v-done[hidden],
 	.v-pin[hidden],
@@ -524,12 +522,6 @@ const reason = 'Use the tracing crate instead of println.';
 		padding: 0 14px 16px;
 	}
 
-	.v-hint {
-		margin: 2.4rem 0 0;
-		color: var(--faint);
-		font-size: 0.84rem;
-		text-align: center;
-	}
 
 	.v-file {
 		display: flex;
@@ -754,7 +746,6 @@ const reason = 'Use the tracing crate instead of println.';
 		const file = $<HTMLButtonElement>('[data-loop-file]');
 		const pip = $('[data-loop-pip]');
 		const fileMeta = $('[data-loop-file-meta]');
-		const hint = $('[data-loop-hint]');
 		const hunk = $('[data-loop-hunk]');
 		const del = $('[data-loop-del]');
 		const flag = $('[data-loop-flag]');
@@ -862,14 +853,12 @@ const reason = 'Use the tracing crate instead of println.';
 			round.textContent = label;
 			vbody.hidden = false;
 			done.hidden = true;
-			hint.hidden = false;
-			hunk.hidden = true;
-			file.classList.remove('is-active');
+			hunk.hidden = false;
+			file.classList.add('is-active');
 		};
 
 		const showDone = (text: string) => {
 			hunk.hidden = true;
-			hint.hidden = true;
 			done.hidden = false;
 			doneText.textContent = text;
 			send.disabled = true;
@@ -892,7 +881,6 @@ const reason = 'Use the tracing crate instead of println.';
 			verdict.setAttribute('aria-hidden', 'true');
 			round.textContent = '';
 			vbody.hidden = true;
-			hint.hidden = false;
 			hunk.hidden = true;
 			done.hidden = true;
 			file.classList.remove('is-active');
@@ -939,30 +927,27 @@ const reason = 'Use the tracing crate instead of println.';
 			openReview('review 1');
 			setStage(
 				'open',
-				"When the agent tries to end its turn, Verdict's hook opens the review, and the agent waits for you. <strong>Click the file</strong> to see what changed.",
+				"When the agent tries to end its turn, Verdict's hook opens the review on what changed, and the agent waits for you. A hunk is one block of changed lines. <strong>Approve</strong> this one, or <strong>reject</strong> it.",
 			);
-			cue(file);
+			cue(approve.parentElement);
 		});
 
-		// 2 → 3: open the file and its hunk.
-		file.addEventListener('click', () => {
-			if (stage !== 'open' && stage !== 'round2') return;
-			file.classList.add('is-active');
-			hint.hidden = true;
-			hunk.hidden = false;
-			cue(null);
+		// 2 → 3: the first decision. Sending it is the next step.
+		const decide = (value: 'approve' | 'reject') => {
+			setChoice(value);
 			if (stage === 'open') {
 				setStage(
 					'decide',
-					'A hunk is one block of changed lines. <strong>Approve</strong> it, or <strong>reject</strong> it with a reason, then press <strong>Send review</strong>.',
+					value === 'reject'
+						? 'Say why you rejected it. The agent gets your reason with the code it\'s about. Then press <strong>Send review</strong>.'
+						: 'Approved. You can still change your mind, or press <strong>Send review</strong>.',
 				);
 			}
-			cue(approve);
-		});
+		};
 
-		approve.addEventListener('click', () => setChoice('approve'));
+		approve.addEventListener('click', () => decide('approve'));
 		reject.addEventListener('click', () => {
-			setChoice('reject');
+			decide('reject');
 			reasonInput.focus({ preventScroll: true });
 			reasonInput.select();
 		});
@@ -1036,9 +1021,9 @@ const reason = 'Use the tracing crate instead of println.';
 			setChoice(null);
 			setStage(
 				'round2',
-				'When the agent stops again, the next review shows only what it changed, with your reason pinned above the fix. <strong>Click the file</strong>, approve the fix, and send.',
+				'When the agent stops again, the next review shows only what it changed, with your reason pinned above the fix. <strong>Approve</strong> the fix and send.',
 			);
-			cue(file);
+			cue(approve.parentElement);
 		});
 
 		restart.addEventListener('click', reset);

@@ -469,9 +469,9 @@ impl App {
     fn general_note_col(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("GENERAL FEEDBACK")
-                    .font(sans_semibold(10.5))
-                    .color(pal.faint),
+                RichText::new("General feedback")
+                    .font(sans_semibold(11.5))
+                    .color(pal.muted),
             );
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
@@ -507,15 +507,15 @@ impl App {
                 }
                 // The rules file's path, shortened from the left to fit before the link.
                 ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-                    let font = sans_semibold(10.5);
+                    let font = sans_semibold(11.5);
                     let room = ui.available_width()
                         - 8.0
-                        - text_width(ui.painter(), font.clone())("LASTING RULES ()");
+                        - text_width(ui.painter(), font.clone())("Lasting rules ()");
                     let file = fit_start(rules_file, room, text_width(ui.painter(), font.clone()));
                     ui.label(
-                        RichText::new(format!("LASTING RULES ({file})"))
+                        RichText::new(format!("Lasting rules ({file})"))
                             .font(font)
-                            .color(pal.faint),
+                            .color(pal.muted),
                     );
                 });
             });
@@ -633,9 +633,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             ui.label(
-                RichText::new(format!("FILES ({})", self.r.files.len()))
-                    .font(sans_semibold(10.5))
-                    .color(pal.faint),
+                RichText::new(format!("Files ({})", self.r.files.len()))
+                    .font(sans_semibold(11.5))
+                    .color(pal.muted),
             );
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(6.0);
@@ -807,9 +807,9 @@ impl App {
                                     ui.add_space(24.0);
                                 }
                                 ui.label(
-                                    RichText::new(s.title.to_uppercase())
-                                        .font(sans_semibold(10.5))
-                                        .color(pal.faint),
+                                    RichText::new(s.title)
+                                        .font(sans_semibold(11.5))
+                                        .color(pal.muted),
                                 );
                                 ui.add_space(8.0);
                                 egui::Frame::new()
