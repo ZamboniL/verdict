@@ -6,7 +6,9 @@
 use super::code::rows_ui;
 use super::icons::{self, Icon};
 use super::theme::{Palette, mono_light, mono_medium, sans_semibold};
-use super::widgets::{decision_bar, icon_button, note_box, note_box_id, reason_chips, text_link};
+use super::widgets::{
+    decision_bar, icon_button, measure_width, note_box, note_box_id, reason_chips, text_link,
+};
 use crate::diff::{self, Decision, FileHl, Hunk};
 use eframe::egui::{self, Align, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
 
@@ -249,42 +251,60 @@ fn hunk_header(
         |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
 
-            if let Some(l) = &c.label {
-                let col = if c.selected { pal.text } else { pal.muted };
-                ui.label(RichText::new(l).font(mono_medium(11.5)).color(col));
-            }
-
-            let ctx_tail = hunk_context(&h.header);
-            if !ctx_tail.is_empty() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(ctx_tail)
-                            .font(mono_light(11.5))
-                            .color(pal.muted),
-                    )
-                    .truncate(),
-                );
-            }
-
-            if has_hunk_note(h.decision) && c.note_hidden {
-                let col = pal.decision_color(h.decision);
-                let label = if h.note.trim().is_empty() {
-                    "Add note"
-                } else {
-                    "Show note"
-                };
-                if text_link(ui, label, col, pal.text)
-                    .on_hover_text("Expand the note box for this hunk")
-                    .clicked()
-                {
-                    *toggle_note_hide = true;
-                }
-            }
-
+            // The decision bar goes in first, from the right, so the hunk's
+            // context gets only the room it leaves.
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 if let Some(d) = decision_bar(ui, h.decision, pal) {
                     *action = Some(d);
                 }
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if let Some(l) = &c.label {
+                        let col = if c.selected { pal.text } else { pal.muted };
+                        ui.label(RichText::new(l).font(mono_medium(11.5)).color(col));
+                    }
+
+                    let note_link = |ui: &mut egui::Ui| {
+                        if !(has_hunk_note(h.decision) && c.note_hidden) {
+                            return false;
+                        }
+                        let col = pal.decision_color(h.decision);
+                        let label = if h.note.trim().is_empty() {
+                            "Add note"
+                        } else {
+                            "Show note"
+                        };
+                        text_link(ui, label, col, pal.text)
+                            .on_hover_text("Expand the note box for this hunk")
+                            .clicked()
+                    };
+
+                    let ctx_tail = hunk_context(&h.header);
+                    if !ctx_tail.is_empty() {
+                        // Leave room for the note link after it.
+                        let link_w = measure_width(ui, |ui| {
+                            note_link(ui);
+                        });
+                        let gap = if link_w > 0.0 { 8.0 } else { 0.0 };
+                        let room = ui.available_width() - link_w - gap;
+                        ui.scope(|ui| {
+                            ui.set_max_width(room.max(0.0));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(ctx_tail)
+                                        .font(mono_light(11.5))
+                                        .color(pal.muted),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+
+                    if note_link(ui) {
+                        *toggle_note_hide = true;
+                    }
+                });
             });
         },
     )
@@ -324,7 +344,7 @@ fn context_strip(
             if expanded {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 for (i, n) in notes.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    let note = |ui: &mut egui::Ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         icons::label(ui, n.icon, n.color);
                         let lbl = ui.add(
@@ -335,13 +355,19 @@ fn context_strip(
                         if let Some(t) = &n.tip {
                             lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
                         }
-                        if i == 0 {
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if text_link(ui, "less", pal.faint, pal.text).clicked() {
-                                    toggled = true;
-                                }
-                            });
+                    };
+                    if i > 0 {
+                        ui.horizontal(note);
+                        continue;
+                    }
+                    // `less` goes in first, from the right, so the first note wraps
+                    // before it instead of running under it.
+                    ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+                        if text_link(ui, "less", pal.faint, pal.text).clicked() {
+                            toggled = true;
                         }
+                        ui.add_space(6.0);
+                        ui.with_layout(egui::Layout::left_to_right(Align::Min), note);
                     });
                 }
             } else {

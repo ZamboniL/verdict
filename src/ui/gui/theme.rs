@@ -481,6 +481,42 @@ mod tests {
     use super::*;
     use crate::testutil;
 
+    /// The code font must not join characters: Geist Mono 1.700 drew `->`, `=>`,
+    /// `!==` and friends as ligatures one cell wide, which lost columns and drew
+    /// over the character before them.
+    #[test]
+    fn code_font_draws_every_character_in_its_own_cell() {
+        let ctx = egui::Context::default();
+        setup_fonts(&ctx);
+        let codes = [
+            "$this->baz",
+            "fn($y) => $y",
+            "$x !== null",
+            "a <= b",
+            "--debug",
+            "[...id]",
+        ];
+        let mut widths = Vec::new();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let width = |s: &str| {
+                ui.painter()
+                    .layout_no_wrap(s.into(), FontId::monospace(13.0), Color32::WHITE)
+                    .size()
+                    .x
+            };
+            widths = std::iter::once("s").chain(codes).map(width).collect();
+        });
+        out.textures_delta.clear();
+        let cell = widths[0];
+        for (code, w) in codes.iter().zip(&widths[1..]) {
+            let cells = code.chars().count() as f32;
+            assert!(
+                (w - cells * cell).abs() < 0.5,
+                "{code:?} is {w} wide, not {cells} cells of {cell}"
+            );
+        }
+    }
+
     #[test]
     fn remembers_the_theme_and_keeps_other_keys() {
         let dir = testutil::temp_dir("window-theme");

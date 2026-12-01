@@ -8,7 +8,10 @@ use super::code::{gap_ui, max_chars};
 use super::hunk::{CardNote, HunkCtx, fold_arrow, hunk_ui, pinned_hunk_header, pinned_ui};
 use super::icons::{self, Icon};
 use super::theme::{Palette, mono_light, mono_medium, sans_light, sans_semibold};
-use super::widgets::{line_stats, note_box_id, pill, reason_chips, split_path, text_link};
+use super::widgets::{
+    fit_end, fit_start, line_stats, measure_width, note_box_id, pill, reason_chips, split_path,
+    text_link, text_width,
+};
 use super::{App, Focus};
 use crate::diff::{DLine, Decision, FileDiff};
 use crate::followup::{Asked, Linked};
@@ -473,63 +476,9 @@ fn file_header_row(
         ui.spacing_mut().item_spacing.x = 8.0;
 
         let arrow = fold_arrow(ui, sec.collapsed, pal);
-        let path = ui
-            .add(egui::Label::new(path_job(&f.path, pal)).sense(Sense::click()))
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if arrow.clicked() || path.clicked() {
-            clicks.fold = Some(fi);
-        }
-
-        if let Some(from) = &f.old_path {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                icons::label(ui, Icon::From, pal.faint);
-                ui.label(RichText::new(from).font(mono_light(11.5)).color(pal.faint));
-            })
-            .response
-            .on_hover_text(format!("Renamed from {from}"));
-        }
-
-        if let Some(ins) = sec.insight
-            && ins.noise
-        {
-            pill(ui, None, "generated", pal.faint, pal.subtle, pal.border)
-                .on_hover_text("Lockfile or generated file: z approves them all");
-        }
-
-        line_stats(ui, f.line_stats(), 12.0, pal);
-
-        if let Some(hl) = &f.hl {
-            ui.label(
-                RichText::new(&hl.lang)
-                    .font(mono_light(11.0))
-                    .color(pal.faint),
-            );
-        }
-
-        if let Some(ins) = sec.insight {
-            for (sev, n) in ins.tally() {
-                let tip: Vec<String> = ins
-                    .flags
-                    .iter()
-                    .filter(|fl| fl.severity() == sev)
-                    .map(|fl| fl.head())
-                    .collect();
-                let col = pal.severity_color(sev);
-                let (bg, bd) = match sev {
-                    crate::risk::Severity::High => (pal.red_bg, pal.red_bd),
-                    crate::risk::Severity::Medium => (pal.amber_bg, pal.amber_bd),
-                    crate::risk::Severity::Low => (pal.subtle, pal.border),
-                };
-                pill(ui, Some(Icon::Warning), &n.to_string(), col, bg, bd).on_hover_text(format!(
-                    "{} risk:\n{}",
-                    sev.label(),
-                    tip.join("\n")
-                ));
-            }
-        }
-
-        // Right-aligned quiet whole-file links
+        let mut path_clicked = false;
+        // The quiet whole-file links go in first, from the right, so the path
+        // and its badges get only the room they leave.
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             for (d, label, on, col, tip) in [
@@ -588,34 +537,127 @@ fn file_header_row(
                     clicks.toggle_file_note_hide = Some(fi);
                 }
             }
+            ui.add_space(8.0);
+
+            // Left of the links: the path, shortened to leave room for its badges.
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let badges = |ui: &mut egui::Ui| {
+                    if let Some(from) = &f.old_path {
+                        let font = mono_light(11.5);
+                        let from_fit =
+                            fit_start(from, FROM_MAX_W, text_width(ui.painter(), font.clone()));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            icons::label(ui, Icon::From, pal.faint);
+                            ui.label(RichText::new(from_fit).font(font).color(pal.faint));
+                        })
+                        .response
+                        .on_hover_text(format!("Renamed from {from}"));
+                    }
+
+                    if let Some(ins) = sec.insight
+                        && ins.noise
+                    {
+                        pill(ui, None, "generated", pal.faint, pal.subtle, pal.border)
+                            .on_hover_text("Lockfile or generated file: z approves them all");
+                    }
+
+                    line_stats(ui, f.line_stats(), 12.0, pal);
+
+                    if let Some(hl) = &f.hl {
+                        ui.label(
+                            RichText::new(&hl.lang)
+                                .font(mono_light(11.0))
+                                .color(pal.faint),
+                        );
+                    }
+
+                    if let Some(ins) = sec.insight {
+                        for (sev, n) in ins.tally() {
+                            let tip: Vec<String> = ins
+                                .flags
+                                .iter()
+                                .filter(|fl| fl.severity() == sev)
+                                .map(|fl| fl.head())
+                                .collect();
+                            let col = pal.severity_color(sev);
+                            let (bg, bd) = match sev {
+                                crate::risk::Severity::High => (pal.red_bg, pal.red_bd),
+                                crate::risk::Severity::Medium => (pal.amber_bg, pal.amber_bd),
+                                crate::risk::Severity::Low => (pal.subtle, pal.border),
+                            };
+                            pill(ui, Some(Icon::Warning), &n.to_string(), col, bg, bd)
+                                .on_hover_text(format!(
+                                    "{} risk:\n{}",
+                                    sev.label(),
+                                    tip.join("\n")
+                                ));
+                        }
+                    }
+                };
+                let room = ui.available_width() - measure_width(ui, badges) - 8.0;
+                let (job, cut) = path_job(ui.painter(), &f.path, room, pal);
+                let mut path = ui
+                    .add(egui::Label::new(job).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if cut {
+                    path = path.on_hover_text(&f.path);
+                }
+                path_clicked = path.clicked();
+                badges(ui);
+            });
         });
+        if arrow.clicked() || path_clicked {
+            clicks.fold = Some(fi);
+        }
     })
     .response
     .rect
 }
 
-fn path_job(path: &str, pal: &Palette) -> LayoutJob {
+/// Widest a rename's old path gets in a file heading before it's shortened.
+const FROM_MAX_W: f32 = 240.0;
+
+/// The heading's path in `room` points wide: whole if it fits, else with the
+/// directory cut from the left (`…/nested/main.rs`), else the file name alone,
+/// cut at the end. Also says whether anything was cut.
+fn path_job(p: &egui::Painter, path: &str, room: f32, pal: &Palette) -> (LayoutJob, bool) {
+    let dir_font = mono_light(14.0);
+    let name_font = mono_medium(14.5);
     let (dir, name) = split_path(path);
+    let dir_w = text_width(p, dir_font.clone());
+    let name_w = text_width(p, name_font.clone());
+    let name_room = room - dir_w(if dir.is_empty() { "" } else { "…/" });
+    let (fit_dir, fit_name) = if dir_w(dir) + name_w(name) <= room {
+        (dir.to_owned(), name.to_owned())
+    } else if name_w(name) <= name_room {
+        (fit_start(dir, room - name_w(name), &dir_w), name.to_owned())
+    } else {
+        (String::new(), fit_end(name, room, &name_w))
+    };
+    let cut = fit_dir != dir || fit_name != name;
+    let (dir, name) = (fit_dir, fit_name);
     let mut job = LayoutJob::default();
     job.append(
-        dir,
+        &dir,
         0.0,
         TextFormat {
-            font_id: mono_light(14.0),
+            font_id: dir_font,
             color: pal.faint,
             ..Default::default()
         },
     );
     job.append(
-        name,
+        &name,
         0.0,
         TextFormat {
-            font_id: mono_medium(14.5),
+            font_id: name_font,
             color: pal.text,
             ..Default::default()
         },
     );
-    job
+    (job, cut)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -176,6 +176,7 @@ pub(super) fn text_link(
 }
 
 /// Restrained tinted pill with optional leading dot or icon (`Approved`, `generated`, warnings).
+/// Text too long for the room left in the row ends in `…`.
 pub(super) fn pill(
     ui: &mut egui::Ui,
     icon: Option<Icon>,
@@ -184,15 +185,16 @@ pub(super) fn pill(
     bg: Color32,
     border: Color32,
 ) -> egui::Response {
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), fg);
     let icon_w = match (icon, text.is_empty()) {
         (None, _) => 0.0,
         (Some(_), true) => 14.0,
         (Some(_), false) => 16.0,
     };
     let pad = if text.is_empty() { 4.0 } else { 8.0 };
+    let font = FontId::proportional(11.0);
+    let room = ui.available_width() - icon_w - pad * 2.0;
+    let text = fit_end(text, room, text_width(ui.painter(), font.clone()));
+    let g = ui.painter().layout_no_wrap(text, font, fg);
     let w = g.size().x + icon_w + pad * 2.0;
     let h = g.size().y.max(16.0) + 4.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
@@ -357,10 +359,17 @@ pub(super) fn reason_chips(ui: &mut egui::Ui, reasons: &[String], buf: &mut Stri
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+        // A chip wider than a whole line ends in `…`; the full reason is still used.
+        let room = ui.max_rect().width() - 18.0;
+        let font = FontId::proportional(11.0);
         for r in reasons {
-            let g = ui
-                .painter()
-                .layout_no_wrap(r.clone(), FontId::proportional(11.0), pal.muted);
+            let text = fit_end(r, room, text_width(ui.painter(), font.clone()));
+            let tip = if text == *r {
+                "Use this saved reason".to_owned()
+            } else {
+                format!("Use this saved reason: {r}")
+            };
+            let g = ui.painter().layout_no_wrap(text, font.clone(), pal.muted);
             let (rect, resp) =
                 ui.allocate_exact_size(vec2(g.size().x + 18.0, 22.0), Sense::click());
             if ui.is_rect_visible(rect) {
@@ -384,7 +393,7 @@ pub(super) fn reason_chips(ui: &mut egui::Ui, reasons: &[String], buf: &mut Stri
                     .galley(pos, g, if resp.hovered() { pal.text } else { pal.muted });
             }
             if resp
-                .on_hover_text("Use this saved reason")
+                .on_hover_text(tip)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
@@ -400,6 +409,67 @@ pub(super) fn split_path(path: &str) -> (&str, &str) {
         Some(i) => (&path[..=i], &path[i + 1..]),
         None => ("", path),
     }
+}
+
+/// The longest tail of `text` that fits in `max_w` after a leading `…`, or all of
+/// it when it fits. Cuts at a `/` where it can, so a directory reads `…/on/forever/`
+/// rather than `…ver/on/forever/`. `width` measures a string as it will be drawn.
+pub(super) fn fit_start(text: &str, max_w: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= max_w {
+        return text.to_owned();
+    }
+    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).collect();
+    // The first start whose tail fits: tails only get shorter, so search for it.
+    let i = starts.partition_point(|&i| width(&format!("…{}", &text[i..])) > max_w);
+    let Some(&cut) = starts.get(i) else {
+        return "…".to_owned();
+    };
+    let tail = &text[cut..];
+    // Cut mid-name: drop the rest of that name, unless it's the last one.
+    let tail = match tail.find('/') {
+        Some(slash) if !text[..cut].ends_with('/') && slash + 1 < tail.len() => &tail[slash..],
+        _ => tail,
+    };
+    format!("…{tail}")
+}
+
+/// The longest head of `text` that fits in `max_w` before a trailing `…`, or all of
+/// it when it fits.
+pub(super) fn fit_end(text: &str, max_w: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= max_w {
+        return text.to_owned();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    // Heads only get longer, so find the first end that no longer fits.
+    let n = ends.partition_point(|&i| width(&format!("{}…", &text[..i])) <= max_w);
+    match n.checked_sub(1).map(|k| ends[k]) {
+        Some(end) if end > 0 => format!("{}…", &text[..end]),
+        _ => "…".to_owned(),
+    }
+}
+
+/// `width` for [`fit_start`] and [`fit_end`]: how wide `font` draws a string.
+pub(super) fn text_width(p: &egui::Painter, font: FontId) -> impl Fn(&str) -> f32 + use<> {
+    let p = p.clone();
+    move |s| {
+        p.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    }
+}
+
+/// How wide `add` draws, without drawing it or reacting to the mouse. For laying
+/// out a row whose earlier item must shrink to leave room for later ones.
+pub(super) fn measure_width(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("measure_width")
+            .layout(*ui.layout())
+            .invisible()
+            .sizing_pass(),
+    );
+    add(&mut child);
+    child.min_rect().width()
 }
 
 /// Slim horizontal progress bar in the footer.
@@ -470,4 +540,56 @@ pub(super) fn line_stats(ui: &mut egui::Ui, s: diff::LineStats, size: f32, pal: 
         if s.added == 1 { "" } else { "s" },
         s.removed
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit_end, fit_start};
+
+    /// One unit per character, like a monospace font.
+    fn chars(s: &str) -> f32 {
+        s.chars().count() as f32
+    }
+
+    #[test]
+    fn text_that_fits_is_left_alone() {
+        assert_eq!(fit_start("src/ui/", 7.0, chars), "src/ui/");
+        assert_eq!(fit_end("main.rs", 7.0, chars), "main.rs");
+    }
+
+    #[test]
+    fn fit_start_keeps_the_end_and_cuts_at_a_slash() {
+        let dir = "src/components/really/deeply/nested/";
+        assert_eq!(fit_start(dir, 16.0, chars), "…/deeply/nested/");
+        assert_eq!(fit_start(dir, 15.0, chars), "…deeply/nested/");
+        assert_eq!(fit_start(dir, 13.0, chars), "…/nested/");
+        // No slash to cut at in what's left: cut mid-word.
+        assert_eq!(fit_start("abcdefghij", 5.0, chars), "…ghij");
+        assert_eq!(fit_start("abcdefghij", 0.5, chars), "…");
+    }
+
+    #[test]
+    fn fit_end_keeps_the_start() {
+        assert_eq!(fit_end("abcdefghij", 5.0, chars), "abcd…");
+        assert_eq!(fit_end("abcdefghij", 1.0, chars), "…");
+    }
+
+    #[test]
+    fn fitted_text_never_overflows() {
+        let texts = [
+            "",
+            "a",
+            "src/ui/gui/",
+            "an_extraordinarily_long_file_name.rs",
+            "日本語/ファイル.rs",
+        ];
+        for t in texts {
+            for w in 0..45 {
+                let w = w as f32;
+                for fit in [fit_start(t, w, chars), fit_end(t, w, chars)] {
+                    assert!(chars(&fit) <= w.max(1.0), "{t:?} in {w}: {fit:?}");
+                }
+            }
+        }
+    }
 }

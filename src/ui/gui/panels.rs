@@ -9,8 +9,8 @@ use super::theme::{
     serif_family,
 };
 use super::widgets::{
-    icon_button, line_stats, note_box, paint_progress_segments, pill, primary_button, progress_bar,
-    split_path, text_link, toggle_button,
+    fit_end, fit_start, icon_button, line_stats, note_box, paint_progress_segments, pill,
+    primary_button, progress_bar, split_path, text_link, text_width, toggle_button,
 };
 use super::{App, FooterDrawer, Tab, chrome};
 use crate::brief::{self, Section, Tone};
@@ -22,6 +22,9 @@ use eframe::egui::{
     vec2,
 };
 
+/// Width of the top bar's centered Review | Turn switcher.
+const SWITCH_W: f32 = 196.0;
+
 impl App {
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let c = self.r.counts();
@@ -32,6 +35,7 @@ impl App {
         let unaddressed = self.r.linked.unaddressed.len();
 
         let full_rect = ui.max_rect();
+        let switcher = has_turn && full_rect.width() >= 680.0;
         ui.horizontal(|ui| {
             ui.set_min_height(34.0);
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -39,48 +43,8 @@ impl App {
                 ui.add_space(self.frame.left_inset());
             }
 
-            // Left zone: Serif "Verdict" / repo (+ subtle read-only or warning pills)
-            ui.label(
-                RichText::new("Verdict")
-                    .font(FontId::new(17.5, serif_family()))
-                    .italics()
-                    .color(pal.text),
-            );
-            ui.label(RichText::new("/").font(sans_light(14.0)).color(pal.border));
-            let name = self.repo.file_name().unwrap_or_default().to_string_lossy();
-            ui.label(RichText::new(name).font(sans_medium(13.5)).color(pal.muted));
-
-            if self.r.source.read_only() {
-                pill(
-                    ui,
-                    Some(Icon::Eye),
-                    &self.r.source.describe(),
-                    pal.muted,
-                    pal.subtle,
-                    pal.border,
-                )
-                .on_hover_text(
-                    "Feedback only: submitting builds the message and records no approvals",
-                );
-            }
-            if let Some(reg) = REG.get()
-                && !reg.warnings.is_empty()
-            {
-                pill(
-                    ui,
-                    Some(Icon::Warning),
-                    &reg.warnings.len().to_string(),
-                    pal.amber,
-                    pal.amber_bg,
-                    pal.amber_bd,
-                )
-                .on_hover_text(format!(
-                    "Syntax highlighting warnings:\n{}",
-                    reg.warnings.join("\n")
-                ));
-            }
-
-            // Right zone: view controls + theme toggle + primary Send + window chrome
+            // Right zone first: view controls + theme toggle + primary Send + window
+            // chrome. The left zone gets what they and the centered switcher leave.
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 if self.frame == chrome::Frame::Own {
@@ -137,12 +101,80 @@ impl App {
                     self.drafts.discard();
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+
+                // Left zone: Serif "Verdict" / repo (+ subtle read-only or warning pills)
+                let mut left_w = ui.available_width();
+                if switcher {
+                    left_w = left_w.min(full_rect.center().x - SWITCH_W / 2.0 - 12.0 - ui.max_rect().left());
+                }
+                let left_rect = Rect::from_min_size(
+                    ui.max_rect().left_top(),
+                    vec2(left_w.max(0.0), ui.max_rect().height()),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(left_rect)
+                        .layout(egui::Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.label(
+                            RichText::new("Verdict")
+                                .font(FontId::new(17.5, serif_family()))
+                                .italics()
+                                .color(pal.text),
+                        );
+                        ui.label(RichText::new("/").font(sans_light(14.0)).color(pal.border));
+                        let name = self.repo.file_name().unwrap_or_default().to_string_lossy();
+                        let font = sans_medium(13.5);
+                        // Leave the source pill at least a little room after the name.
+                        let pill_min = if self.r.source.read_only() { 80.0 } else { 0.0 };
+                        let room = ui.available_width() - pill_min;
+                        let fit = fit_end(&name, room, text_width(ui.painter(), font.clone()));
+                        let cut = fit != name;
+                        let resp = ui.label(RichText::new(fit).font(font).color(pal.muted));
+                        if cut {
+                            resp.on_hover_text(self.repo.display().to_string());
+                        }
+
+                        if self.r.source.read_only() {
+                            pill(
+                                ui,
+                                Some(Icon::Eye),
+                                &self.r.source.describe(),
+                                pal.muted,
+                                pal.subtle,
+                                pal.border,
+                            )
+                            .on_hover_text(format!(
+                                "{}\nFeedback only: submitting builds the message and records no approvals",
+                                self.r.source.describe()
+                            ));
+                        }
+                        if let Some(reg) = REG.get()
+                            && !reg.warnings.is_empty()
+                        {
+                            pill(
+                                ui,
+                                Some(Icon::Warning),
+                                &reg.warnings.len().to_string(),
+                                pal.amber,
+                                pal.amber_bg,
+                                pal.amber_bd,
+                            )
+                            .on_hover_text(format!(
+                                "Syntax highlighting warnings:\n{}",
+                                reg.warnings.join("\n")
+                            ));
+                        }
+
+                    },
+                );
             });
         });
 
         // Centered segmented switcher (`Review 2/5` | `Turn ●`) drawn cleanly in the
         // middle of the top bar when there is room.
-        if has_turn && full_rect.width() >= 680.0 {
+        if switcher {
             let dot_col = if unaddressed > 0 {
                 Some(pal.amber)
             } else {
@@ -154,7 +186,7 @@ impl App {
                 (None, n) if n > 0 => format!("Turn overview: {n} not addressed  (t)"),
                 _ => "Turn overview: prompt, checks, and agent summary  (t)".into(),
             };
-            let sw_w = 196.0;
+            let sw_w = SWITCH_W;
             let sw_h = 28.0;
             let cx = full_rect.center().x;
             let cy = full_rect.center().y;
@@ -232,11 +264,19 @@ impl App {
                 .inner_margin(egui::Margin::symmetric(16, 5))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&n).size(12.0).color(pal.amber));
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        // Dismiss first, from the right, so a long notice wraps
+                        // before it instead of running under it.
+                        ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
                             if text_link(ui, "Dismiss", pal.amber, pal.text).clicked() {
                                 dismiss = true;
                             }
+                            ui.add_space(8.0);
+                            ui.with_layout(egui::Layout::left_to_right(Align::Min), |ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&n).size(12.0).color(pal.amber))
+                                        .wrap(),
+                                );
+                            });
                         });
                     });
                 });
@@ -463,11 +503,6 @@ impl App {
 
     fn rules_col(&mut self, ui: &mut egui::Ui, rules_file: &str, pal: &Palette) {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("LASTING RULES ({rules_file})"))
-                    .font(sans_semibold(10.5))
-                    .color(pal.faint),
-            );
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 if text_link(ui, "+ Add rule", pal.text, pal.muted)
                     .on_hover_text(format!("Add a rule to {rules_file}  (!)"))
@@ -476,6 +511,19 @@ impl App {
                     let i = self.r.add_rule();
                     self.focus.rule = Some(i);
                 }
+                // The rules file's path, shortened from the left to fit before the link.
+                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                    let font = sans_semibold(10.5);
+                    let room = ui.available_width()
+                        - 8.0
+                        - text_width(ui.painter(), font.clone())("LASTING RULES ()");
+                    let file = fit_start(rules_file, room, text_width(ui.painter(), font.clone()));
+                    ui.label(
+                        RichText::new(format!("LASTING RULES ({file})"))
+                            .font(font)
+                            .color(pal.faint),
+                    );
+                });
             });
         });
         if self.r.rules.is_empty() {
@@ -998,15 +1046,10 @@ fn file_row(
     } else {
         (pal.muted, FontId::proportional(12.5))
     };
-    let g_name = p.layout_no_wrap(name.to_owned(), name_font, name_col);
-    let clip1 = Rect::from_min_max(
-        pos2(rect.left() + pad_x, rect.top()),
-        pos2(
-            (right - pips_w - 6.0).max(rect.left() + pad_x),
-            row2_y - 4.0,
-        ),
-    );
-    p.with_clip_rect(clip1.intersect(p.clip_rect())).galley(
+    let name_room = right - pips_w - 6.0 - (rect.left() + pad_x);
+    let name = fit_end(name, name_room, text_width(p, name_font.clone()));
+    let g_name = p.layout_no_wrap(name, name_font, name_col);
+    p.galley(
         pos2(rect.left() + pad_x, row1_y - g_name.size().y / 2.0),
         g_name,
         name_col,
@@ -1043,15 +1086,10 @@ fn file_row(
     } else {
         dir.trim_end_matches('/')
     };
-    let g_sub = p.layout_no_wrap(sub.to_owned(), mono_light(10.5), pal.faint);
-    let clip2 = Rect::from_min_max(
-        pos2(rect.left() + pad_x, row2_y - 8.0),
-        pos2(
-            (right - stats_w - 6.0).max(rect.left() + pad_x),
-            rect.bottom(),
-        ),
-    );
-    p.with_clip_rect(clip2.intersect(p.clip_rect())).galley(
+    let sub_room = right - stats_w - 6.0 - (rect.left() + pad_x);
+    let sub = fit_start(sub, sub_room, text_width(p, mono_light(10.5)));
+    let g_sub = p.layout_no_wrap(sub, mono_light(10.5), pal.faint);
+    p.galley(
         pos2(rect.left() + pad_x, row2_y - g_sub.size().y / 2.0),
         g_sub,
         pal.faint,
