@@ -379,6 +379,62 @@ h3 {
 	color: var(--fg);
 }
 
+.eyebrow {
+	margin: 0 0 0.85rem;
+	color: var(--muted);
+	font: 500 0.82rem var(--font-mono);
+}
+
+.hero-any {
+	margin: 0.25rem 0 0;
+	max-width: 52ch;
+	color: var(--faint);
+	font-size: 0.8rem;
+	line-height: 1.6;
+}
+
+.hero-any code {
+	font-size: 0.76rem;
+}
+
+.hero-any a {
+	color: var(--muted);
+	text-decoration: underline;
+	text-decoration-color: var(--border);
+	text-underline-offset: 3px;
+}
+
+.hero-any a:hover {
+	color: var(--fg);
+}
+
+/* ---------- interactive loop guide ---------- */
+
+.loop-section {
+	padding: 64px 0 56px;
+	border-bottom: 1px solid var(--border);
+}
+
+.loop-head {
+	margin-bottom: 1.6rem;
+}
+
+.loop-head h2 {
+	font-size: clamp(1.45rem, 2.8vw, 1.9rem);
+}
+
+.loop-head p {
+	margin: 0.5rem 0 0;
+	color: var(--muted);
+	font-size: 0.95rem;
+}
+
+@media (max-width: 600px) {
+	.loop-section {
+		padding: 44px 0 40px;
+	}
+}
+
 @media (max-width: 1180px) {
 	.hero h1 {
 		font-size: clamp(2.05rem, 4.6vw, 2.95rem);
@@ -1489,9 +1545,8 @@ h3 {
 }
 
 .wb-turn-kicker {
-	color: var(--faint);
-	font: 600 10.5px var(--font-sans);
-	letter-spacing: 0.04em;
+	color: var(--muted);
+	font: 600 11.5px var(--font-sans);
 	margin-bottom: 6px;
 }
 
@@ -1549,8 +1604,8 @@ h3 {
 	align-items: center;
 	justify-content: space-between;
 	gap: 8px;
-	font: 600 10.5px var(--font-sans);
-	color: var(--faint);
+	font: 600 11.5px var(--font-sans);
+	color: var(--muted);
 }
 
 .wb-foot-col-sub {
@@ -2383,9 +2438,7 @@ h3 {
 	display: block;
 	margin-bottom: 0.45rem;
 	color: var(--faint);
-	font: 500 0.7rem var(--font-mono);
-	text-transform: uppercase;
-	letter-spacing: 0.09em;
+	font: 500 0.78rem var(--font-mono);
 }
 
 .index-label h2 {
@@ -2654,10 +2707,8 @@ h3 {
 .footer-cols h4 {
 	margin: 0 0 0.2rem;
 	color: var(--faint);
-	font-size: 0.6875rem;
+	font-size: 0.8rem;
 	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.08em;
 }
 
 .footer-cols a {
@@ -2718,6 +2769,10 @@ h3 {
 
 .hero-head > :nth-child(3) {
 	animation-delay: 160ms;
+}
+
+.hero-head > :nth-child(4) {
+	animation-delay: 240ms;
 }
 
 .hero-stage {

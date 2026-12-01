@@ -1,0 +1,1047 @@
+---
+// One round of review, played as a small scene. The reader moves the story on
+// by doing what they'd do for real: send the agent a task, open the file the
+// review shows, decide on its hunk and send the review. A rejection sends the
+// agent back to work and opens a second review with the reason pinned above
+// the fix; an approval ends the turn.
+//
+// The Verdict pane reuses the hero workbench's `wb-*` classes from site.css, so
+// it looks like the same window.
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const docs = (page: string) => `${base}/docs/${page}/`;
+
+const steps = ['The agent works', 'Verdict opens', 'You decide', 'The agent hears back'];
+const reason = 'Use the tracing crate instead of println.';
+---
+
+<div class="loop" data-loop>
+	<ol class="loop-progress" aria-label="Where you are in the round">
+		{
+			steps.map((label, i) => (
+				<li class:list={['loop-progress-step', { 'is-active': i === 0 }]} data-loop-step={i}>
+					<span class="loop-progress-num">{i + 1}</span>
+					<span>{label}</span>
+				</li>
+			))
+		}
+	</ol>
+
+	<p class="loop-caption" aria-live="polite" data-loop-caption>
+		You give Claude Code a task. Press <strong>Send</strong> to start the agent's turn.
+	</p>
+
+	<div class="loop-scene">
+		<!-- The agent's terminal -->
+		<div class="pane pane-agent">
+			<div class="term-bar">
+				<span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+				<span class="term-title">claude · ratelimit</span>
+			</div>
+			<div class="term" data-loop-term aria-label="The agent's session"></div>
+			<form class="term-input" data-loop-prompt>
+				<span class="term-caret" aria-hidden="true">&gt;</span>
+				<span class="term-input-text">Log how many tokens are left on each call.</span>
+				<button type="submit" class="term-send loop-cue" data-loop-start>Send</button>
+			</form>
+		</div>
+
+		<!-- The Verdict window -->
+		<div class="pane pane-verdict wb-frame" data-loop-verdict aria-hidden="true">
+			<div class="wb-topbar-wrap">
+				<div class="wb-topbar v-topbar">
+					<div class="wb-topbar-left">
+						<span class="wordmark">Verdict</span>
+						<span class="wb-slash">/</span>
+						<span class="wb-repo">ratelimit</span>
+					</div>
+					<div class="wb-topbar-right">
+						<span class="v-round" data-loop-round></span>
+						<button type="button" class="wb-send-btn" data-loop-send disabled>Send review</button>
+					</div>
+				</div>
+				<div class="wb-hairline" aria-hidden="true">
+					<span class="wb-hl-green" data-loop-hl="approve" style="width: 0%"></span>
+					<span class="wb-hl-red" data-loop-hl="reject" style="width: 0%"></span>
+				</div>
+			</div>
+
+			<div class="wb-body v-body" data-loop-vbody hidden>
+				<div class="wb-rail">
+					<div class="wb-rail-head">
+						<span>Files (1)</span>
+						<span data-loop-count>0/1</span>
+					</div>
+					<div class="wb-rail-list">
+						<button type="button" class="wb-file" data-loop-file>
+							<span class="wb-file-top">
+								<span class="wb-file-name">limiter.rs</span>
+								<span class="wb-pips">
+									<span class="wb-warn" aria-label="risk flag">⚠</span>
+									<span class="wb-pip" data-loop-pip></span>
+								</span>
+							</span>
+							<span class="wb-file-sub">
+								<span>src</span>
+								<span data-loop-file-meta>+1</span>
+							</span>
+						</button>
+					</div>
+				</div>
+
+				<div class="wb-main v-main">
+					<p class="v-hint" data-loop-hint>Click the file to open it.</p>
+					<div class="v-file" data-loop-hunk hidden>
+						<div class="v-file-head">
+							<span class="v-path"><span class="v-dir">src/</span>limiter.rs</span>
+							<span class="v-add">+1</span>
+							<span class="v-del" data-loop-del></span>
+							<span class="v-flag" data-loop-flag>debug output</span>
+						</div>
+
+						<div class="wb-note-box is-reject v-pin" data-loop-pin hidden>
+							<div class="wb-note-head">
+								<span class="wb-note-title">You rejected this in review 1</span>
+							</div>
+							<p class="v-pin-text" data-loop-pin-text></p>
+						</div>
+
+						<div class="wb-hunk-head">
+							<span class="wb-hunk-idx">1/1</span>
+							<div class="wb-segbar" role="group" aria-label="Decision for this hunk">
+								<button type="button" class="wb-seg" data-loop-choice="approve" aria-pressed="false">
+									Approve
+								</button>
+								<button type="button" class="wb-seg" data-loop-choice="reject" aria-pressed="false">
+									Reject
+								</button>
+							</div>
+						</div>
+
+						<label class="wb-note-box is-reject v-reason" data-loop-reason hidden>
+							<span class="wb-note-head">
+								<span class="wb-note-title">Why this hunk is rejected</span>
+							</span>
+							<input type="text" class="wb-note-input" value={reason} data-loop-reason-input />
+						</label>
+
+						<div class="wb-code" data-loop-code></div>
+					</div>
+					<div class="v-done" data-loop-done hidden>
+						<span class="v-done-mark" aria-hidden="true">✓</span>
+						<span data-loop-done-text></span>
+					</div>
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<div class="loop-foot">
+		<a class="more" href={docs('feedback')} data-loop-more hidden>What the agent receives →</a>
+		<button type="button" class="btn btn-ghost btn-sm" data-loop-restart hidden>Start over</button>
+	</div>
+</div>
+
+<style>
+	.loop {
+		display: grid;
+		gap: 1rem;
+	}
+
+	/* ---------- progress strip (shows the story's place, not clickable) ---------- */
+
+	.loop-progress {
+		display: grid;
+		grid-template-columns: repeat(4, minmax(0, 1fr));
+		gap: 0.5rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.loop-progress-step {
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
+		padding-top: 0.6rem;
+		border-top: 2px solid var(--border);
+		color: var(--faint);
+		font-size: 0.82rem;
+		font-weight: 500;
+		transition:
+			color 0.2s,
+			border-color 0.2s;
+	}
+
+	.loop-progress-step.is-done {
+		border-color: var(--faint);
+		color: var(--muted);
+	}
+
+	.loop-progress-step.is-active {
+		border-color: var(--fg);
+		color: var(--fg);
+	}
+
+	.loop-progress-num {
+		display: inline-grid;
+		flex: none;
+		place-items: center;
+		width: 1.35rem;
+		height: 1.35rem;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font: 500 0.68rem var(--font-mono);
+	}
+
+	.loop-progress-step.is-active .loop-progress-num {
+		border-color: var(--ink-bg);
+		background: var(--ink-bg);
+		color: var(--ink-fg);
+	}
+
+	.loop-caption {
+		min-height: 3.4em;
+		margin: 0.4rem 0 0;
+		max-width: 68ch;
+		color: var(--muted);
+		font-size: 0.97rem;
+		line-height: 1.68;
+	}
+
+	.loop-caption strong {
+		color: var(--fg);
+		font-weight: 600;
+	}
+
+	/* ---------- scene ---------- */
+
+	.loop-scene {
+		position: relative;
+		isolation: isolate;
+		display: grid;
+		grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.25fr);
+		gap: 1.1rem;
+		padding: clamp(14px, 2.2vw, 26px);
+		border: 1px solid var(--border-soft);
+		border-radius: 12px;
+		background:
+			radial-gradient(ellipse 70% 80% at 50% 40%, var(--glow), transparent 75%),
+			var(--sidebar);
+	}
+
+	.pane {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		height: clamp(25rem, 30vw, 32rem);
+	}
+
+	/* ---------- agent terminal ---------- */
+
+	.pane-agent {
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: var(--surface);
+		box-shadow: var(--shadow);
+		overflow: hidden;
+		color: var(--fg);
+		font: 11.5px/1.6 var(--font-mono);
+	}
+
+	.term-bar {
+		position: relative;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		height: 34px;
+		flex: none;
+		border-bottom: 1px solid var(--border-soft);
+		background: var(--subtle);
+	}
+
+	.term-dots {
+		position: absolute;
+		left: 12px;
+		display: inline-flex;
+		gap: 6px;
+	}
+
+	.term-dots i {
+		width: 9px;
+		height: 9px;
+		border-radius: 999px;
+		background: var(--border);
+	}
+
+	.term-title {
+		color: var(--faint);
+		font: 500 11.5px var(--font-sans);
+	}
+
+	.term {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: 0.55rem;
+		min-height: 0;
+		padding: 14px 14px 10px;
+		overflow-y: auto;
+		scrollbar-width: thin;
+	}
+
+	.term > :global(*) {
+		flex: none;
+		animation: loop-line 280ms ease-out both;
+	}
+
+	/* "> prompt" the user sent */
+	.term :global(.t-you) {
+		display: flex;
+		gap: 0.6rem;
+		padding: 0.35rem 0.6rem;
+		border-radius: 5px;
+		background: var(--subtle);
+		color: var(--fg);
+	}
+
+	.term :global(.t-you)::before {
+		content: '>';
+		color: var(--faint);
+	}
+
+	/* ● tool call, with its result on a ⎿ line under it */
+	.term :global(.t-act) {
+		display: grid;
+		grid-template-columns: 1.1rem minmax(0, 1fr);
+	}
+
+	.term :global(.t-act)::before {
+		content: '●';
+		color: var(--green);
+		font-size: 0.8em;
+		line-height: 2;
+	}
+
+	.term :global(.t-act.is-say)::before {
+		color: var(--fg);
+	}
+
+	.term :global(.t-act.is-busy)::before {
+		color: var(--faint);
+		animation: loop-blink 0.9s steps(2) infinite;
+	}
+
+	.term :global(.t-act b) {
+		font-weight: 600;
+	}
+
+	.term :global(.t-res) {
+		grid-column: 2;
+		color: var(--muted);
+	}
+
+	.term :global(.t-res)::before {
+		content: '⎿  ';
+		color: var(--faint);
+	}
+
+	.term :global(.t-ok) {
+		color: var(--green);
+	}
+
+	.term :global(.t-faint) {
+		color: var(--faint);
+	}
+
+	/* the hook handing control to Verdict */
+	.term :global(.t-hook) {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		color: var(--violet);
+	}
+
+	.term :global(.t-hook)::before {
+		content: '';
+		width: 6px;
+		height: 6px;
+		flex: none;
+		border-radius: 999px;
+		background: var(--violet);
+	}
+
+	/* the review, arriving as the agent's next prompt */
+	.term :global(.t-review) {
+		border: 1px solid var(--violet-bd);
+		border-radius: 6px;
+		background: var(--violet-bg);
+		overflow: hidden;
+	}
+
+	.term :global(.t-review-head) {
+		padding: 0.3rem 0.65rem;
+		border-bottom: 1px solid var(--violet-bd);
+		color: var(--violet);
+		font: 500 11px var(--font-sans);
+	}
+
+	.term :global(.t-review-body) {
+		padding: 0.45rem 0.65rem;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+
+	.term :global(.t-h) {
+		color: var(--blue);
+	}
+
+	.term :global(.t-end) {
+		padding-top: 0.5rem;
+		border-top: 1px dashed var(--border);
+		color: var(--faint);
+	}
+
+	@keyframes loop-line {
+		from {
+			opacity: 0;
+			transform: translateY(4px);
+		}
+	}
+
+	@keyframes loop-blink {
+		50% {
+			opacity: 0.2;
+		}
+	}
+
+	.term-input {
+		display: flex;
+		align-items: center;
+		gap: 0.6rem;
+		margin: 0 10px 10px;
+		padding: 6px 6px 6px 12px;
+		border: 1px solid var(--border);
+		border-radius: 7px;
+		background: var(--canvas);
+	}
+
+	.term-input[hidden] {
+		display: none;
+	}
+
+	.term-caret {
+		color: var(--faint);
+	}
+
+	.term-input-text {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.term-send {
+		height: 26px;
+		padding: 0 0.8rem;
+		border: 0;
+		border-radius: 5px;
+		background: var(--ink-bg);
+		color: var(--ink-fg);
+		font: 500 12px var(--font-sans);
+		cursor: pointer;
+	}
+
+	.term-send:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
+
+	/* ---------- Verdict window ---------- */
+
+	/* Closed until the agent's hook opens it in step 2. It keeps its place in
+	   the grid so the terminal doesn't jump when it pops up. */
+	.pane-verdict {
+		transform-origin: 30% 60%;
+	}
+
+	.pane-verdict:not(.is-open) {
+		visibility: hidden;
+		opacity: 0;
+	}
+
+	.pane-verdict.is-open {
+		animation: loop-pop 520ms cubic-bezier(0.22, 1.25, 0.36, 1) both;
+	}
+
+	@keyframes loop-pop {
+		from {
+			opacity: 0;
+			transform: translateY(18px) scale(0.92);
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
+	}
+
+	.v-topbar {
+		height: 42px;
+		padding: 0 10px 0 14px;
+	}
+
+	.v-round {
+		color: var(--faint);
+		font: 400 11px var(--font-mono);
+	}
+
+	.pane-verdict .wb-send-btn:disabled {
+		opacity: 0.3;
+		cursor: default;
+	}
+
+	.v-body[hidden],
+	.v-hint[hidden],
+	.v-file[hidden],
+	.v-done[hidden],
+	.v-pin[hidden],
+	.v-reason[hidden],
+	.wb-seg[hidden] {
+		display: none;
+	}
+
+	/* The workbench stacks its rail at narrow widths (a container query in
+	   site.css); this pane keeps the rail beside the diff until phone width. */
+	.v-body {
+		grid-template-columns: 136px minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr);
+	}
+
+	.v-body .wb-rail {
+		padding: 12px 8px 10px;
+		border-right: 1px solid var(--border);
+		border-bottom: 0;
+	}
+
+	.v-main {
+		padding: 0 14px 16px;
+	}
+
+	.v-hint {
+		margin: 2.4rem 0 0;
+		color: var(--faint);
+		font-size: 0.84rem;
+		text-align: center;
+	}
+
+	.v-file {
+		display: flex;
+		flex-direction: column;
+		gap: 9px;
+		padding-top: 4px;
+		animation: loop-line 280ms ease-out both;
+	}
+
+	.v-file-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 0.3rem 0.5rem;
+		padding: 9px 0 8px;
+		border-bottom: 1px solid var(--border);
+		font: 500 12.5px var(--font-mono);
+	}
+
+	.v-dir {
+		color: var(--faint);
+		font-weight: 400;
+	}
+
+	.v-add {
+		color: var(--green);
+		font-size: 11px;
+	}
+
+	.v-del {
+		color: var(--red);
+		font-size: 11px;
+	}
+
+	.v-flag {
+		margin-left: auto;
+		padding: 0 0.45rem;
+		border: 1px solid var(--amber-bd);
+		border-radius: 999px;
+		background: var(--amber-bg);
+		color: var(--amber);
+		font: 400 10.5px/1.6 var(--font-mono);
+	}
+
+	.v-flag[hidden] {
+		display: none;
+	}
+
+	.v-pin-text {
+		margin: 0;
+		color: var(--fg);
+		font-size: 12.5px;
+		line-height: 1.45;
+	}
+
+	.v-reason {
+		display: block;
+	}
+
+	.v-reason .wb-note-input {
+		font-size: 12.5px;
+	}
+
+	.pane-verdict .wb-code {
+		font-size: 10.5px;
+	}
+
+	.v-done {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.45rem;
+		margin-top: 2.4rem;
+		color: var(--muted);
+		font-size: 0.86rem;
+		text-align: center;
+		animation: loop-line 280ms ease-out both;
+	}
+
+	.v-done-mark {
+		display: grid;
+		place-items: center;
+		width: 2rem;
+		height: 2rem;
+		border: 1px solid var(--green-bd);
+		border-radius: 999px;
+		background: var(--green-bg);
+		color: var(--green);
+	}
+
+	/* The control the reader should use next gets a soft ring */
+	.loop :global(.loop-cue:not(:disabled)) {
+		animation: loop-cue 1.8s ease-in-out infinite;
+	}
+
+	@keyframes loop-cue {
+		0%,
+		100% {
+			box-shadow: 0 0 0 0 color-mix(in srgb, var(--blue) 0%, transparent);
+		}
+		50% {
+			box-shadow: 0 0 0 4px color-mix(in srgb, var(--blue) 30%, transparent);
+		}
+	}
+
+	.loop-foot {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 0.6rem 1.25rem;
+		min-height: 30px;
+	}
+
+	.loop-foot [hidden] {
+		display: none;
+	}
+
+	@media (max-width: 860px) {
+		.loop-scene {
+			grid-template-columns: minmax(0, 1fr);
+		}
+		.pane {
+			height: auto;
+		}
+		.term {
+			height: 14rem;
+			flex: none;
+		}
+		.pane-verdict {
+			min-height: 19rem;
+		}
+		/* Stacked, the closed window would leave a blank gap, so it takes no space */
+		.pane-verdict:not(.is-open) {
+			display: none;
+		}
+	}
+
+	@media (max-width: 560px) {
+		.loop-progress {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			row-gap: 0.7rem;
+		}
+		.loop-scene {
+			margin: 0 -6px;
+			padding: 10px;
+		}
+		.v-body {
+			grid-template-columns: minmax(0, 1fr);
+			grid-template-rows: auto minmax(0, 1fr);
+		}
+		.v-body .wb-rail {
+			border-right: 0;
+			border-bottom: 1px solid var(--border);
+		}
+		.v-topbar .wb-repo,
+		.v-topbar .wb-slash {
+			display: none;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.loop *,
+		.loop :global(*) {
+			animation: none !important;
+			transition: none !important;
+		}
+	}
+</style>
+
+<script>
+	type Line = { o?: number; n?: number; add?: boolean; html: string };
+	const kw = (s: string) => `<span class="syn-kw">${s}</span>`;
+	const fn = (s: string) => `<span class="syn-fn">${s}</span>`;
+	const vr = (s: string) => `<span class="syn-var">${s}</span>`;
+	const st = (s: string) => `<span class="syn-str">${s}</span>`;
+	const ty = (s: string) => `<span class="syn-type">${s}</span>`;
+	const nm = (s: string) => `<span class="syn-num">${s}</span>`;
+
+	const around = (added: string): Line[] => [
+		{ o: 17, n: 17, html: `${kw('pub fn')} ${fn('try_acquire')}(&amp;${kw('mut')} ${vr('self')}) -&gt; ${ty('bool')} {` },
+		{ o: 18, n: 18, html: `    ${vr('self')}.${fn('refill')}();` },
+		{ n: 19, add: true, html: `    ${added}` },
+		{ o: 19, n: 20, html: `    ${kw('if')} ${vr('self')}.tokens &gt; ${nm('0')} {` },
+	];
+	const FIRST = around(`${fn('println!')}(${st('"acquire: {} tokens left"')}, ${vr('self')}.tokens);`);
+	const FIX = around(`${fn('tracing::debug!')}(tokens = ${vr('self')}.tokens, ${st('"acquire"')});`);
+	const NO_REASON = '(no reason given; reconsider the approach)';
+
+	type Stage = 'prompt' | 'working' | 'open' | 'decide' | 'rework' | 'round2' | 'done';
+	const STEP: Record<Stage, number> = {
+		prompt: 0,
+		working: 0,
+		open: 1,
+		decide: 2,
+		rework: 3,
+		round2: 3,
+		done: 3,
+	};
+
+	const el = (tag: string, cls = '', text = '') => {
+		const node = document.createElement(tag);
+		if (cls) node.className = cls;
+		if (text) node.textContent = text;
+		return node;
+	};
+
+	for (const root of document.querySelectorAll<HTMLElement>('[data-loop]')) {
+		const $ = <T extends HTMLElement>(sel: string) => root.querySelector<T>(sel)!;
+		const steps = [...root.querySelectorAll<HTMLElement>('[data-loop-step]')];
+		const caption = $('[data-loop-caption]');
+		const term = $('[data-loop-term]');
+		const prompt = $<HTMLFormElement>('[data-loop-prompt]');
+		const start = $<HTMLButtonElement>('[data-loop-start]');
+		const verdict = $('[data-loop-verdict]');
+		const round = $('[data-loop-round]');
+		const send = $<HTMLButtonElement>('[data-loop-send]');
+		const hlApprove = $('[data-loop-hl="approve"]');
+		const hlReject = $('[data-loop-hl="reject"]');
+		const vbody = $('[data-loop-vbody]');
+		const count = $('[data-loop-count]');
+		const file = $<HTMLButtonElement>('[data-loop-file]');
+		const pip = $('[data-loop-pip]');
+		const fileMeta = $('[data-loop-file-meta]');
+		const hint = $('[data-loop-hint]');
+		const hunk = $('[data-loop-hunk]');
+		const del = $('[data-loop-del]');
+		const flag = $('[data-loop-flag]');
+		const pin = $('[data-loop-pin]');
+		const pinText = $('[data-loop-pin-text]');
+		const code = $('[data-loop-code]');
+		const approve = $<HTMLButtonElement>('[data-loop-choice="approve"]');
+		const reject = $<HTMLButtonElement>('[data-loop-choice="reject"]');
+		const reasonBox = $('[data-loop-reason]');
+		const reasonInput = $<HTMLInputElement>('[data-loop-reason-input]');
+		const done = $('[data-loop-done]');
+		const doneText = $('[data-loop-done-text]');
+		const more = $('[data-loop-more]');
+		const restart = $<HTMLButtonElement>('[data-loop-restart]');
+		const firstReason = reasonInput.value;
+		const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+		let stage: Stage = 'prompt';
+		let choice: 'approve' | 'reject' | null = null;
+		// Bumped on restart so a sequence that is still playing stops adding lines.
+		let run = 0;
+
+		const wait = (ms: number) =>
+			new Promise<void>((resolve) => setTimeout(resolve, reduced.matches ? 0 : ms));
+
+		const setStage = (next: Stage, text: string) => {
+			stage = next;
+			const n = STEP[next];
+			steps.forEach((s, i) => {
+				s.classList.toggle('is-active', i === n);
+				s.classList.toggle('is-done', i < n);
+				if (i === n) s.setAttribute('aria-current', 'step');
+				else s.removeAttribute('aria-current');
+			});
+			caption.innerHTML = text;
+		};
+
+		const cue = (target: HTMLElement | null) => {
+			root.querySelectorAll('.loop-cue').forEach((c) => c.classList.remove('loop-cue'));
+			target?.classList.add('loop-cue');
+		};
+
+		const add = (node: HTMLElement) => {
+			term.append(node);
+			term.scrollTop = term.scrollHeight;
+			return node;
+		};
+
+		const you = (text: string) => add(el('div', 't-you', text));
+
+		// A tool call: "● Name arg" with "⎿ result" under it.
+		const act = (name: string, arg: string, result?: Node | string) => {
+			const row = el('div', 't-act');
+			const head = el('span');
+			head.append(el('b', '', name), ` ${arg}`);
+			row.append(head);
+			if (result !== undefined) {
+				const res = el('span', 't-res');
+				res.append(result);
+				row.append(res);
+			}
+			return add(row);
+		};
+
+		const say = (text: string) => add(el('div', 't-act is-say', text));
+		const hook = (text: string) => add(el('div', 't-hook', text));
+
+		const busy = async (ms: number, id: number) => {
+			const row = add(el('div', 't-act is-busy'));
+			row.append(el('span', 't-faint', 'Working…'));
+			await wait(ms);
+			row.remove();
+			return id === run;
+		};
+
+		const showCode = (lines: Line[]) => {
+			code.innerHTML = lines
+				.map(
+					(l) =>
+						`<div class="wb-line${l.add ? ' is-add' : ''}"><span class="wb-gutter"><span class="wb-ln">${l.o ?? ''}</span><span class="wb-ln">${l.n ?? ''}</span></span><span class="wb-code-cell"><span class="wb-sign">${l.add ? '+' : ' '}</span><span class="wb-src">${l.html}</span></span></div>`,
+				)
+				.join('');
+		};
+
+		const setChoice = (value: 'approve' | 'reject' | null) => {
+			choice = value;
+			approve.classList.toggle('is-approve', value === 'approve');
+			reject.classList.toggle('is-reject', value === 'reject');
+			approve.setAttribute('aria-pressed', String(value === 'approve'));
+			reject.setAttribute('aria-pressed', String(value === 'reject'));
+			pip.className = `wb-pip${value ? ` is-${value}` : ''}`;
+			hlApprove.style.width = value === 'approve' ? '100%' : '0%';
+			hlReject.style.width = value === 'reject' ? '100%' : '0%';
+			count.textContent = value ? '1/1' : '0/1';
+			reasonBox.hidden = value !== 'reject';
+			send.disabled = value === null;
+			cue(value ? send : null);
+		};
+
+		const openReview = (label: string) => {
+			verdict.classList.remove('is-open');
+			void verdict.offsetWidth; // restart the pop animation
+			verdict.classList.add('is-open');
+			verdict.removeAttribute('aria-hidden');
+			round.textContent = label;
+			vbody.hidden = false;
+			done.hidden = true;
+			hint.hidden = false;
+			hunk.hidden = true;
+			file.classList.remove('is-active');
+		};
+
+		const showDone = (text: string) => {
+			hunk.hidden = true;
+			hint.hidden = true;
+			done.hidden = false;
+			doneText.textContent = text;
+			send.disabled = true;
+		};
+
+		const finish = (text: string, note: string) => {
+			setStage('done', text);
+			add(el('div', 't-end', note));
+			showDone('Review sent. Nothing for the agent to act on.');
+			cue(null);
+			restart.hidden = false;
+		};
+
+		const reset = () => {
+			run++;
+			term.replaceChildren();
+			prompt.hidden = false;
+			start.disabled = false;
+			verdict.classList.remove('is-open');
+			verdict.setAttribute('aria-hidden', 'true');
+			round.textContent = '';
+			vbody.hidden = true;
+			hint.hidden = false;
+			hunk.hidden = true;
+			done.hidden = true;
+			file.classList.remove('is-active');
+			fileMeta.textContent = '+1';
+			del.textContent = '';
+			flag.hidden = false;
+			pin.hidden = true;
+			reject.hidden = false;
+			reasonInput.value = firstReason;
+			more.hidden = true;
+			restart.hidden = true;
+			showCode(FIRST);
+			setChoice(null);
+			setStage(
+				'prompt',
+				"You give Claude Code a task. Press <strong>Send</strong> to start the agent's turn.",
+			);
+			cue(start);
+		};
+
+		// 1 → 2: the agent works, then its stop opens the review.
+		prompt.addEventListener('submit', async (e) => {
+			e.preventDefault();
+			if (stage !== 'prompt') return;
+			const id = run;
+			start.disabled = true;
+			cue(null);
+			prompt.hidden = true;
+			you('Log how many tokens are left on each call.');
+			setStage(
+				'working',
+				'The agent edits files and runs commands as usual. It can stage or commit its work along the way, and the review still shows it.',
+			);
+			if (!(await busy(900, id))) return;
+			act('Edit', 'src/limiter.rs', 'added 1 line');
+			if (!(await busy(900, id))) return;
+			const passed = el('span', 't-ok', 'passed');
+			act('Bash', 'cargo test', passed);
+			if (!(await busy(700, id))) return;
+			say('Done. Each call now logs how many tokens are left.');
+			await wait(650);
+			if (id !== run) return;
+			hook('Stop hook opened Verdict · waiting for your review');
+			openReview('review 1');
+			setStage(
+				'open',
+				"When the agent tries to end its turn, Verdict's hook opens the review, and the agent waits for you. <strong>Click the file</strong> to see what changed.",
+			);
+			cue(file);
+		});
+
+		// 2 → 3: open the file and its hunk.
+		file.addEventListener('click', () => {
+			if (stage !== 'open' && stage !== 'round2') return;
+			file.classList.add('is-active');
+			hint.hidden = true;
+			hunk.hidden = false;
+			cue(null);
+			if (stage === 'open') {
+				setStage(
+					'decide',
+					'A hunk is one block of changed lines. <strong>Approve</strong> it, or <strong>reject</strong> it with a reason, then press <strong>Send review</strong>.',
+				);
+			}
+			cue(approve);
+		});
+
+		approve.addEventListener('click', () => setChoice('approve'));
+		reject.addEventListener('click', () => {
+			setChoice('reject');
+			reasonInput.focus({ preventScroll: true });
+			reasonInput.select();
+		});
+		reasonInput.addEventListener('keydown', (e) => {
+			if (e.key === 'Enter') send.click();
+		});
+
+		// 3 → 4: send the review.
+		send.addEventListener('click', async () => {
+			if (!choice) return;
+			const id = run;
+
+			if (stage === 'round2') {
+				hook('review sent · nothing for the agent to act on');
+				finish(
+					"Everything in the review is approved, so there's nothing to send back, and the agent finishes its turn. That's the whole loop: the agent works, you review, and the agent fixes what you rejected.",
+					'turn finished · 1 hunk approved',
+				);
+				return;
+			}
+			if (stage !== 'decide') return;
+
+			if (choice === 'approve') {
+				hook('review sent · nothing for the agent to act on');
+				finish(
+					"You approved everything and wrote nothing, so Verdict sends no message, and the agent finishes its turn. The hunk won't come back unless its code changes. <strong>Start over</strong> and reject it to see the agent go back to work.",
+					'turn finished · 1 hunk approved',
+				);
+				return;
+			}
+
+			// Rejected: the review becomes the agent's next prompt.
+			const why = reasonInput.value.trim() || NO_REASON;
+			cue(null);
+			showDone('Review sent. The agent is working on it.');
+			setStage(
+				'rework',
+				"Your review becomes the agent's next prompt, with the code each note is about, so the agent goes back to work.",
+			);
+
+			const msg = el('div', 't-review');
+			msg.append(el('div', 't-review-head', 'Your review, sent as the next prompt'));
+			const body = el('div', 't-review-body');
+			const reasonLine = el('span');
+			reasonLine.append(el('b', '', 'Why it was rejected: '), why);
+			body.append(
+				el('span', 't-h', '# Code review of your changes\n'),
+				'Summary: 0 approved, 1 rejected, 0 commented, 0 not reviewed yet.\n\n',
+				el('span', 't-h', '## Rejected\n'),
+				'src/limiter.rs  hunk 1/1\n',
+				reasonLine,
+			);
+			msg.append(body);
+			add(msg);
+			more.hidden = false;
+
+			if (!(await busy(1000, id))) return;
+			act('Edit', 'src/limiter.rs', 'replaced 1 line');
+			if (!(await busy(800, id))) return;
+			say('Done. Logging now goes through tracing::debug!.');
+			await wait(650);
+			if (id !== run) return;
+			hook('Stop hook opened the next review');
+
+			openReview('review 2');
+			flag.hidden = true;
+			pin.hidden = false;
+			pinText.textContent = why;
+			showCode(FIX);
+			reject.hidden = true;
+			setChoice(null);
+			setStage(
+				'round2',
+				'When the agent stops again, the next review shows only what it changed, with your reason pinned above the fix. <strong>Click the file</strong>, approve the fix, and send.',
+			);
+			cue(file);
+		});
+
+		restart.addEventListener('click', reset);
+		reset();
+	}
+</script>

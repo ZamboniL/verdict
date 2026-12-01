@@ -2,6 +2,7 @@
 import Site from '../layouts/Site.astro';
 import CopyCommand from '../components/CopyCommand.astro';
 import Workbench from '../components/Workbench.astro';
+import LoopGuide from '../components/LoopGuide.astro';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const docs = (page = '') => `${base}/docs/${page ? `${page}/` : ''}`;
@@ -20,8 +21,8 @@ const flags = [
 ];
 
 const commands = [
-	['verdict', 'uncommitted changes since turn base'],
-	['verdict --watch', 'follow edits live; keep decided hunks'],
+	['verdict', 'review the changes you haven\'t approved yet'],
+	['verdict --watch', 'keep the review open and update it as the agent edits'],
 	['verdict pr 123 --post', 'review a GitHub PR and post comments back'],
 	['verdict main...feature', 'review a branch range or single commit'],
 	['verdict jj @-', 'review a Jujutsu revision natively'],
@@ -37,14 +38,16 @@ const commands = [
 	<section class="hero">
 		<div class="wrap wrap-hero hero-grid">
 			<div class="hero-head">
+				<p class="eyebrow">Code review for AI coding agents</p>
 				<h1>
 					Review the diff.{' '}<br />
 					Send the agent back to work.
 				</h1>
 				<p class="lede">
-					Verdict is a single Rust binary that opens when Claude Code finishes a turn. Pass judgment
-					on each hunk—approve, reject, comment, or ask—and Verdict compiles your notes with exact
-					diff context into the agent's next instruction. Your files and git index are never touched.
+					Verdict opens when Claude Code finishes a turn and shows you what the agent changed. You
+					approve, reject, comment on or ask about each hunk, a block of changed lines. Verdict then
+					sends your notes back to the agent as its next prompt, with the code each note is about.
+					It only reads your repository, so it never edits, stages or commits anything.
 				</p>
 				<div class="hero-install">
 					<CopyCommand
@@ -55,11 +58,30 @@ const commands = [
 						<a class="more" href={`${repo}/releases`}>Prebuilt binaries →</a>
 						<a class="more" href={docs('quick-start')}>Quick start →</a>
 					</div>
+					<p class="hero-any">
+						Using Cursor, Codex, Aider or another agent? Run <code>verdict</code> in the repository
+						after it finishes, and your review prints as Markdown you can paste back.{' '}
+						<a href={docs('other-tools')}>Other agents</a>
+					</p>
 				</div>
 			</div>
 
 			<div class="hero-stage" data-hero-stage>
 				<Workbench />
+			</div>
+		</div>
+	</section>
+
+	<!-- Interactive walk through one round of review -->
+	<section class="loop-section" aria-labelledby="loop-title">
+		<div class="wrap wrap-hero">
+			<div class="loop-head" data-reveal>
+				<span class="index-num">How it works</span>
+				<h2 id="loop-title">One round of review</h2>
+				<p>Play through one turn yourself: start the agent, open the review and decide on its change.</p>
+			</div>
+			<div data-reveal style="--i: 1">
+				<LoopGuide />
 			</div>
 		</div>
 	</section>
@@ -115,7 +137,7 @@ const commands = [
 					</div>
 					<div class="index-body">
 						<p>
-							Per-language packs scan every hunk locally and sort risky files to the top of the rail,
+							Per-language packs scan every hunk locally and sort risky files to the top of the file list,
 							with lockfiles and generated files folded at the bottom. Flags point your eyes at weak
 							spots first and are never leaked into the prompt sent back to the agent.
 						</p>
@@ -128,20 +150,19 @@ const commands = [
 
 				<div class="index-row" data-reveal>
 					<div class="index-label">
-						<span class="index-num">04 · Multi-round memory</span>
-						<h2>Follow-ups stick. Rules graduate.</h2>
+						<span class="index-num">04 · The next round</span>
+						<h2>Your earlier notes come back with the fix.</h2>
 					</div>
 					<div class="index-body">
 						<p>
-							When the agent returns for round two, your earlier rejection sits pinned directly above
-							the hunk meant to address it, and ignored comments are called out explicitly. Press
-							<code>!</code> to promote any recurring note into a permanent rule in
-							<code>CLAUDE.md</code>, or keep <code>verdict --watch</code> open to review hunks as
-							they land.
+							When the agent comes back with its fixes, the next review pins your earlier rejection
+							above the hunk that answers it, and points out any comment the agent ignored. If you
+							find yourself writing the same note every turn, press <code>!</code> to make it a
+							project rule. Verdict asks the agent to add the rule to <code>CLAUDE.md</code> and
+							follow it from then on.
 						</p>
 						<div class="link-row">
 							<a class="more" href={docs('sessions')}>Sessions and turns →</a>
-							<a class="more" href={docs('watch')}>Watch mode →</a>
 							<a class="more" href={docs('agent-notes')}>Agent notes →</a>
 						</div>
 					</div>
@@ -149,15 +170,16 @@ const commands = [
 
 				<div class="index-row" data-reveal>
 					<div class="index-label">
-						<span class="index-num">05 · One binary</span>
-						<h2>Window, SSH terminal, PRs, and Jujutsu.</h2>
+						<span class="index-num">05 · Anywhere you work</span>
+						<h2>A desktop window or a terminal, for any diff.</h2>
 					</div>
 					<div class="index-body">
 						<p>
-							Identical keybindings in the native GPU window (Graphite dark and Stone Light, unified
-							or split view, VS Code TextMate grammars) and the <code>ratatui</code> terminal
-							interface over SSH and tmux. Use it on any git source, GitHub PR, patch, or Jujutsu
-							revision.
+							Verdict is one binary with two interfaces that share the same keys: a desktop window,
+							and a terminal interface that works over SSH and inside tmux. Both show diffs unified
+							or side by side, with syntax highlighting and a dark and a light theme. Besides the
+							agent's latest changes, Verdict can review a branch, a single commit, a GitHub pull
+							request, a patch or a Jujutsu revision.
 						</p>
 						<div class="cmd-ledger">
 							{commands.map(([cmd, note]) => (
@@ -169,6 +191,7 @@ const commands = [
 						</div>
 						<div class="link-row">
 							<a class="more" href={docs('sources')}>Diff sources →</a>
+							<a class="more" href={docs('watch')}>Watch mode →</a>
 							<a class="more" href={docs('keys')}>Keybindings →</a>
 							<a class="more" href={docs('pull-requests')}>Pull requests →</a>
 						</div>
@@ -187,7 +210,7 @@ const commands = [
 			</div>
 			<div class="notes-grid">
 				<div class="note-col" data-reveal style="--i: 1">
-					<h3>Standalone with any agent</h3>
+					<h3>Works with any agent</h3>
 					<p>
 						Not using Claude Code? Run <code>verdict</code> in any repository with Cursor, Codex,
 						Aider, or hand-written code. Your review prints as clean Markdown to stdout, ready to
@@ -203,11 +226,11 @@ const commands = [
 					</p>
 				</div>
 				<div class="note-col" data-reveal style="--i: 3">
-					<h3>Compatible with Hunk</h3>
+					<h3>Reads Hunk's notes</h3>
 					<p>
-						Verdict reads Hunk's agent-note format directly, while adding automatic Claude Code
-						hooks, transcript test verification, private risk flags, and GitHub pull request
-						posting.
+						Hunk is another tool for reviewing agent changes. Verdict reads the notes files agents
+						write for Hunk, so if your agent already writes them, they show up in Verdict's review
+						next to the code they explain.
 					</p>
 				</div>
 			</div>
