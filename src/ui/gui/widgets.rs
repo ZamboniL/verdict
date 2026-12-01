@@ -402,6 +402,67 @@ pub(super) fn split_path(path: &str) -> (&str, &str) {
     }
 }
 
+/// The longest tail of `text` that fits in `max_w` after a leading `…`, or all of
+/// it when it fits. Cuts at a `/` where it can, so a directory reads `…/on/forever/`
+/// rather than `…ver/on/forever/`. `width` measures a string as it will be drawn.
+pub(super) fn fit_start(text: &str, max_w: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= max_w {
+        return text.to_owned();
+    }
+    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).collect();
+    // The first start whose tail fits: tails only get shorter, so search for it.
+    let i = starts.partition_point(|&i| width(&format!("…{}", &text[i..])) > max_w);
+    let Some(&cut) = starts.get(i) else {
+        return "…".to_owned();
+    };
+    let tail = &text[cut..];
+    // Cut mid-name: drop the rest of that name, unless it's the last one.
+    let tail = match tail.find('/') {
+        Some(slash) if !text[..cut].ends_with('/') && slash + 1 < tail.len() => &tail[slash..],
+        _ => tail,
+    };
+    format!("…{tail}")
+}
+
+/// The longest head of `text` that fits in `max_w` before a trailing `…`, or all of
+/// it when it fits.
+pub(super) fn fit_end(text: &str, max_w: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(text) <= max_w {
+        return text.to_owned();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    // Heads only get longer, so find the first end that no longer fits.
+    let n = ends.partition_point(|&i| width(&format!("{}…", &text[..i])) <= max_w);
+    match n.checked_sub(1).map(|k| ends[k]) {
+        Some(end) if end > 0 => format!("{}…", &text[..end]),
+        _ => "…".to_owned(),
+    }
+}
+
+/// `width` for [`fit_start`] and [`fit_end`]: how wide `font` draws a string.
+pub(super) fn text_width(p: &egui::Painter, font: FontId) -> impl Fn(&str) -> f32 + use<> {
+    let p = p.clone();
+    move |s| {
+        p.layout_no_wrap(s.to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    }
+}
+
+/// How wide `add` draws, without drawing it or reacting to the mouse. For laying
+/// out a row whose earlier item must shrink to leave room for later ones.
+pub(super) fn measure_width(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("measure_width")
+            .layout(*ui.layout())
+            .invisible()
+            .sizing_pass(),
+    );
+    add(&mut child);
+    child.min_rect().width()
+}
+
 /// Slim horizontal progress bar in the footer.
 pub(super) fn progress_bar(ui: &mut egui::Ui, c: &diff::Counts, width: f32, pal: &Palette) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 5.0), Sense::hover());
@@ -470,4 +531,56 @@ pub(super) fn line_stats(ui: &mut egui::Ui, s: diff::LineStats, size: f32, pal: 
         if s.added == 1 { "" } else { "s" },
         s.removed
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fit_end, fit_start};
+
+    /// One unit per character, like a monospace font.
+    fn chars(s: &str) -> f32 {
+        s.chars().count() as f32
+    }
+
+    #[test]
+    fn text_that_fits_is_left_alone() {
+        assert_eq!(fit_start("src/ui/", 7.0, chars), "src/ui/");
+        assert_eq!(fit_end("main.rs", 7.0, chars), "main.rs");
+    }
+
+    #[test]
+    fn fit_start_keeps_the_end_and_cuts_at_a_slash() {
+        let dir = "src/components/really/deeply/nested/";
+        assert_eq!(fit_start(dir, 16.0, chars), "…/deeply/nested/");
+        assert_eq!(fit_start(dir, 15.0, chars), "…deeply/nested/");
+        assert_eq!(fit_start(dir, 13.0, chars), "…/nested/");
+        // No slash to cut at in what's left: cut mid-word.
+        assert_eq!(fit_start("abcdefghij", 5.0, chars), "…ghij");
+        assert_eq!(fit_start("abcdefghij", 0.5, chars), "…");
+    }
+
+    #[test]
+    fn fit_end_keeps_the_start() {
+        assert_eq!(fit_end("abcdefghij", 5.0, chars), "abcd…");
+        assert_eq!(fit_end("abcdefghij", 1.0, chars), "…");
+    }
+
+    #[test]
+    fn fitted_text_never_overflows() {
+        let texts = [
+            "",
+            "a",
+            "src/ui/gui/",
+            "an_extraordinarily_long_file_name.rs",
+            "日本語/ファイル.rs",
+        ];
+        for t in texts {
+            for w in 0..45 {
+                let w = w as f32;
+                for fit in [fit_start(t, w, chars), fit_end(t, w, chars)] {
+                    assert!(chars(&fit) <= w.max(1.0), "{t:?} in {w}: {fit:?}");
+                }
+            }
+        }
+    }
 }

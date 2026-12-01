@@ -9,8 +9,8 @@ use super::theme::{
     serif_family,
 };
 use super::widgets::{
-    icon_button, line_stats, note_box, paint_progress_segments, pill, primary_button, progress_bar,
-    split_path, text_link, toggle_button,
+    fit_end, fit_start, icon_button, line_stats, note_box, paint_progress_segments, pill,
+    primary_button, progress_bar, split_path, text_link, text_width, toggle_button,
 };
 use super::{App, FooterDrawer, Tab, chrome};
 use crate::brief::{self, Section, Tone};
@@ -998,15 +998,10 @@ fn file_row(
     } else {
         (pal.muted, FontId::proportional(12.5))
     };
-    let g_name = p.layout_no_wrap(name.to_owned(), name_font, name_col);
-    let clip1 = Rect::from_min_max(
-        pos2(rect.left() + pad_x, rect.top()),
-        pos2(
-            (right - pips_w - 6.0).max(rect.left() + pad_x),
-            row2_y - 4.0,
-        ),
-    );
-    p.with_clip_rect(clip1.intersect(p.clip_rect())).galley(
+    let name_room = right - pips_w - 6.0 - (rect.left() + pad_x);
+    let name = fit_end(name, name_room, text_width(p, name_font.clone()));
+    let g_name = p.layout_no_wrap(name, name_font, name_col);
+    p.galley(
         pos2(rect.left() + pad_x, row1_y - g_name.size().y / 2.0),
         g_name,
         name_col,
@@ -1043,15 +1038,10 @@ fn file_row(
     } else {
         dir.trim_end_matches('/')
     };
-    let g_sub = p.layout_no_wrap(sub.to_owned(), mono_light(10.5), pal.faint);
-    let clip2 = Rect::from_min_max(
-        pos2(rect.left() + pad_x, row2_y - 8.0),
-        pos2(
-            (right - stats_w - 6.0).max(rect.left() + pad_x),
-            rect.bottom(),
-        ),
-    );
-    p.with_clip_rect(clip2.intersect(p.clip_rect())).galley(
+    let sub_room = right - stats_w - 6.0 - (rect.left() + pad_x);
+    let sub = fit_start(sub, sub_room, text_width(p, mono_light(10.5)));
+    let g_sub = p.layout_no_wrap(sub, mono_light(10.5), pal.faint);
+    p.galley(
         pos2(rect.left() + pad_x, row2_y - g_sub.size().y / 2.0),
         g_sub,
         pal.faint,
