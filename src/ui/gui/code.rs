@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Painting diff rows: line numbers, backgrounds, highlighted code, in the unified
-//! and the side-by-side layout. Also the highlighted layout of the inline editor.
+//! Painting diff rows: airy line numbers, subtle diff tints, and syntax
+//! highlighting in unified and side-by-side layouts.
 
 use super::hunk::HunkCtx;
-use super::theme::{pal, tint};
+use super::theme::{Palette, mono_light, tint};
 use crate::diff::{self, DLine, Kind};
 use crate::highlight::Span;
 use eframe::egui::{
@@ -42,7 +42,6 @@ pub(super) fn rows_ui(
     };
     let row = (((pos.y - rect.top()) / c.row_h) as usize).min(rows.len().saturating_sub(1));
     let (left, right) = rows.get(row).copied().unwrap_or_default();
-    // Line numbers pick lines, like on a code host; elsewhere selects the hunk.
     out.line = match gutters.iter().position(|g| g.contains(pos.x)) {
         Some(0) => left.or(right),
         Some(_) => right.or(left),
@@ -55,10 +54,28 @@ pub(super) fn rows_ui(
 
 /// Unchanged lines shown between hunks in the full-file view.
 pub(super) fn gap_ui(ui: &mut egui::Ui, lines: &[DLine], c: &HunkCtx) {
-    if !lines.is_empty() {
-        let rows: Vec<_> = (0..lines.len()).map(|i| (Some(i), Some(i))).collect();
-        rows_ui(ui, lines, &rows, c, &[]);
+    if lines.is_empty() {
+        return;
     }
+    let pal = c.pal;
+    egui::Frame::new()
+        .fill(pal.gap)
+        .stroke(Stroke::new(1.0, pal.border_soft))
+        .corner_radius(7)
+        .inner_margin(egui::Margin::same(1))
+        .show(ui, |ui| {
+            ui.set_width(c.content_w - 2.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(4.0);
+            egui::ScrollArea::horizontal()
+                .id_salt(("gap_x", c.id_salt.0, c.id_salt.1))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let rows: Vec<_> = (0..lines.len()).map(|i| (Some(i), Some(i))).collect();
+                    rows_ui(ui, lines, &rows, c, &[]);
+                });
+            ui.add_space(4.0);
+        });
 }
 
 /// The widest line, in characters, counting a tab as four.
@@ -83,8 +100,6 @@ fn gutter_hover(resp: egui::Response, gutters: &[egui::Rangef], gap: bool) -> eg
 }
 
 /// The background, line numbers, sign, code and markers of one line in `cell`.
-/// `nums` are the line numbers, each right-aligned at an x offset into the cell;
-/// the last offset is where the gutter ends.
 fn paint_line(
     p: &mut egui::Painter,
     cell: Rect,
@@ -94,8 +109,9 @@ fn paint_line(
     c: &HunkCtx,
     commented: &[bool],
 ) {
+    let pal = c.pal;
     let num_w = nums.last().map_or(0.0, |n| n.0);
-    let (gutter_bg, code_bg, num_col) = row_colors(l.kind, c.gap);
+    let (gutter_bg, code_bg, num_col) = row_colors(l.kind, c.gap, pal);
     p.rect_filled(
         Rect::from_min_size(cell.min, vec2(num_w, c.row_h)),
         0,
@@ -110,28 +126,29 @@ fn paint_line(
     }
     for &(x, no) in nums {
         p.text(
-            pos2(cell.left() + x - 8.0, cell.center().y),
+            pos2(cell.left() + x - 10.0, cell.center().y),
             egui::Align2::RIGHT_CENTER,
             no.map(|n| n.to_string()).unwrap_or_default(),
-            FontId::monospace(c.mono.size - 1.0),
+            mono_light(c.mono.size - 1.5),
             num_col,
         );
     }
     if c.gap {
         p.set_opacity(0.55);
     }
+    let code_y = cell.center().y - c.mono.size * 0.62;
     paint_code(
         p,
-        pos2(cell.left() + num_w + 8.0, cell.top() + 2.5),
-        c.char_w * 2.0,
+        pos2(cell.left() + num_w + 10.0, code_y),
+        c.char_w * 2.2,
         l,
         c,
     );
     p.set_opacity(1.0);
     if commented.get(li).copied().unwrap_or(false) {
-        p.circle_filled(pos2(cell.left() + 7.0, cell.center().y), 3.0, pal::AMBER);
+        p.circle_filled(pos2(cell.left() + 8.0, cell.center().y), 3.0, pal.amber);
     }
-    paint_pick(p, cell, c.is_picked(li), c.cursor == Some(li));
+    paint_pick(p, cell, c.is_picked(li), c.cursor == Some(li), pal);
 }
 
 /// Unified rows. Returns the response, the rect, and the x span of the line numbers.
@@ -142,10 +159,10 @@ fn diff_lines(
     c: &HunkCtx,
     commented: &[bool],
 ) -> (egui::Response, Rect, Vec<egui::Rangef>) {
-    let num_w = c.digits as f32 * c.char_w + 14.0;
+    let num_w = c.digits as f32 * c.char_w + 18.0;
     let gutter = num_w * 2.0;
     let width =
-        (gutter + 8.0 + c.char_w * 2.0 + c.widest * c.char_w + 16.0).max(ui.available_width());
+        (gutter + 10.0 + c.char_w * 2.2 + c.widest * c.char_w + 24.0).max(ui.available_width());
     let (rect, resp) =
         ui.allocate_exact_size(vec2(width, c.row_h * rows.len() as f32), Sense::click());
     let gutters = vec![egui::Rangef::new(rect.left(), rect.left() + gutter)];
@@ -172,8 +189,7 @@ fn diff_lines(
     (resp, rect, gutters)
 }
 
-/// Side-by-side rows: each half has its own line number, sign and code, and grows
-/// to fit the card's longest line (the scroll area scrolls sideways past that).
+/// Side-by-side rows: each half has its own line number, sign and code.
 fn split_lines(
     ui: &mut egui::Ui,
     lines: &[DLine],
@@ -181,9 +197,10 @@ fn split_lines(
     c: &HunkCtx,
     commented: &[bool],
 ) -> (egui::Response, Rect, Vec<egui::Rangef>) {
-    let num_w = c.digits as f32 * c.char_w + 14.0;
-    let half =
-        (num_w + 8.0 + c.char_w * 2.0 + c.widest * c.char_w + 16.0).max(ui.available_width() / 2.0);
+    let pal = c.pal;
+    let num_w = c.digits as f32 * c.char_w + 16.0;
+    let half = (num_w + 10.0 + c.char_w * 2.2 + c.widest * c.char_w + 20.0)
+        .max(ui.available_width() / 2.0);
     let (rect, resp) = ui.allocate_exact_size(
         vec2(half * 2.0, c.row_h * pairs.len() as f32),
         Sense::click(),
@@ -211,8 +228,7 @@ fn split_lines(
                 continue;
             }
             let Some(li) = idx else {
-                // Nothing on this side: the other side's line was added or removed.
-                painter.rect_filled(cell, 0, pal::EMPTY);
+                painter.rect_filled(cell, 0, pal.empty);
                 continue;
             };
             let l = &lines[li];
@@ -222,44 +238,45 @@ fn split_lines(
         }
     }
     let mid = rect.left() + half;
-    painter.vline(mid, rect.y_range(), Stroke::new(1.0, pal::BORDER));
+    painter.vline(mid, rect.y_range(), Stroke::new(1.0, pal.border));
     (resp, rect, gutters)
 }
 
 /// Gutter background, code background and line-number color for a row.
-fn row_colors(k: Kind, gap: bool) -> (Color32, Option<Color32>, Color32) {
+fn row_colors(k: Kind, gap: bool, pal: &Palette) -> (Color32, Option<Color32>, Color32) {
     if gap {
-        return (pal::GAP, Some(pal::GAP), pal::FAINT);
+        return (pal.gap, Some(pal.gap), pal.faint);
     }
     match k {
-        Kind::Ctx => (pal::GUTTER, None, pal::FAINT),
+        Kind::Ctx => (pal.gutter, None, pal.faint),
         Kind::Add => (
-            pal::ADD_GUTTER,
-            Some(pal::ADD_BG),
-            tint(pal::ADD_GUTTER, pal::GREEN, 0.55),
+            pal.add_gutter,
+            Some(pal.add_bg),
+            tint(pal.add_gutter, pal.green, 0.58),
         ),
         Kind::Del => (
-            pal::DEL_GUTTER,
-            Some(pal::DEL_BG),
-            tint(pal::DEL_GUTTER, pal::RED, 0.55),
+            pal.del_gutter,
+            Some(pal.del_bg),
+            tint(pal.del_gutter, pal.red, 0.58),
         ),
     }
 }
 
-/// Accent shading over a picked line, and the line cursor's bar at its left edge.
-fn paint_pick(p: &egui::Painter, row: Rect, picked: bool, cursor: bool) {
+/// Subtle shading over a picked line, and the line cursor's bar at its left edge.
+fn paint_pick(p: &egui::Painter, row: Rect, picked: bool, cursor: bool, pal: &Palette) {
     if picked {
-        p.rect_filled(
-            row,
-            0,
-            Color32::from_rgba_unmultiplied(0x8b, 0x9c, 0xff, 34),
-        );
+        let tint_col = if pal.is_light {
+            Color32::from_rgba_unmultiplied(0x1d, 0x4e, 0xd8, 22)
+        } else {
+            Color32::from_rgba_unmultiplied(0x6c, 0xb4, 0xf5, 28)
+        };
+        p.rect_filled(row, 0, tint_col);
     }
     if cursor {
         p.rect_filled(
             Rect::from_min_size(row.min, vec2(3.0, row.height())),
             0,
-            pal::ACCENT,
+            pal.blue,
         );
     }
 }
@@ -283,18 +300,20 @@ fn span_format(sp: &Span, font: &FontId, background: Color32) -> TextFormat {
 
 /// The +/- sign at `at`, then the highlighted code `code_dx` further right.
 fn paint_code(painter: &egui::Painter, at: egui::Pos2, code_dx: f32, l: &DLine, c: &HunkCtx) {
+    let pal = c.pal;
     let (sign, sign_col) = match l.kind {
-        Kind::Ctx => (" ", pal::DIM),
-        Kind::Add => ("+", pal::GREEN),
-        Kind::Del => ("-", pal::RED),
+        Kind::Ctx => (" ", pal.muted),
+        Kind::Add => ("+", pal.green),
+        Kind::Del => ("−", pal.red),
     };
     painter.text(at, egui::Align2::LEFT_TOP, sign, c.mono.clone(), sign_col);
     let spans = c.hl.and_then(|hl| match l.kind {
         Kind::Del => hl.old.get(l.old_no? - 1),
         _ => hl.new.get(l.new_no? - 1),
     });
+    let [r, g, b, _] = pal.text.to_array();
     let plain = Span {
-        rgb: [0xe2, 0xe5, 0xea],
+        rgb: [r, g, b],
         italic: false,
         underline: false,
         text: l.text.clone(),
@@ -304,8 +323,8 @@ fn paint_code(painter: &egui::Painter, at: egui::Pos2, code_dx: f32, l: &DLine, 
         _ => vec![(plain.text.as_str(), &plain)],
     };
     let emph = match l.kind {
-        Kind::Add => pal::ADD_EMPH,
-        _ => pal::DEL_EMPH,
+        Kind::Add => pal.add_emph,
+        _ => pal.del_emph,
     };
     let mut job = LayoutJob::default();
     for (text, sp, inside) in diff::cut_emph(segs, &l.emph) {
@@ -317,5 +336,5 @@ fn paint_code(painter: &egui::Painter, at: egui::Pos2, code_dx: f32, l: &DLine, 
         );
     }
     let galley = painter.layout_job(job);
-    painter.galley(at + vec2(code_dx, 0.0), galley, pal::TEXT);
+    painter.galley(at + vec2(code_dx, 0.0), galley, pal.text);
 }

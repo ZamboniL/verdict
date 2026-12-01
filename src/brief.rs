@@ -54,6 +54,7 @@ pub fn headline(r: &Review) -> Option<(Tone, String)> {
 }
 
 /// The prompt on one line, cut to `max` characters.
+#[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub fn prompt_line(r: &Review, max: usize) -> Option<String> {
     let p = r.turn.as_ref()?.prompt.as_deref()?;
     let one = p.split_whitespace().collect::<Vec<_>>().join(" ");

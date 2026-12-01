@@ -1,158 +1,101 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The panels around the diff: the top bar, the bottom bar and the file list.
+//! The chrome around the diff: the top bar with its centered Review | Turn
+//! switcher and 2px progress hairline, the spacious Turn tab, the quiet file
+//! rail, and the slim expandable footer ledger.
 
 use super::icons::{self, Icon};
-use super::theme::{decision_color, pal, severity_color, tint, tone_color};
-use super::widgets::{
-    Look, icon_button, icon_pill, icon_text_button, key_hint, line_stats, note_box, paint_badge,
-    progress_bar, split_path,
+use super::theme::{
+    Palette, ThemeKind, mono_light, mono_medium, sans_light, sans_medium, sans_semibold,
+    serif_family,
 };
-use super::{App, chrome};
+use super::widgets::{
+    icon_button, line_stats, note_box, paint_progress_segments, pill, primary_button, progress_bar,
+    split_path, text_link, toggle_button,
+};
+use super::{App, FooterDrawer, Tab, chrome};
 use crate::brief::{self, Section, Tone};
 use crate::diff::{Decision, FileDiff};
 use crate::ui::keys::{HELP, Where};
 use crate::ui::{Mode, REG};
 use eframe::egui::{
-    self, Align, Color32, FontId, Rect, RichText, Sense, TextFormat, pos2, text::LayoutJob, vec2,
+    self, Align, Color32, FontId, Rect, RichText, Sense, Stroke, TextFormat, pos2, text::LayoutJob,
+    vec2,
 };
 
 impl App {
-    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let c = self.r.counts();
+        let decided = c.total - c.pending;
         let will_send = self.r.will_send();
+        let has_turn = !brief::sections(&self.r).is_empty();
+        let headline = brief::headline(&self.r);
+        let unaddressed = self.r.linked.unaddressed.len();
+
+        let full_rect = ui.max_rect();
         ui.horizontal(|ui| {
-            ui.set_min_height(30.0);
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.set_min_height(34.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
             if self.frame.left_inset() > 0.0 {
                 ui.add_space(self.frame.left_inset());
             }
+
+            // Left zone: Serif "Verdict" / repo (+ subtle read-only or warning pills)
             ui.label(
-                RichText::new("verdict")
-                    .size(14.0)
-                    .strong()
-                    .color(pal::ACCENT),
+                RichText::new("Verdict")
+                    .font(FontId::new(17.5, serif_family()))
+                    .italics()
+                    .color(pal.text),
             );
-            ui.label(RichText::new("/").size(14.0).color(pal::FAINT));
+            ui.label(RichText::new("/").font(sans_light(14.0)).color(pal.border));
             let name = self.repo.file_name().unwrap_or_default().to_string_lossy();
-            ui.label(RichText::new(name).size(14.0).strong().color(pal::TEXT));
+            ui.label(RichText::new(name).font(sans_medium(13.5)).color(pal.muted));
+
             if self.r.source.read_only() {
-                ui.add_space(4.0);
-                icon_pill(ui, Some(Icon::Eye), &self.r.source.describe(), pal::ACCENT)
-                    .on_hover_text(
-                        "Feedback only: submitting builds the message and \
-                         records no approvals",
-                    );
+                pill(
+                    ui,
+                    Some(Icon::Eye),
+                    &self.r.source.describe(),
+                    pal.muted,
+                    pal.subtle,
+                    pal.border,
+                )
+                .on_hover_text(
+                    "Feedback only: submitting builds the message and records no approvals",
+                );
             }
-            ui.add_space(18.0);
-            progress_bar(ui, &c, 120.0);
-            ui.add_space(2.0);
-            let decided = c.total - c.pending;
-            ui.label(
-                RichText::new(format!("{decided}/{}", c.total))
-                    .size(12.5)
-                    .color(pal::DIM),
-            )
-            .on_hover_text(format!(
-                "{decided} of {} hunks decided\n\
-                 {} approved · {} rejected · {} commented · {} pending",
-                c.total, c.approve, c.reject, c.comment, c.pending
-            ));
-            ui.add_space(6.0);
-            line_stats(ui, self.r.line_stats(), 12.0);
             if let Some(reg) = REG.get()
                 && !reg.warnings.is_empty()
             {
-                ui.add_space(6.0);
-                icon_pill(
+                pill(
                     ui,
                     Some(Icon::Warning),
                     &reg.warnings.len().to_string(),
-                    pal::AMBER,
+                    pal.amber,
+                    pal.amber_bg,
+                    pal.amber_bd,
                 )
                 .on_hover_text(format!(
                     "Syntax highlighting warnings:\n{}",
                     reg.warnings.join("\n")
                 ));
             }
-            if let Some(s) = &self.r.session {
-                ui.add_space(6.0);
-                let short: String = s.chars().take(8).collect();
-                icon_pill(ui, Some(Icon::Link), &short, pal::ACCENT)
-                    .on_hover_text(format!("Your feedback goes back to agent session {s}"));
-            }
-            if let Some((tone, text)) = brief::headline(&self.r) {
-                ui.add_space(6.0);
-                let icon = match tone {
-                    Tone::Good => Icon::Check,
-                    Tone::Dim => Icon::Lines,
-                    _ => Icon::Warning,
-                };
-                let r = icon_pill(ui, Some(icon), &text, tone_color(tone))
-                    .on_hover_text("Did the agent check its work? Click for the turn")
-                    .interact(Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if r.clicked() {
-                    self.show_agent = true;
-                }
-            }
-            let unaddressed = self.r.linked.unaddressed.len();
-            if unaddressed > 0 {
-                ui.add_space(4.0);
-                let r = icon_pill(
-                    ui,
-                    Some(Icon::Again),
-                    &format!("{unaddressed} not addressed"),
-                    pal::AMBER,
-                )
-                .on_hover_text("Notes from your last review whose file the agent didn't change")
-                .interact(Sense::click());
-                if r.clicked() {
-                    self.show_agent = true;
-                }
-            }
-            if let Some(p) = brief::prompt_line(&self.r, 60) {
-                ui.add_space(8.0);
-                let full = self
-                    .r
-                    .turn
-                    .as_ref()
-                    .and_then(|t| t.prompt.clone())
-                    .unwrap_or_default();
-                // Whatever room the buttons on the right leave.
-                let room = ui.available_width() - 380.0;
-                if room > 120.0 {
-                    ui.label(RichText::new("Asked").size(12.0).color(pal::FAINT));
-                    ui.scope(|ui| {
-                        ui.set_max_width(room - 50.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(p).size(12.5).color(pal::DIM))
-                                .truncate(),
-                        )
-                        .on_hover_ui(|ui| {
-                            ui.set_max_width(520.0);
-                            ui.label(full);
-                        });
-                    });
-                }
-            }
 
+            // Right zone: view controls + theme toggle + primary Send + window chrome
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
                 if self.frame == chrome::Frame::Own {
-                    ui.scope(chrome::window_buttons);
-                    ui.add_space(10.0);
+                    ui.scope(|ui| chrome::window_buttons(ui, pal));
+                    ui.add_space(6.0);
                 }
-                let (icon, label, tip) = match (self.mode, will_send) {
-                    (Mode::Hook, true) => (Icon::Send, "Send", "Send your feedback to the agent"),
-                    (Mode::Hook, false) => (
-                        Icon::Check,
-                        "Done",
-                        "Nothing to send: let the agent finish its turn",
-                    ),
-                    (Mode::Session, true) => {
-                        (Icon::Send, "Send", "Send your feedback to the agent")
+
+                let (label, tip) = match (self.mode, will_send) {
+                    (Mode::Hook, true) => ("Send review", "Send your feedback to the agent"),
+                    (Mode::Hook, false) => {
+                        ("Done", "Nothing to send: let the agent finish its turn")
                     }
+                    (Mode::Session, true) => ("Send review", "Send your feedback to the agent"),
                     (Mode::Session, false) | (Mode::Manual, _) => {
-                        (Icon::Check, "Submit", "Apply your decisions")
+                        ("Submit", "Apply your decisions")
                     }
                 };
                 let commit = if self.r.wants_commit() {
@@ -160,91 +103,52 @@ impl App {
                 } else {
                     ""
                 };
-                if icon_text_button(ui, icon, label, Look::Primary, true, true)
+                if primary_button(ui, label, pal)
                     .on_hover_text(format!("{tip}  (Ctrl+Enter){commit}"))
                     .clicked()
                 {
                     self.submit(ui.ctx());
                 }
-                if icon_button(
-                    ui,
-                    Icon::CheckAll,
-                    "Approve every pending hunk",
-                    None,
-                    Look::Plain,
-                    false,
-                    c.pending > 0,
-                )
-                .clicked()
-                {
-                    self.r.approve_all_pending();
+
+                let (theme_icon, theme_tip) = match self.theme {
+                    ThemeKind::Graphite => (Icon::Sun, "Switch to Stone Light theme"),
+                    ThemeKind::StoneLight => (Icon::Moon, "Switch to Graphite theme"),
+                };
+                if icon_button(ui, theme_icon, theme_tip, false, pal).clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.toggle_theme(&ctx);
                 }
-                let noise = self.r.noise_files();
-                if noise > 0
-                    && icon_button(
-                        ui,
-                        Icon::Files,
-                        &format!("Approve the {noise} lockfile(s) and generated file(s)"),
-                        Some("z"),
-                        Look::Plain,
-                        false,
-                        true,
-                    )
-                    .clicked()
-                {
-                    self.r.approve_noise();
+
+                if self.tab == Tab::Review {
+                    let split_label = if self.r.split { "Split" } else { "Unified" };
+                    if toggle_button(ui, split_label, Some("s"), self.r.split, true, pal)
+                        .on_hover_text("Old and new side by side  (s)")
+                        .clicked()
+                    {
+                        self.r.toggle_split();
+                    }
+
+                    let cur_file = self.r.cur_file();
+                    let can_full = cur_file.is_some_and(|fi| !self.r.files[fi].binary);
+                    let is_full = cur_file.is_some_and(|fi| self.r.full.contains_key(&fi));
+                    if toggle_button(ui, "Full", Some("f"), is_full, can_full, pal)
+                        .on_hover_text("Show the whole file around the hunks  (f)")
+                        .clicked()
+                        && let Some(fi) = cur_file
+                    {
+                        let e = self.r.toggle_full(fi);
+                        self.effect(e);
+                    }
+                } else if toggle_button(ui, "Back to diff", Some("t"), false, true, pal).clicked() {
+                    self.tab = Tab::Review;
                 }
-                ui.add_space(10.0);
-                if !brief::sections(&self.r).is_empty()
-                    && icon_button(
-                        ui,
-                        Icon::Message,
-                        "The turn: what you asked, what the agent ran and said",
-                        Some("t"),
-                        Look::Toggle,
-                        self.show_agent,
-                        true,
-                    )
-                    .clicked()
-                {
-                    self.show_agent = !self.show_agent;
-                }
-                if !self.r.source.read_only()
-                    && icon_button(
-                        ui,
-                        Icon::Commit,
-                        "Ask the agent to commit the work when you submit",
-                        Some("o"),
-                        Look::Toggle,
-                        self.r.wants_commit(),
-                        true,
-                    )
-                    .clicked()
-                {
-                    self.r.toggle_commit();
-                }
-                if icon_button(
-                    ui,
-                    Icon::Split,
-                    "Old and new side by side",
-                    Some("s"),
-                    Look::Toggle,
-                    self.r.split,
-                    true,
-                )
-                .clicked()
-                {
-                    self.r.toggle_split();
-                }
-                ui.add_space(10.0);
+
                 if icon_button(
                     ui,
                     Icon::Skip,
                     "Skip: close without changing anything, and forget this review",
-                    None,
-                    Look::Plain,
                     false,
-                    true,
+                    pal,
                 )
                 .clicked()
                 {
@@ -253,51 +157,141 @@ impl App {
                 }
             });
         });
+
+        // Centered segmented switcher (`Review 2/5` | `Turn ●`) drawn cleanly in the
+        // middle of the top bar when there is room.
+        if has_turn && full_rect.width() >= 680.0 {
+            let dot_col = if unaddressed > 0 {
+                Some(pal.amber)
+            } else {
+                headline.as_ref().map(|(tone, _)| pal.tone_color(*tone))
+            };
+            let turn_tip = match (&headline, unaddressed) {
+                (Some((_, h)), 0) => format!("Turn overview: {h}  (t)"),
+                (Some((_, h)), n) => format!("Turn overview: {h} · {n} not addressed  (t)"),
+                (None, n) if n > 0 => format!("Turn overview: {n} not addressed  (t)"),
+                _ => "Turn overview: prompt, checks, and agent summary  (t)".into(),
+            };
+            let sw_w = 196.0;
+            let sw_h = 28.0;
+            let cx = full_rect.center().x;
+            let cy = full_rect.center().y;
+            let sw_rect = Rect::from_center_size(pos2(cx, cy), vec2(sw_w, sw_h));
+            let mut sw_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(sw_rect)
+                    .id_salt("review_turn_switch")
+                    .layout(egui::Layout::left_to_right(Align::Center)),
+            );
+            egui::Frame::new()
+                .fill(pal.canvas)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(7)
+                .inner_margin(egui::Margin::same(2))
+                .show(&mut sw_ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let half = (sw_w - 6.0) / 2.0;
+                    if segmented_tab(
+                        ui,
+                        half,
+                        "Review",
+                        Some(&format!("{decided}/{}", c.total)),
+                        None,
+                        self.tab == Tab::Review,
+                        pal,
+                    )
+                    .on_hover_text("Code diff review  (t)")
+                    .clicked()
+                    {
+                        self.tab = Tab::Review;
+                    }
+                    if segmented_tab(ui, half, "Turn", None, dot_col, self.tab == Tab::Turn, pal)
+                        .on_hover_text(turn_tip)
+                        .clicked()
+                    {
+                        self.tab = Tab::Turn;
+                    }
+                });
+        }
     }
 
-    pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) {
+    /// Paint the 2px review progress hairline across the bottom edge of the top bar.
+    pub(super) fn paint_header_progress(&self, ui: &egui::Ui, bar_rect: Rect, pal: &Palette) {
+        let c = self.r.counts();
+        let line = Rect::from_min_max(pos2(bar_rect.left(), bar_rect.bottom() - 2.0), bar_rect.max);
+        paint_progress_segments(ui.painter(), line, &c, 0.0, pal);
+    }
+
+    pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        // 1. Optional transient error / notice banners
         if let Some(e) = &self.error {
-            ui.label(RichText::new(format!("Error: {e}")).color(pal::RED));
+            egui::Frame::new()
+                .fill(pal.red_bg)
+                .inner_margin(egui::Margin::symmetric(16, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("Error: {e}"))
+                            .size(12.0)
+                            .color(pal.red),
+                    );
+                });
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                ui.cursor().top(),
+                Stroke::new(1.0, pal.red_bd),
+            );
         }
-        if let Some(n) = &self.notice {
+
+        if let Some(n) = self.notice.clone() {
             let mut dismiss = false;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(n).color(pal::AMBER));
-                dismiss = icon_button(ui, Icon::Cross, "Dismiss", None, Look::Plain, false, true)
-                    .clicked();
-            });
+            egui::Frame::new()
+                .fill(pal.amber_bg)
+                .inner_margin(egui::Margin::symmetric(16, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&n).size(12.0).color(pal.amber));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if text_link(ui, "Dismiss", pal.amber, pal.text).clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    });
+                });
             if dismiss {
                 self.notice = None;
             }
         }
+
+        // 2. Active line-selection bar (when picking lines with `v` or line clicks)
         if let Some(l) = self.r.lines {
             let (a, b) = l.range();
             let what = self.r.files[l.fi].hunks[l.hi].lines_label(a, b);
             let (mut comment, mut done) = (false, false);
-            ui.horizontal(|ui| {
-                icon_pill(ui, Some(Icon::Lines), &what, pal::ACCENT)
-                    .on_hover_text("Picked lines: j k move, J K or Shift+click extend");
-                comment = icon_button(
-                    ui,
-                    Icon::Bubble,
-                    "Comment on these lines",
-                    Some("c"),
-                    Look::Tinted(pal::AMBER),
-                    false,
-                    true,
-                )
-                .clicked();
-                done = icon_button(
-                    ui,
-                    Icon::Cross,
-                    "Stop picking lines",
-                    Some("Esc"),
-                    Look::Plain,
-                    false,
-                    true,
-                )
-                .clicked();
-            });
+            egui::Frame::new()
+                .fill(pal.sidebar)
+                .inner_margin(egui::Margin::symmetric(16, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        pill(
+                            ui,
+                            Some(Icon::Lines),
+                            &what,
+                            pal.amber,
+                            pal.amber_bg,
+                            pal.amber_bd,
+                        )
+                        .on_hover_text("Picked lines: j k move, J K or Shift+click extend");
+                        if toggle_button(ui, "Comment lines", Some("c"), false, true, pal).clicked()
+                        {
+                            comment = true;
+                        }
+                        if text_link(ui, "Cancel (Esc)", pal.muted, pal.text).clicked() {
+                            done = true;
+                        }
+                    });
+                });
             if comment {
                 let e = self.r.comment_lines();
                 self.effect(e);
@@ -305,108 +299,347 @@ impl App {
                 self.r.lines = None;
             }
         }
-        self.rules_editor(ui);
-        let agent = !brief::sections(&self.r).is_empty();
+
+        // 3. Expandable drawer (General feedback & rules, OR Keyboard shortcuts)
+        match self.drawer {
+            Some(FooterDrawer::Feedback) => self.feedback_drawer(ui, pal),
+            Some(FooterDrawer::Keys) => self.keys_drawer(ui, pal),
+            None => {}
+        }
+
+        // 4. Slim 36px footer ledger bar
+        let sep_y = ui.cursor().top();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), sep_y, Stroke::new(1.0, pal.border));
+        egui::Frame::new()
+            .fill(pal.surface)
+            .inner_margin(egui::Margin::symmetric(18, 6))
+            .show(ui, |ui| {
+                let c = self.r.counts();
+                let decided = c.total - c.pending;
+                let rule_count = self.r.rules.iter().filter(|r| !r.trim().is_empty()).count();
+                let note_count = usize::from(!self.r.general.trim().is_empty()) + rule_count;
+
+                ui.horizontal(|ui| {
+                    ui.set_min_height(24.0);
+                    ui.spacing_mut().item_spacing.x = 10.0;
+
+                    // Left: progress + stats + session
+                    ui.label(
+                        RichText::new(format!("{decided}/{} decided", c.total))
+                            .font(FontId::monospace(11.5))
+                            .color(pal.muted),
+                    )
+                    .on_hover_text(format!(
+                        "{} approved · {} rejected · {} commented · {} pending",
+                        c.approve, c.reject, c.comment, c.pending
+                    ));
+                    progress_bar(ui, &c, 76.0, pal);
+                    line_stats(ui, self.r.line_stats(), 11.5, pal);
+                    if let Some(s) = &self.r.session {
+                        let short: String = s.chars().take(8).collect();
+                        ui.label(
+                            RichText::new(format!("session {short}"))
+                                .font(mono_light(11.0))
+                                .color(pal.faint),
+                        )
+                        .on_hover_text(format!("Your feedback goes back to agent session {s}"));
+                    }
+
+                    // Right: General note & rules, Commit after, ? keys
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+
+                        let keys_open = self.drawer == Some(FooterDrawer::Keys);
+                        if toggle_button(ui, "?", None, keys_open, true, pal)
+                            .on_hover_text("Keyboard shortcuts  (?)")
+                            .clicked()
+                        {
+                            self.drawer = (!keys_open).then_some(FooterDrawer::Keys);
+                        }
+
+                        if !self.r.source.read_only() {
+                            let mut commit = self.r.wants_commit();
+                            let resp = ui
+                                .horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let cb = ui.checkbox(&mut commit, "");
+                                    let lbl = ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new("Commit after").size(12.0).color(
+                                                    if commit { pal.text } else { pal.muted },
+                                                ),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    cb.changed() || lbl.clicked()
+                                })
+                                .inner;
+                            if resp {
+                                self.r.toggle_commit();
+                            }
+                        }
+
+                        let fb_open = self.drawer == Some(FooterDrawer::Feedback);
+                        let fb_label = if note_count > 0 {
+                            format!("General note & rules ({note_count})")
+                        } else {
+                            "General note & rules".into()
+                        };
+                        let fb_col = if fb_open || note_count > 0 {
+                            pal.text
+                        } else {
+                            pal.muted
+                        };
+                        if text_link(ui, &fb_label, fb_col, pal.text)
+                            .on_hover_text(format!(
+                                "General feedback and lasting rules for {}  (m / !)",
+                                self.r.cfg.rules_file
+                            ))
+                            .clicked()
+                        {
+                            self.drawer = (!fb_open).then_some(FooterDrawer::Feedback);
+                            if self.drawer == Some(FooterDrawer::Feedback) {
+                                self.focus.general = true;
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    fn feedback_drawer(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let sep_y = ui.cursor().top();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), sep_y, Stroke::new(1.0, pal.border));
+        egui::Frame::new()
+            .fill(pal.sidebar)
+            .inner_margin(egui::Margin::symmetric(20, 14))
+            .show(ui, |ui| {
+                let avail = ui.available_width();
+                ui.set_min_width(avail);
+                let max_w = avail.min(1040.0);
+                let pad = ((avail - max_w) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    if pad > 0.0 {
+                        ui.add_space(pad);
+                    }
+                    ui.allocate_ui_with_layout(
+                        vec2(max_w, 0.0),
+                        egui::Layout::top_down(Align::Min),
+                        |ui| {
+                            let rules_file = self.r.cfg.rules_file.clone();
+                            let two_col = max_w >= 640.0;
+                            if two_col {
+                                ui.columns(2, |cols| {
+                                    cols[0].spacing_mut().item_spacing.y = 6.0;
+                                    self.general_note_col(&mut cols[0], pal);
+                                    cols[1].spacing_mut().item_spacing.y = 6.0;
+                                    self.rules_col(&mut cols[1], &rules_file, pal);
+                                });
+                            } else {
+                                self.general_note_col(ui, pal);
+                                ui.add_space(10.0);
+                                self.rules_col(ui, &rules_file, pal);
+                            }
+                        },
+                    );
+                });
+            });
+    }
+
+    fn general_note_col(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
-                icons::label(ui, Icon::Keyboard, pal::FAINT).on_hover_ui(|ui| shortcuts(ui, agent));
-                if icon_button(
-                    ui,
-                    Icon::Rule,
-                    &format!(
-                        "Ask the agent to add a project rule to {}, from the selected note",
-                        self.r.cfg.rules_file
-                    ),
-                    Some("!"),
-                    Look::Plain,
-                    false,
-                    true,
-                )
-                .clicked()
+            ui.label(
+                RichText::new("GENERAL FEEDBACK")
+                    .font(sans_semibold(10.5))
+                    .color(pal.faint),
+            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new("Sent with your hunk decisions")
+                        .font(sans_light(11.0))
+                        .color(pal.faint),
+                );
+            });
+        });
+        let r = note_box(
+            ui,
+            &mut self.r.general,
+            "Optional overall direction across all files…",
+            pal.surface,
+            pal.border,
+            pal,
+            3,
+        );
+        if std::mem::take(&mut self.focus.general) {
+            r.request_focus();
+        }
+    }
+
+    fn rules_col(&mut self, ui: &mut egui::Ui, rules_file: &str, pal: &Palette) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("LASTING RULES ({rules_file})"))
+                    .font(sans_semibold(10.5))
+                    .color(pal.faint),
+            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if text_link(ui, "+ Add rule", pal.text, pal.muted)
+                    .on_hover_text(format!("Add a rule to {rules_file}  (!)"))
+                    .clicked()
                 {
                     let i = self.r.add_rule();
                     self.focus.rule = Some(i);
                 }
-                note_box(
-                    ui,
-                    &mut self.r.general,
-                    "General feedback for the agent (optional)",
-                    pal::BORDER_HI,
-                    2,
-                );
             });
         });
-    }
-
-    /// The rules the agent will be asked to add to the project's rules file, each
-    /// editable.
-    fn rules_editor(&mut self, ui: &mut egui::Ui) {
         if self.r.rules.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "No rules queued. Add one to have the agent record a convention in {rules_file}."
+                ))
+                .font(sans_light(12.0))
+                .color(pal.faint),
+            );
             return;
         }
-        let file = self.r.cfg.rules_file.clone();
         let mut remove = None;
         let focus = self.focus.rule.take();
-        for (i, rule) in self.r.rules.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                icons::label(ui, Icon::Rule, pal::VIOLET).on_hover_text(format!(
-                    "A rule added to {file} when you submit: the agent follows it from now on"
-                ));
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(
-                        ui,
-                        Icon::Trash,
-                        "Drop this rule",
-                        None,
-                        Look::Plain,
-                        false,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        remove = Some(i);
-                    }
-                    let r = note_box(
-                        ui,
-                        rule,
-                        &format!("A rule for {file}, e.g. \"Never swallow errors\""),
-                        pal::VIOLET,
-                        1,
-                    );
-                    if focus == Some(i) {
-                        r.request_focus();
-                    }
-                });
+        egui::ScrollArea::vertical()
+            .id_salt("rules_drawer_scroll")
+            .max_height(96.0)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                for (i, rule) in self.r.rules.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, Icon::Trash, "Drop this rule", false, pal).clicked()
+                            {
+                                remove = Some(i);
+                            }
+                            let r = note_box(
+                                ui,
+                                rule,
+                                &format!("A rule for {rules_file}, e.g. \"Never swallow errors\""),
+                                pal.surface,
+                                pal.border,
+                                pal,
+                                1,
+                            );
+                            if focus == Some(i) {
+                                r.request_focus();
+                            }
+                        });
+                    });
+                }
             });
-        }
         if let Some(i) = remove {
             self.r.remove_rule(i);
         }
     }
 
-    pub(super) fn file_list(&mut self, ui: &mut egui::Ui) {
+    fn keys_drawer(&self, ui: &mut egui::Ui, pal: &Palette) {
+        let sep_y = ui.cursor().top();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), sep_y, Stroke::new(1.0, pal.border));
+        let has_turn = !brief::sections(&self.r).is_empty();
+        let rows: Vec<_> = HELP
+            .iter()
+            .filter(|r| r.on != Where::Tui && (r.keys != "t" || has_turn))
+            .collect();
+        egui::Frame::new()
+            .fill(pal.sidebar)
+            .inner_margin(egui::Margin::symmetric(20, 12))
+            .show(ui, |ui| {
+                let avail = ui.available_width();
+                ui.set_min_width(avail);
+                let max_w = avail.min(1040.0);
+                let pad = ((avail - max_w) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    if pad > 0.0 {
+                        ui.add_space(pad);
+                    }
+                    ui.allocate_ui_with_layout(
+                        vec2(max_w, 0.0),
+                        egui::Layout::top_down(Align::Min),
+                        |ui| {
+                            let cols_n = if max_w >= 840.0 { 3 } else { 2 };
+                            let per_col = rows.len().div_ceil(cols_n);
+                            ui.columns(cols_n, |cols| {
+                                for (ci, col) in cols.iter_mut().enumerate() {
+                                    col.spacing_mut().item_spacing.y = 3.0;
+                                    let start = ci * per_col;
+                                    let end = (start + per_col).min(rows.len());
+                                    for r in &rows[start..end] {
+                                        col.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            ui.add_sized(
+                                                vec2(88.0, 16.0),
+                                                egui::Label::new(
+                                                    RichText::new(r.keys.trim())
+                                                        .font(mono_medium(11.0))
+                                                        .color(pal.text),
+                                                ),
+                                            );
+                                            ui.label(
+                                                RichText::new(r.what.trim())
+                                                    .size(11.5)
+                                                    .color(pal.muted),
+                                            );
+                                        });
+                                    }
+                                }
+                            });
+                        },
+                    );
+                });
+            });
+    }
+
+    /// Quiet left file rail with 2-line file rows and bottom triage actions.
+    pub(super) fn file_list(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let c = self.r.counts();
+        let decided = c.total - c.pending;
+
+        // Top heading
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add_space(4.0);
-            icons::label(ui, Icon::Files, pal::FAINT);
+            ui.add_space(6.0);
             ui.label(
-                RichText::new(self.r.files.len().to_string())
-                    .size(11.0)
-                    .color(pal::FAINT),
+                RichText::new(format!("FILES ({})", self.r.files.len()))
+                    .font(sans_semibold(10.5))
+                    .color(pal.faint),
             );
-        })
-        .response
-        .on_hover_text("Changed files");
-        ui.add_space(2.0);
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("{decided}/{}", c.total))
+                        .font(mono_light(11.0))
+                        .color(pal.faint),
+                );
+            });
+        });
+        ui.add_space(6.0);
+
+        // Reserve bottom space for rail actions
+        let noise = self.r.noise_files();
+        let bottom_h = if noise > 0 { 74.0 } else { 42.0 };
+        let list_h = (ui.available_height() - bottom_h).max(80.0);
+
         let mut jump = None;
         egui::ScrollArea::vertical()
+            .id_salt("file_rail_scroll")
+            .max_height(list_h)
             .auto_shrink(false)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().item_spacing.y = 3.0;
                 let cur_file = self.r.cur_file();
                 for (fi, f) in self.r.files.iter().enumerate() {
                     let (rect, resp) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                        ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
                     if resp.clicked() {
                         jump = Some(fi);
                     }
@@ -429,33 +662,316 @@ impl App {
                         resp.hovered(),
                         ins.and_then(|i| i.max()),
                         ins.is_some_and(|i| i.noise),
+                        pal,
                     );
                 }
             });
+
         if let Some(fi) = jump {
             self.r.select_file(fi);
+            self.tab = Tab::Review;
         }
-    }
-}
 
-/// Every keyboard shortcut, for the keyboard icon's tooltip.
-fn shortcuts(ui: &mut egui::Ui, agent: bool) {
-    ui.set_max_width(400.0);
-    for r in HELP.iter().filter(|r| r.on != Where::Tui) {
-        if r.keys == "t" && !agent {
-            continue;
-        }
-        ui.horizontal(|ui| {
-            // Line mode's keys sit under its row.
-            if r.keys.starts_with("  ") {
-                ui.add_space(16.0);
+        // Bottom rail actions
+        ui.with_layout(egui::Layout::bottom_up(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            if rail_action_button(
+                ui,
+                "Approve pending",
+                &c.pending.to_string(),
+                c.pending > 0,
+                true,
+                pal,
+            )
+            .on_hover_text("Approve every undecided hunk  (Ctrl+A)")
+            .clicked()
+            {
+                self.r.approve_all_pending();
             }
-            key_hint(ui, r.keys.trim(), r.what.trim());
+            if noise > 0
+                && rail_action_button(ui, "Approve generated", "z", true, false, pal)
+                    .on_hover_text(format!(
+                        "Approve the {noise} lockfile(s) and generated file(s)"
+                    ))
+                    .clicked()
+            {
+                let n = self.r.approve_noise();
+                if n > 0 {
+                    self.notice = Some(format!(
+                        "Approved {n} hunk(s) of lockfiles and generated files."
+                    ));
+                }
+            }
+            let y = ui.cursor().bottom() - 4.0;
+            ui.painter()
+                .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.border));
+            ui.add_space(6.0);
         });
     }
+
+    /// Spacious centered Turn overview tab (Atelier-inspired reading page).
+    pub(super) fn turn_view(&mut self, ui: &mut egui::Ui, sections: &[Section], pal: &Palette) {
+        let c = self.r.counts();
+        let stats = self.r.line_stats();
+        let headline = brief::headline(&self.r);
+
+        egui::ScrollArea::vertical()
+            .id_salt("turn_tab_scroll")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let avail = ui.available_width();
+                let content_w = (avail - 64.0).clamp(320.0, 760.0);
+                let side_pad = ((avail - content_w) / 2.0).max(16.0);
+
+                ui.add_space(32.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(side_pad);
+                    ui.allocate_ui_with_layout(
+                        vec2(content_w, 0.0),
+                        egui::Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+
+                            // Page header
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    ui.label(
+                                        RichText::new("Turn overview")
+                                            .font(sans_semibold(17.0))
+                                            .color(pal.text),
+                                    );
+                                    let mut meta = format!(
+                                        "{} file{} changed (+{} −{}) · {}/{} decided",
+                                        self.r.files.len(),
+                                        if self.r.files.len() == 1 { "" } else { "s" },
+                                        stats.added,
+                                        stats.removed,
+                                        c.total - c.pending,
+                                        c.total
+                                    );
+                                    if let Some(s) = &self.r.session {
+                                        let short: String = s.chars().take(8).collect();
+                                        meta = format!("session {short} · {meta}");
+                                    }
+                                    ui.label(
+                                        RichText::new(meta).font(mono_light(11.5)).color(pal.faint),
+                                    );
+                                });
+                                if let Some((tone, text)) = &headline {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            let (fg, bg, bd) = pal.tone_pill(*tone);
+                                            pill(ui, None, text, fg, bg, bd);
+                                        },
+                                    );
+                                }
+                            });
+
+                            ui.add_space(16.0);
+                            let y = ui.cursor().top();
+                            ui.painter().hline(
+                                ui.max_rect().x_range(),
+                                y,
+                                Stroke::new(1.0, pal.border),
+                            );
+                            ui.add_space(24.0);
+
+                            for (idx, s) in sections.iter().enumerate() {
+                                if idx > 0 {
+                                    ui.add_space(24.0);
+                                }
+                                ui.label(
+                                    RichText::new(s.title.to_uppercase())
+                                        .font(sans_semibold(10.5))
+                                        .color(pal.faint),
+                                );
+                                ui.add_space(8.0);
+                                egui::Frame::new()
+                                    .fill(pal.surface)
+                                    .stroke(Stroke::new(1.0, pal.border))
+                                    .corner_radius(8)
+                                    .inner_margin(egui::Margin::symmetric(18, 14))
+                                    .show(ui, |ui| {
+                                        ui.set_width(content_w - 36.0);
+                                        ui.spacing_mut().item_spacing.y = 5.0;
+                                        render_section_lines(ui, &s.lines, pal);
+                                    });
+                            }
+                            ui.add_space(48.0);
+                        },
+                    );
+                });
+            });
+    }
 }
 
-/// One row of the file list: status badge, name and directory, hunk pips.
+/// Group consecutive `Tone::Code` lines into a recessed monospace block; render
+/// prose/status lines with clean spacing.
+fn render_section_lines(ui: &mut egui::Ui, lines: &[(Tone, String)], pal: &Palette) {
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].0 == Tone::Code {
+            let start = i;
+            while i < lines.len() && lines[i].0 == Tone::Code {
+                i += 1;
+            }
+            egui::Frame::new()
+                .fill(pal.canvas)
+                .stroke(Stroke::new(1.0, pal.border_soft))
+                .corner_radius(6)
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (_, l) in &lines[start..i] {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(l)
+                                    .font(FontId::monospace(11.5))
+                                    .color(pal.muted),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                    }
+                });
+        } else {
+            let (tone, l) = &lines[i];
+            let t = RichText::new(l).size(13.0).color(pal.tone_color(*tone));
+            ui.add(egui::Label::new(t).wrap().selectable(true));
+            i += 1;
+        }
+    }
+}
+
+/// One half of the centered `Review | Turn` segmented tab switcher.
+fn segmented_tab(
+    ui: &mut egui::Ui,
+    width: f32,
+    label: &str,
+    badge: Option<&str>,
+    dot: Option<Color32>,
+    active: bool,
+    pal: &Palette,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if active {
+            if pal.is_light { pal.surface } else { pal.hover }
+        } else if resp.hovered() {
+            pal.subtle
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, 5, fill);
+        let fg = if active || resp.hovered() {
+            pal.text
+        } else {
+            pal.muted
+        };
+        let label_font = if active {
+            sans_medium(12.0)
+        } else {
+            FontId::proportional(12.0)
+        };
+        let g_label = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), label_font, fg);
+        let g_badge = badge.map(|b| {
+            ui.painter()
+                .layout_no_wrap(b.to_owned(), mono_light(10.5), pal.faint)
+        });
+        let extra = match (&g_badge, dot) {
+            (Some(gb), _) => gb.size().x + 6.0,
+            (None, Some(_)) => 12.0,
+            (None, None) => 0.0,
+        };
+        let total_w = g_label.size().x + extra;
+        let x0 = rect.center().x - total_w / 2.0;
+        let ly = rect.center().y - g_label.size().y / 2.0;
+        ui.painter().galley(pos2(x0, ly), g_label.clone(), fg);
+        if let Some(gb) = g_badge {
+            let by = rect.center().y - gb.size().y / 2.0;
+            ui.painter()
+                .galley(pos2(x0 + g_label.size().x + 6.0, by), gb, pal.faint);
+        } else if let Some(dc) = dot {
+            ui.painter()
+                .circle_filled(pos2(x0 + g_label.size().x + 8.0, rect.center().y), 3.0, dc);
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Full-width subtle action button at the bottom of the file rail.
+fn rail_action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    right: &str,
+    enabled: bool,
+    bordered: bool,
+    pal: &Palette,
+) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), sense);
+    if ui.is_rect_visible(rect) {
+        let fill = if !enabled {
+            Color32::TRANSPARENT
+        } else if resp.hovered() {
+            pal.hover
+        } else if bordered {
+            Color32::TRANSPARENT
+        } else {
+            pal.subtle
+        };
+        let stroke = if bordered {
+            Stroke::new(1.0, pal.border)
+        } else {
+            Stroke::NONE
+        };
+        ui.painter()
+            .rect(rect, 6, fill, stroke, egui::StrokeKind::Inside);
+        let fg = if !enabled {
+            pal.faint
+        } else if resp.hovered() {
+            pal.text
+        } else {
+            pal.muted
+        };
+        let gl = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(11.5), fg);
+        let gr = ui
+            .painter()
+            .layout_no_wrap(right.to_owned(), mono_light(11.0), pal.faint);
+        ui.painter().galley(
+            pos2(rect.left() + 10.0, rect.center().y - gl.size().y / 2.0),
+            gl,
+            fg,
+        );
+        ui.painter().galley(
+            pos2(
+                rect.right() - 10.0 - gr.size().x,
+                rect.center().y - gr.size().y / 2.0,
+            ),
+            gr,
+            pal.faint,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+/// Quiet 2-line file rail row: name + pips/risk on top; dir/generated + line stats below.
+#[allow(clippy::too_many_arguments)]
 fn file_row(
     p: &egui::Painter,
     rect: Rect,
@@ -464,78 +980,114 @@ fn file_row(
     hovered: bool,
     risk: Option<crate::risk::Severity>,
     noise: bool,
+    pal: &Palette,
 ) {
     if selected {
-        p.rect_filled(rect, 6, pal::RAISED);
-        p.rect_filled(
-            Rect::from_min_size(rect.left_top() + vec2(0.0, 7.0), vec2(2.5, 16.0)),
-            1,
-            pal::ACCENT,
+        p.rect_filled(rect, 6, pal.surface);
+        p.rect_stroke(
+            rect,
+            6,
+            Stroke::new(1.0, pal.border_soft),
+            egui::StrokeKind::Inside,
         );
     } else if hovered {
-        p.rect_filled(rect, 6, pal::HEADER);
+        p.rect_filled(rect, 6, pal.subtle);
     }
-    let badge = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(18.0, 18.0));
-    paint_badge(p, badge, f.status);
 
-    let right = rect.right() - 10.0;
-    let mut pips_w = paint_pips(p, f, right, rect.center().y);
+    let pad_x = 10.0;
+    let right = rect.right() - pad_x;
+    let row1_y = rect.top() + 13.0;
+    let row2_y = rect.top() + 30.0;
+
+    // Row 1 right: decision pips + optional risk icon
+    let mut pips_w = paint_pips(p, f, right, row1_y, pal);
     if let Some(s) = risk {
-        let c = pos2(right - pips_w - 8.0, rect.center().y);
-        icons::paint(p, c, Icon::Warning, severity_color(s));
+        let c = pos2(right - pips_w - 8.0, row1_y);
+        icons::paint(p, c, Icon::Warning, pal.severity_color(s));
         pips_w += 18.0;
     }
 
+    // Row 1 left: filename
     let (dir, name) = split_path(&f.path);
-    let mut job = LayoutJob::default();
-    let fmt = |c: Color32, size: f32| TextFormat {
-        font_id: FontId::proportional(size),
+    let (name_col, name_font) = if noise {
+        (pal.faint, sans_light(12.5))
+    } else if selected {
+        (pal.text, sans_medium(12.5))
+    } else {
+        (pal.muted, FontId::proportional(12.5))
+    };
+    let g_name = p.layout_no_wrap(name.to_owned(), name_font, name_col);
+    let clip1 = Rect::from_min_max(
+        pos2(rect.left() + pad_x, rect.top()),
+        pos2(
+            (right - pips_w - 6.0).max(rect.left() + pad_x),
+            row2_y - 4.0,
+        ),
+    );
+    p.with_clip_rect(clip1.intersect(p.clip_rect())).galley(
+        pos2(rect.left() + pad_x, row1_y - g_name.size().y / 2.0),
+        g_name,
+        name_col,
+    );
+
+    // Row 2 right: compact +added -removed
+    let stats = f.line_stats();
+    let mut stats_job = LayoutJob::default();
+    let mono_fmt = |c: Color32| TextFormat {
+        font_id: mono_light(10.5),
         color: c,
         ..Default::default()
     };
-    job.append(
-        name,
-        0.0,
-        fmt(
-            if noise {
-                pal::FAINT
-            } else if selected {
-                pal::TEXT
-            } else {
-                tint(pal::PANEL, pal::TEXT, 0.85)
-            },
-            13.0,
+    if stats.added > 0 {
+        stats_job.append(&format!("+{}", stats.added), 0.0, mono_fmt(pal.faint));
+    }
+    if stats.removed > 0 {
+        let gap = if stats.added > 0 { 4.0 } else { 0.0 };
+        stats_job.append(&format!("−{}", stats.removed), gap, mono_fmt(pal.faint));
+    }
+    let g_stats = p.layout_job(stats_job);
+    let stats_w = g_stats.size().x;
+    p.galley(
+        pos2(right - stats_w, row2_y - g_stats.size().y / 2.0),
+        g_stats,
+        pal.faint,
+    );
+
+    // Row 2 left: directory or "generated"
+    let sub = if noise {
+        "generated"
+    } else if dir.is_empty() {
+        "./"
+    } else {
+        dir.trim_end_matches('/')
+    };
+    let g_sub = p.layout_no_wrap(sub.to_owned(), mono_light(10.5), pal.faint);
+    let clip2 = Rect::from_min_max(
+        pos2(rect.left() + pad_x, row2_y - 8.0),
+        pos2(
+            (right - stats_w - 6.0).max(rect.left() + pad_x),
+            rect.bottom(),
         ),
     );
-    if !dir.is_empty() {
-        job.append(dir.trim_end_matches('/'), 6.0, fmt(pal::FAINT, 11.5));
-    }
-    let text_x = badge.right() + 8.0;
-    let clip = Rect::from_min_max(
-        pos2(text_x, rect.top()),
-        pos2(right - pips_w - 8.0, rect.bottom()),
-    );
-    let g = p.layout_job(job);
-    p.with_clip_rect(clip.intersect(p.clip_rect())).galley(
-        pos2(text_x, rect.center().y - g.size().y / 2.0),
-        g,
-        pal::TEXT,
+    p.with_clip_rect(clip2.intersect(p.clip_rect())).galley(
+        pos2(rect.left() + pad_x, row2_y - g_sub.size().y / 2.0),
+        g_sub,
+        pal.faint,
     );
 }
 
-/// One pip per hunk in its decision's color, or "decided/total" when there are
-/// many, right-aligned at `right`. Returns the width used.
-fn paint_pips(p: &egui::Painter, f: &FileDiff, right: f32, y: f32) -> f32 {
+/// One pip per hunk in its decision's color, or "decided/total" when > 8.
+fn paint_pips(p: &egui::Painter, f: &FileDiff, right: f32, y: f32, pal: &Palette) -> f32 {
     let n = f.hunks.len();
-    let pips_w = if n <= 8 { n as f32 * 9.0 } else { 40.0 };
+    let pips_w = if n <= 8 { n as f32 * 8.0 } else { 36.0 };
     if n <= 8 {
         for (i, h) in f.hunks.iter().enumerate() {
-            let c = pos2(right - pips_w + 4.0 + i as f32 * 9.0, y);
+            let c = pos2(right - pips_w + 3.5 + i as f32 * 8.0, y);
             let col = match h.decision {
-                Decision::Pending => pal::FAINT,
-                d => decision_color(d),
+                Decision::Pending => pal.border,
+                d => pal.decision_color(d),
             };
-            p.circle_filled(c, 3.5, col);
+            p.circle_filled(c, 3.0, col);
         }
     } else {
         let decided = f
@@ -547,37 +1099,9 @@ fn paint_pips(p: &egui::Painter, f: &FileDiff, right: f32, y: f32) -> f32 {
             pos2(right, y),
             egui::Align2::RIGHT_CENTER,
             format!("{decided}/{n}"),
-            FontId::monospace(11.0),
-            pal::DIM,
+            FontId::monospace(10.5),
+            pal.muted,
         );
     }
     pips_w
-}
-
-/// The turn summary, in the side panel.
-pub(super) fn turn_panel(ui: &mut egui::Ui, sections: &[Section]) {
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        for (i, s) in sections.iter().enumerate() {
-            if i > 0 {
-                ui.add_space(10.0);
-            }
-            ui.label(
-                RichText::new(s.title)
-                    .size(12.0)
-                    .strong()
-                    .color(pal::ACCENT),
-            );
-            ui.add_space(2.0);
-            for (tone, l) in &s.lines {
-                let mut t = RichText::new(l).color(tone_color(*tone));
-                t = if *tone == Tone::Code {
-                    t.monospace().size(12.0)
-                } else {
-                    t.size(13.5)
-                };
-                ui.add(egui::Label::new(t).wrap().selectable(true));
-            }
-        }
-    });
 }

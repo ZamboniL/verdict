@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! One hunk: its header with the decision buttons, its rows with line comments
-//! under them, and the note or editor its decision asks for.
+//! One hunk in the Ledger layout: a quiet header on the canvas, an optional
+//! single-line collapsible context strip, and a single crisp code surface with
+//! an integrated left decision edge and attached note composer.
 
 use super::code::rows_ui;
 use super::icons::{self, Icon};
-use super::theme::{decision_color, pal, tint};
-use super::widgets::{
-    Look, beside_icon, decision_button, icon_button, info_line, note_box, reason_chips,
-};
+use super::theme::{Palette, mono_light, mono_medium, sans_semibold};
+use super::widgets::{decision_bar, icon_button, note_box, note_box_id, reason_chips, text_link};
 use crate::diff::{self, Decision, FileHl, Hunk};
-use eframe::egui::{self, Align, FontId, Rect, RichText, Sense, Stroke, UiBuilder, vec2};
+use eframe::egui::{self, Align, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 #[derive(Clone)]
 pub(super) struct HunkCtx<'a> {
+    pub pal: &'a Palette,
     pub hl: Option<&'a FileHl>,
     pub selected: bool,
     pub row_h: f32,
     pub char_w: f32,
     /// Line-number width, fixed per file so gutters line up.
     pub digits: usize,
-    /// The longest line in the file's card, in characters, so every row is as wide.
+    /// Longest line in the hunk/file, in characters.
     pub widest: f32,
-    /// The visible width of the diff area.
-    pub view_w: f32,
+    /// Content column width.
+    pub content_w: f32,
     pub mono: &'a FontId,
     /// "2/3", when the file has more than one hunk.
     pub label: Option<String>,
@@ -40,16 +40,24 @@ pub(super) struct HunkCtx<'a> {
     pub scroll_to_cursor: bool,
     /// Focus this line comment's text box.
     pub focus_comment: Option<usize>,
-    /// How much of the view's top the pinned headers cover: rows scrolled into view
-    /// stop below it.
+    /// How much of the view's top pinned headers cover, so line-mode scrolls
+    /// stay visible beneath them.
     pub pinned_h: f32,
-    /// Flags and earlier feedback about this hunk, shown above its lines.
+    /// Viewport y where the sticky hunk header pins (just below the sticky file header).
+    pub pin_y: f32,
+    /// Whether the user hid this hunk's note composer to gain reading room.
+    pub note_hidden: bool,
+    /// Flags, agent notes, and earlier feedback about this hunk.
     pub notes: Vec<CardNote>,
+    /// Whether the hunk's context strip is expanded.
+    pub notes_expanded: bool,
     /// Saved reasons to pick from for an empty note.
     pub reasons: &'a [String],
+    /// Unique salt for horizontal scroll area per hunk.
+    pub id_salt: (usize, usize),
 }
 
-/// A line of information in a card, over its code.
+/// A piece of context attached to a hunk or file (agent note, flag, prior feedback).
 #[derive(Clone)]
 pub(super) struct CardNote {
     pub icon: Icon,
@@ -58,29 +66,7 @@ pub(super) struct CardNote {
     pub tip: Option<String>,
 }
 
-/// Draw `notes` in a band.
-pub(super) fn card_notes(ui: &mut egui::Ui, notes: &[CardNote], view_w: f32) {
-    if notes.is_empty() {
-        return;
-    }
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: 14,
-            right: 12,
-            top: 6,
-            bottom: 6,
-        })
-        .show(ui, |ui| {
-            ui.set_max_width(view_w - 28.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for n in notes {
-                info_line(ui, n.icon, n.color, &n.text, n.tip.as_deref());
-            }
-        });
-}
-
 impl HunkCtx<'_> {
-    /// Whether line `li` of the hunk is picked in line mode.
     pub fn is_picked(&self, li: usize) -> bool {
         self.picked.is_some_and(|(a, b)| (a..=b).contains(&li))
     }
@@ -88,136 +74,312 @@ impl HunkCtx<'_> {
 
 pub(super) struct HunkOut {
     pub rect: Rect,
-    /// The header's rect.
+    /// The hunk's header row rect, used to pin it while scrolling.
     pub head: Rect,
     pub clicked: bool,
     pub action: Option<Decision>,
+    pub clear: bool,
+    pub toggle_notes: bool,
+    pub toggle_note_hide: bool,
     /// A line number was clicked: pick that line.
     pub line_click: Option<usize>,
     /// A line comment's Delete button was clicked.
     pub remove_comment: Option<usize>,
 }
 
+/// Actions from a pinned sticky hunk header (and its sticky note composer).
+#[derive(Default)]
+pub(super) struct PinnedOut {
+    pub clicked: bool,
+    pub action: Option<Decision>,
+    pub clear: bool,
+    pub toggle_note_hide: bool,
+}
+
+fn note_height_id(salt: (usize, usize)) -> egui::Id {
+    egui::Id::unique(("hunk_note_h", salt.0, salt.1))
+}
+
+fn has_hunk_note(d: Decision) -> bool {
+    !matches!(d, Decision::Pending | Decision::Approve)
+}
+
 pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
+    let pal = c.pal;
     let mut out = HunkOut {
         rect: Rect::NOTHING,
         head: Rect::NOTHING,
         clicked: false,
         action: None,
+        clear: false,
+        toggle_notes: false,
+        toggle_note_hide: false,
         line_click: None,
         remove_comment: None,
     };
-    let bg_idx = ui.painter().add(egui::Shape::Noop);
+
     let inner = ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let head = hunk_header(ui, h, &c, &mut out.action);
-        card_notes(ui, &c.notes, c.view_w);
-        let c = HunkCtx {
-            pinned_h: c.pinned_h + head.height(),
+        ui.spacing_mut().item_spacing.y = 8.0;
+
+        // 1. Quiet single-line header sitting directly on the canvas
+        let head = hunk_header(ui, h, &c, &mut out.action, &mut out.toggle_note_hide);
+
+        let show_note = has_hunk_note(h.decision) && !c.note_hidden;
+        let will_pin = head.top() < c.pin_y + 8.0;
+        let h_id = note_height_id(c.id_salt);
+        let cached_note_h = ui.ctx().data(|d| d.get_temp::<f32>(h_id)).unwrap_or(114.0);
+
+        // 2. Hunk note composer right beneath the header (so clicking Reject/Comment/Ask
+        //    opens the text box immediately without scrolling). When the header is
+        //    pinned, reserve its exact height in-flow so the code never jumps while the
+        //    real TextEdit renders inside the sticky overlay with the same Id.
+        if show_note {
+            if will_pin {
+                ui.allocate_space(vec2(c.content_w, cached_note_h));
+            } else {
+                let nr = hunk_note(ui, h, &c, &mut out.clear, &mut out.toggle_note_hide);
+                ui.ctx().data_mut(|d| d.insert_temp(h_id, nr.height()));
+            }
+        }
+
+        let sticky_note_h = if show_note { cached_note_h + 14.0 } else { 0.0 };
+        let c_rows = HunkCtx {
+            pinned_h: c.pinned_h + head.height() + 16.0 + sticky_note_h,
             ..c.clone()
         };
-        hunk_rows(ui, h, &c, &mut out);
-        if !matches!(h.decision, Decision::Pending | Decision::Approve) {
-            hunk_note(ui, h, &c);
+
+        // 3. Whisper-quiet collapsible context strip (agent notes, flags, prior)
+        if !c.notes.is_empty() && context_strip(ui, &c.notes, c.notes_expanded, c.content_w, pal) {
+            out.toggle_notes = true;
         }
+
+        // 4. Single crisp code surface
+        let border_col = if c.selected { pal.faint } else { pal.border };
+        egui::Frame::new()
+            .fill(pal.surface)
+            .stroke(Stroke::new(1.0, border_col))
+            .corner_radius(7)
+            .inner_margin(egui::Margin::same(1))
+            .show(ui, |ui| {
+                ui.set_width(c.content_w - 2.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(5.0);
+                egui::ScrollArea::horizontal()
+                    .id_salt(("hunk_x", c.id_salt.0, c.id_salt.1))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        hunk_rows(ui, h, &c_rows, &mut out);
+                    });
+                ui.add_space(5.0);
+            });
         head
     });
+
     out.rect = inner.response.rect;
-    out.head = Rect::from_x_y_ranges(out.rect.x_range(), inner.inner.y_range());
-    paint_frame(ui, bg_idx, out.rect, out.head, h.decision, c.selected);
+    out.head = inner.inner;
     out
 }
 
-/// The hunk's header again, pinned at `at` over the top of the view while the hunk
-/// scrolls under it. Returns whether its background was clicked, and the decision
-/// clicked.
-pub(super) fn pinned_hunk_header(
+/// Child UI positioned at `at` for a sticky header, drawn after what it covers so
+/// both its paint and pointer interactions sit on top.
+pub(super) fn pinned_ui(
     ui: &mut egui::Ui,
-    h: &Hunk,
-    c: &HunkCtx,
     at: Rect,
-) -> (bool, Option<Decision>) {
-    let mut ui = pinned_ui(ui, at, "pinned hunk");
-    let clicked = ui
-        .interact(at, ui.scope_id().with("bg"), Sense::click())
-        .clicked();
-    let p = ui.painter().clone();
-    p.rect_filled(at, 0, head_fill(c.selected));
-    let mut action = None;
-    hunk_header(&mut ui, h, c, &mut action);
-    p.hline(at.x_range(), at.bottom(), Stroke::new(1.0, pal::SOFT));
-    if h.decision != Decision::Pending {
-        let stripe = Rect::from_min_size(at.left_top(), vec2(3.0, at.height()));
-        p.rect_filled(stripe, 0, decision_color(h.decision));
-    }
-    if c.selected {
-        let stroke = Stroke::new(1.5, pal::ACCENT);
-        p.vline(at.left() + 1.75, at.y_range(), stroke);
-        p.vline(at.right() - 1.75, at.y_range(), stroke);
-    }
-    (clicked, action)
-}
-
-/// A child of `ui` at `at` for a pinned header. Drawn after what it covers, it's on
-/// top of it, and so are its widgets for the pointer.
-pub(super) fn pinned_ui(ui: &mut egui::Ui, at: Rect, salt: &str) -> egui::Ui {
+    salt: impl std::hash::Hash + std::fmt::Debug,
+) -> egui::Ui {
     ui.new_child(
-        UiBuilder::new()
+        egui::UiBuilder::new()
             .max_rect(at)
             .id_salt(salt)
             .layout(egui::Layout::top_down(Align::Min)),
     )
 }
 
-/// The label, the `@@` header, the decision pill and the decision buttons.
-/// Returns the header's rect.
-fn hunk_header(ui: &mut egui::Ui, h: &Hunk, c: &HunkCtx, action: &mut Option<Decision>) -> Rect {
-    egui::Frame::new()
-        .inner_margin(egui::Margin {
-            left: 14,
-            right: 10,
-            top: 6,
-            bottom: 6,
-        })
-        .show(ui, |ui| {
-            ui.set_max_width(c.view_w - 26.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if let Some(l) = &c.label {
-                    let col = if c.selected { pal::TEXT } else { pal::DIM };
-                    ui.label(RichText::new(l).size(12.5).strong().color(col));
-                }
-                ui.label(
-                    RichText::new(&h.header)
-                        .monospace()
-                        .size(12.0)
-                        .color(pal::FAINT),
+/// Draw the hunk's sticky header (and its note composer when open) pinned at
+/// `pin_y` while its code scrolls underneath.
+pub(super) fn pinned_hunk_header(
+    ui: &mut egui::Ui,
+    h: &mut Hunk,
+    c: &HunkCtx,
+    head_rect: Rect,
+    hunk_bottom: f32,
+    backdrop_x: egui::Rangef,
+) -> PinnedOut {
+    let pal = c.pal;
+    let show_note = has_hunk_note(h.decision) && !c.note_hidden;
+    let h_id = note_height_id(c.id_salt);
+    let cached_note_h = ui.ctx().data(|d| d.get_temp::<f32>(h_id)).unwrap_or(114.0);
+    let total_h = head_rect.height() + 16.0 + if show_note { cached_note_h + 12.0 } else { 0.0 };
+    let y = c.pin_y.min(hunk_bottom - total_h);
+    let at = Rect::from_x_y_ranges(head_rect.x_range(), y..=y + total_h);
+    let backdrop = Rect::from_x_y_ranges(backdrop_x, at.y_range());
+
+    let mut out = PinnedOut::default();
+    let mut pui = pinned_ui(ui, at, ("pinned_hunk", c.id_salt.0, c.id_salt.1));
+    out.clicked = pui
+        .interact(backdrop, pui.scope_id().with("bg"), Sense::click())
+        .clicked();
+    let p = pui.painter().clone();
+    p.rect_filled(backdrop, 0, pal.canvas);
+    p.hline(at.x_range(), at.bottom(), Stroke::new(1.0, pal.border_soft));
+
+    pui.spacing_mut().item_spacing.y = 8.0;
+    pui.add_space(8.0);
+    hunk_header(&mut pui, h, c, &mut out.action, &mut out.toggle_note_hide);
+    if show_note {
+        let nr = hunk_note(&mut pui, h, c, &mut out.clear, &mut out.toggle_note_hide);
+        ui.ctx().data_mut(|d| d.insert_temp(h_id, nr.height()));
+    }
+    out
+}
+
+/// Quiet single-line header on the canvas: hunk counter (and function context, if
+/// any) on the left; always-visible `Approve | Reject | Comment | Ask` bar on right.
+fn hunk_header(
+    ui: &mut egui::Ui,
+    h: &Hunk,
+    c: &HunkCtx,
+    action: &mut Option<Decision>,
+    toggle_note_hide: &mut bool,
+) -> Rect {
+    let pal = c.pal;
+    ui.allocate_ui_with_layout(
+        vec2(c.content_w, 28.0),
+        egui::Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+
+            if let Some(l) = &c.label {
+                let col = if c.selected { pal.text } else { pal.muted };
+                ui.label(RichText::new(l).font(mono_medium(11.5)).color(col));
+            }
+
+            let ctx_tail = hunk_context(&h.header);
+            if !ctx_tail.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(ctx_tail)
+                            .font(mono_light(11.5))
+                            .color(pal.muted),
+                    )
+                    .truncate(),
                 );
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    for (d, label, key, enabled) in [
-                        (Decision::Comment, "Comment on this hunk", "c", true),
-                        (
-                            Decision::Ask,
-                            "Ask the agent about this hunk: it answers, the code stays",
-                            "w",
-                            true,
-                        ),
-                        (Decision::Reject, "Reject this hunk", "r", true),
-                        (Decision::Approve, "Approve this hunk", "a", true),
-                    ] {
-                        let on = h.decision == d;
-                        if decision_button(ui, label, Some(key), d, on, enabled, c.selected)
-                            .clicked()
-                        {
-                            *action = Some(d);
-                        }
-                    }
-                });
+            }
+
+            if has_hunk_note(h.decision) && c.note_hidden {
+                let col = pal.decision_color(h.decision);
+                let label = if h.note.trim().is_empty() {
+                    "Add note"
+                } else {
+                    "Show note"
+                };
+                if text_link(ui, label, col, pal.text)
+                    .on_hover_text("Expand the note box for this hunk")
+                    .clicked()
+                {
+                    *toggle_note_hide = true;
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if let Some(d) = decision_bar(ui, h.decision, pal) {
+                    *action = Some(d);
+                }
             });
+        },
+    )
+    .response
+    .rect
+}
+
+/// Optional function/heading context git places after the closing `@@`.
+fn hunk_context(header: &str) -> &str {
+    if let Some(rest) = header.strip_prefix("@@")
+        && let Some(end) = rest.find("@@")
+    {
+        return header[2 + end + 2..].trim();
+    }
+    ""
+}
+
+/// Single-line collapsible strip for agent notes, risk flags, and prior feedback.
+/// Returns true if clicked to toggle expansion.
+fn context_strip(
+    ui: &mut egui::Ui,
+    notes: &[CardNote],
+    expanded: bool,
+    width: f32,
+    pal: &Palette,
+) -> bool {
+    let mut toggled = false;
+    let resp = egui::Frame::new()
+        .fill(pal.subtle)
+        .stroke(Stroke::new(1.0, pal.border_soft))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(12, 7))
+        .show(ui, |ui| {
+            ui.set_width(width - 24.0);
+            if expanded {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                for (i, n) in notes.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        icons::label(ui, n.icon, n.color);
+                        let lbl = ui.add(
+                            egui::Label::new(RichText::new(&n.text).size(12.0).color(n.color))
+                                .wrap()
+                                .selectable(true),
+                        );
+                        if let Some(t) = &n.tip {
+                            lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
+                        }
+                        if i == 0 {
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if text_link(ui, "less", pal.faint, pal.text).clicked() {
+                                    toggled = true;
+                                }
+                            });
+                        }
+                    });
+                }
+            } else {
+                let first = &notes[0];
+                let more_count = notes.len().saturating_sub(1);
+                let toggle_label = if more_count > 0 {
+                    format!("+{more_count} more")
+                } else {
+                    "more".into()
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    icons::label(ui, first.icon, first.color);
+                    let text_room = (ui.available_width() - 56.0).max(80.0);
+                    ui.scope(|ui| {
+                        ui.set_max_width(text_room);
+                        let lbl = ui.add(
+                            egui::Label::new(
+                                RichText::new(&first.text).size(12.0).color(first.color),
+                            )
+                            .truncate(),
+                        );
+                        if let Some(t) = &first.tip {
+                            lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if text_link(ui, &toggle_label, pal.faint, pal.text).clicked() {
+                            toggled = true;
+                        }
+                    });
+                });
+            }
         })
-        .response
-        .rect
+        .response;
+
+    if !expanded && resp.interact(Sense::click()).clicked() {
+        toggled = true;
+    }
+    toggled
 }
 
 /// The rows, cut after each line that ends a comment so the comment sits under it.
@@ -254,148 +416,194 @@ fn hunk_rows(ui: &mut egui::Ui, h: &mut Hunk, c: &HunkCtx, out: &mut HunkOut) {
     }
 }
 
-/// The reason, comment or replacement the hunk's decision asks for.
-fn hunk_note(ui: &mut egui::Ui, h: &mut Hunk, c: &HunkCtx) {
-    let col = decision_color(h.decision);
+/// Inline feedback composer sitting directly beneath the hunk header (and sticky
+/// alongside it when scrolling through a long hunk).
+fn hunk_note(
+    ui: &mut egui::Ui,
+    h: &mut Hunk,
+    c: &HunkCtx,
+    clear: &mut bool,
+    hide: &mut bool,
+) -> Rect {
+    let pal = c.pal;
+    let col = pal.decision_color(h.decision);
+    let border = match h.decision {
+        Decision::Reject => pal.red_bd,
+        Decision::Comment => pal.amber_bd,
+        _ => pal.border,
+    };
+
     egui::Frame::new()
+        .fill(pal.subtle)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(7)
         .inner_margin(egui::Margin {
             left: 14,
-            right: 12,
+            right: 14,
+            top: 10,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            ui.set_width(c.content_w - 30.0);
+            ui.spacing_mut().item_spacing.y = 7.0;
+
+            let has_lines = !h.comments.is_empty();
+            let (heading, hint, rows) = match h.decision {
+                Decision::Reject if c.file_reason => (
+                    "Rejected with the whole file",
+                    "Covered by the file's reason. Optional: extra detail",
+                    1,
+                ),
+                Decision::Reject => (
+                    "Why this hunk is rejected",
+                    if has_lines {
+                        "Optional with line comments: a reason for the whole hunk"
+                    } else {
+                        "Why is it rejected? What should it do instead?"
+                    },
+                    2,
+                ),
+                Decision::Ask => (
+                    "Question for the agent (code stays unchanged)",
+                    if has_lines {
+                        "Optional: a question about the whole hunk"
+                    } else {
+                        "What do you want to know?"
+                    },
+                    2,
+                ),
+                Decision::Comment => (
+                    "Comment on this hunk",
+                    if has_lines {
+                        "Optional: about the whole hunk"
+                    } else {
+                        "A comment, sent to the agent"
+                    },
+                    2,
+                ),
+                Decision::Pending | Decision::Approve => return,
+            };
+
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(heading).font(sans_semibold(12.0)).color(col));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if text_link(ui, "Clear", pal.faint, pal.text)
+                        .on_hover_text("Clear this hunk's decision  (x)")
+                        .clicked()
+                    {
+                        *clear = true;
+                    }
+                    if text_link(ui, "Hide", pal.faint, pal.text)
+                        .on_hover_text("Collapse this note box while reading")
+                        .clicked()
+                    {
+                        *hide = true;
+                    }
+                });
+            });
+
+            let id = egui::Id::unique(("hunk_note_edit", c.id_salt.0, c.id_salt.1));
+            let r = note_box_id(
+                ui,
+                id,
+                &mut h.note,
+                hint,
+                pal.surface,
+                pal.border,
+                pal,
+                rows,
+            );
+            if c.focus_note {
+                r.request_focus();
+            }
+            if h.decision != Decision::Ask && !(h.decision == Decision::Reject && c.file_reason) {
+                reason_chips(ui, c.reasons, &mut h.note, pal);
+            }
+        })
+        .response
+        .rect
+}
+
+/// A line comment rendered inline beneath the line it ends on.
+fn comment_ui(ui: &mut egui::Ui, h: &mut Hunk, ci: usize, c: &HunkCtx) -> bool {
+    let pal = c.pal;
+    let label = h.lines_label(h.comments[ci].first, h.comments[ci].last);
+    let mut delete = false;
+    let rect_before = ui.cursor().top();
+    egui::Frame::new()
+        .fill(pal.amber_bg)
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 14,
             top: 8,
             bottom: 10,
         })
         .show(ui, |ui| {
-            ui.set_max_width(c.view_w - 28.0);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            let icon = icons::decision(h.decision);
-            match h.decision {
-                Decision::Reject if c.file_reason => {
-                    let tip = "Rejected with the whole file: its reason covers this hunk";
-                    beside_icon(ui, icon, col, tip, |ui| {
-                        let hint = "Covered by the file's reason. Optional: extra detail";
-                        note_box(ui, &mut h.note, hint, col, 1);
-                    });
-                }
-                Decision::Reject | Decision::Comment | Decision::Ask => {
-                    let has_lines = !h.comments.is_empty();
-                    let (tip, hint) = match (h.decision, has_lines) {
-                        (Decision::Ask, false) => (
-                            "Your question",
-                            "What do you want to know? The agent answers and leaves the code alone",
-                        ),
-                        (Decision::Ask, true) => {
-                            ("Your question", "Optional: a question about the whole hunk")
-                        }
-                        (Decision::Reject, false) => (
-                            "Why it's rejected",
-                            "Why is it rejected? What should it do instead?",
-                        ),
-                        (Decision::Reject, true) => (
-                            "Why it's rejected",
-                            "Optional with line comments: a reason for the whole hunk",
-                        ),
-                        (_, false) => ("Comment on the hunk", "A comment, sent to the agent"),
-                        (_, true) => ("Comment on the hunk", "Optional: about the whole hunk"),
-                    };
-                    let ask = h.decision == Decision::Ask;
-                    let r = beside_icon(ui, icon, col, tip, |ui| {
-                        let r = note_box(ui, &mut h.note, hint, col, 2);
-                        if !ask {
-                            reason_chips(ui, c.reasons, &mut h.note);
-                        }
-                        r
-                    });
-                    if c.focus_note {
-                        r.request_focus();
-                    }
-                }
-                Decision::Pending | Decision::Approve => {}
-            }
-        });
-}
-
-/// The header's background (into `bg_idx`, a shape added before the hunk so it's
-/// behind it), dividers, the decision stripe and the selection outline.
-fn paint_frame(
-    ui: &egui::Ui,
-    bg_idx: egui::layers::ShapeIdx,
-    rect: Rect,
-    head: Rect,
-    decision: Decision,
-    selected: bool,
-) {
-    let p = ui.painter();
-    p.set(
-        bg_idx,
-        egui::epaint::RectShape::filled(head, 0, head_fill(selected)),
-    );
-    p.hline(rect.x_range(), rect.top(), Stroke::new(1.0, pal::SOFT));
-    p.hline(rect.x_range(), head.bottom(), Stroke::new(1.0, pal::SOFT));
-    if decision != Decision::Pending {
-        let stripe = Rect::from_min_size(rect.left_top(), vec2(3.0, rect.height()));
-        p.rect_filled(stripe, 0, decision_color(decision));
-    }
-    if selected {
-        p.rect_stroke(
-            rect.shrink(1.0),
-            4,
-            Stroke::new(1.5, pal::ACCENT),
-            egui::StrokeKind::Inside,
-        );
-    }
-}
-
-fn head_fill(selected: bool) -> egui::Color32 {
-    if selected {
-        tint(pal::CARD, pal::ACCENT, 0.08)
-    } else {
-        pal::HUNK_HEAD
-    }
-}
-
-/// A line comment under the line it ends on. True if its Delete button was clicked.
-fn comment_ui(ui: &mut egui::Ui, h: &mut Hunk, ci: usize, c: &HunkCtx) -> bool {
-    let label = h.lines_label(h.comments[ci].first, h.comments[ci].last);
-    let mut delete = false;
-    egui::Frame::new()
-        .fill(tint(pal::CARD, pal::AMBER, 0.05))
-        .inner_margin(egui::Margin {
-            left: 14,
-            right: 12,
-            top: 6,
-            bottom: 8,
-        })
-        .show(ui, |ui| {
-            ui.set_max_width(c.view_w - 28.0);
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.set_max_width(c.content_w - 32.0);
+            ui.spacing_mut().item_spacing.y = 5.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                icons::label(ui, Icon::Bubble, pal::AMBER);
-                ui.label(RichText::new(&label).size(11.5).color(pal::AMBER))
-                    .on_hover_text(format!("Comment on {label}"));
+                icons::label(ui, Icon::Bubble, pal.amber);
+                ui.label(
+                    RichText::new(&label)
+                        .font(mono_medium(11.5))
+                        .color(pal.amber),
+                )
+                .on_hover_text(format!("Comment on {label}"));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    delete = icon_button(
-                        ui,
-                        Icon::Trash,
-                        "Delete this comment",
-                        None,
-                        Look::Plain,
-                        false,
-                        true,
-                    )
-                    .clicked();
+                    delete =
+                        icon_button(ui, Icon::Trash, "Delete this comment", false, pal).clicked();
                 });
             });
             let r = note_box(
                 ui,
                 &mut h.comments[ci].text,
                 "Sent to the agent with these lines",
-                pal::AMBER,
+                pal.surface,
+                pal.amber_bd,
+                pal,
                 2,
             );
             if c.focus_comment == Some(ci) {
                 r.request_focus();
             }
         });
+    let rect_after = ui.cursor().top();
+    let x = ui.max_rect().x_range();
+    ui.painter()
+        .hline(x, rect_before, Stroke::new(1.0, pal.amber_bd));
+    ui.painter()
+        .hline(x, rect_after, Stroke::new(1.0, pal.amber_bd));
     delete
+}
+
+/// Small fold triangle for a file heading (`▸` / `▾`).
+pub(super) fn fold_arrow(ui: &mut egui::Ui, collapsed: bool, pal: &Palette) -> egui::Response {
+    let (r, arrow) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::click());
+    let c = r.center();
+    let pts = if collapsed {
+        vec![
+            pos2(c.x - 2.5, c.y - 4.0),
+            pos2(c.x + 3.5, c.y),
+            pos2(c.x - 2.5, c.y + 4.0),
+        ]
+    } else {
+        vec![
+            pos2(c.x - 4.0, c.y - 2.5),
+            pos2(c.x + 4.0, c.y - 2.5),
+            pos2(c.x, c.y + 3.5),
+        ]
+    };
+    let col = if arrow.hovered() { pal.text } else { pal.faint };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+    let tip = if collapsed {
+        "Unfold (Space)"
+    } else {
+        "Fold (Space)"
+    };
+    arrow
+        .on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
