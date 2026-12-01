@@ -70,22 +70,20 @@ const compare = [
 ---
 
 <Site
-	title="verdict: review AI-written code, hunk by hunk"
+	title="Verdict — review AI-written code, hunk by hunk"
 	description="verdict opens when your coding agent finishes a turn. Approve, reject, comment on or ask about each hunk, and your review becomes the agent's next instruction."
 >
 	<!-- Hero -->
 	<section class="hero">
-		<div class="hero-grid" aria-hidden="true"></div>
-		<div class="hero-glow" aria-hidden="true"></div>
 		<div class="wrap hero-in">
 			<a class="pill" href={repo}>
 				<span class="pill-dot"></span>
-				Open source · one Rust binary · Linux, macOS, Windows
+				Open source · single Rust binary · Linux, macOS, Windows
 				<span class="pill-arrow">→</span>
 			</a>
 			<h1>
-				Review the agent's work{' '}
-				<span class="grad">hunk by hunk.</span>
+				Review the agent's work,{' '}
+				<span class="serif-em">hunk by hunk.</span>
 			</h1>
 			<p class="lede">
 				verdict opens when your coding agent finishes a turn. Approve, reject, comment on or ask about
@@ -105,17 +103,13 @@ const compare = [
 			</p>
 		</div>
 		<div class="wrap">
-			<figure class="window hero-shot">
-				<div class="window-bar">
-					<span></span><span></span><span></span>
-					<p>verdict · ratelimit</p>
-				</div>
+			<figure class="hero-shot">
 				<Image
 					src={agentNotes}
-					alt="verdict reviewing a change: the agent's notes over its hunks, a debug println rejected with a reason"
+					alt="verdict reviewing a change in Graphite mode: the Review and Turn switcher at top, agent notes over the hunks, and a debug println rejected with a reason"
 					loading="eager"
 					widths={[640, 1280]}
-					sizes="(max-width: 1100px) 100vw, 1100px"
+					sizes="(max-width: 1080px) 100vw, 1080px"
 				/>
 			</figure>
 		</div>
@@ -151,19 +145,37 @@ const compare = [
 					<span class="step">01</span>
 					<h3>The agent works</h3>
 					<p>It explains as it goes. Notes show up in an open review within a second.</p>
-					<pre class="mini"><code><span class="c-dim">$</span> verdict note src/limiter.rs:30-33 \
+					<pre class="mini"><code><span class="c-dim">$</span> verdict note src/limiter.rs:34-37 \
     <span class="c-str">"Refill by elapsed time"</span></code></pre>
 				</li>
 				<li>
 					<span class="step">02</span>
 					<h3>It stops, verdict opens</h3>
 					<p>
-						Only the files that session changed, next to your prompt and the tests it ran after its
-						last edit.
+						Only the files that session changed, with your prompt and the tests it ran in the Turn
+						overview.
 					</p>
-					<div class="mini mini-files">
-						<div><span class="m">M</span>Cargo.toml <span class="tag tag-amber">dependency</span></div>
-						<div><span class="m">M</span>src/limiter.rs <span class="tag tag-red">debug output</span></div>
+					<div class="mini mini-rail">
+						<div class="rail-row">
+							<div class="rail-top">
+								<span class="rail-name">Cargo.toml</span>
+								<span class="rail-pips">
+									<span class="rail-warn" aria-hidden="true">⚠</span>
+									<span class="pip pip-green"></span>
+								</span>
+							</div>
+							<div class="rail-sub"><span>./</span><span>+1</span></div>
+						</div>
+						<div class="rail-row rail-row-active">
+							<div class="rail-top">
+								<span class="rail-name">limiter.rs</span>
+								<span class="rail-pips">
+									<span class="pip pip-red"></span>
+									<span class="pip"></span>
+								</span>
+							</div>
+							<div class="rail-sub"><span>src</span><span>+5 −2</span></div>
+						</div>
 					</div>
 				</li>
 				<li>
@@ -173,11 +185,11 @@ const compare = [
 						Approve, reject, comment or ask. The review never touches your files or git: the agent
 						makes every change you ask for.
 					</p>
-					<div class="mini mini-keys">
-						<span class="k k-green">✓ approve</span>
-						<span class="k k-red">✕ reject</span>
-						<span class="k k-violet">? ask</span>
-						<span class="k k-amber">✉ comment</span>
+					<div class="mini-decisions" aria-hidden="true">
+						<span class="seg">Approve</span>
+						<span class="seg seg-reject">Reject</span>
+						<span class="seg">Comment</span>
+						<span class="seg">Ask</span>
 					</div>
 				</li>
 				<li>
@@ -196,7 +208,7 @@ Summary: 1 approved, 1 rejected,
 	</section>
 
 	<!-- Feedback -->
-	<section class="section section-split">
+	<section class="section section-alt">
 		<div class="wrap split">
 			<div class="split-text">
 				<p class="kicker">What the agent receives</p>
@@ -237,8 +249,9 @@ Summary: 1 approved, 1 rejected,
 					<div class="card-text">
 						<h3>Did it check its work?</h3>
 						<p>
-							verdict reads the session's transcript. It shows your prompt, every test, build and
-							lint the agent ran, and a warning when it edited files after the last passing run.
+							verdict reads the session's transcript. The Turn overview shows your prompt, every
+							test, build and lint the agent ran, and a warning when it edited files after the last
+							passing run.
 						</p>
 						<div class="status-list">
 							<span class="status status-green">test passed</span>
@@ -248,13 +261,21 @@ Summary: 1 approved, 1 rejected,
 						<a class="more" href={docs('turn')}>Judging the turn →</a>
 					</div>
 					<div class="card-media">
-						<Image src={turn} alt="The turn panel, with the agent's summary of its change" widths={[640, 1280]} sizes="(max-width: 900px) 100vw, 640px" />
+						<Image
+							src={turn}
+							alt="The Turn overview tab, showing the prompt, agent summary, test run status, and final reply"
+							widths={[640, 1280]}
+							sizes="(max-width: 900px) 100vw, 640px"
+						/>
 					</div>
 				</article>
 
 				<article class="card">
 					<h3>Risk flags on the usual mistakes</h3>
-					<p>Patterns from per-language packs point you at code worth a second look. They never go to the agent.</p>
+					<p>
+						Patterns from per-language packs point you at code worth a second look. They never go to
+						the agent.
+					</p>
 					<ul class="flags">
 						{flags.map((f) => <li class={`flag flag-${f.sev}`}>{f.name}</li>)}
 					</ul>
@@ -294,8 +315,8 @@ Summary: 1 approved, 1 rejected,
 				<article class="card">
 					<h3>Agent notes</h3>
 					<p>
-						The agent's rationale and confidence sit over its hunks. Reading a note costs less than
-						reverse-engineering intent.
+						The agent's rationale and confidence sit in a collapsible strip over each hunk. Reading a
+						note costs less than reverse-engineering intent.
 					</p>
 					<a class="more" href={docs('agent-notes')}>Agent notes →</a>
 				</article>
@@ -314,14 +335,24 @@ Summary: 1 approved, 1 rejected,
 						<h3>A window or your terminal</h3>
 						<p>
 							The same review, with the same keys, in a native window or a terminal UI that works
-							over SSH and in tmux. Syntax highlighting uses VS Code grammars and themes, and split
-							view puts old and new side by side.
+							over SSH and in tmux. The window switches between Graphite dark and Stone Light themes,
+							highlights code with VS Code grammars, and puts old and new side by side in split view.
 						</p>
 						<a class="more" href={docs('reviewing')}>Reviewing a change →</a>
 					</div>
 					<div class="card-media card-media-stack">
-						<Image src={split} alt="verdict's window in split view, old and new side by side" widths={[640, 1280]} sizes="(max-width: 900px) 100vw, 640px" />
-						<img src={tuiDemo.src} alt="verdict's terminal interface reviewing a change" loading="lazy" class="tui" />
+						<Image
+							src={split}
+							alt="verdict's window in split view, old and new side by side"
+							widths={[640, 1280]}
+							sizes="(max-width: 900px) 100vw, 640px"
+						/>
+						<img
+							src={tuiDemo.src}
+							alt="verdict's terminal interface reviewing a change"
+							loading="lazy"
+							class="tui"
+						/>
 					</div>
 				</article>
 			</div>
@@ -329,11 +360,11 @@ Summary: 1 approved, 1 rejected,
 	</section>
 
 	<!-- Sources -->
-	<section class="section section-split">
+	<section class="section section-alt">
 		<div class="wrap split">
 			<div class="split-text">
 				<p class="kicker">Diffs from anywhere</p>
-				<h2>Any diff, not just the agent's.</h2>
+				<h2>Review any diff.</h2>
 				<p>
 					Staged changes, branches, commits, stashes, patches and Jujutsu revisions all open in the
 					same review, with the same checks. Review a pull request and post it straight back to
@@ -355,13 +386,13 @@ Summary: 1 approved, 1 rejected,
 		<div class="wrap">
 			<div class="section-head">
 				<p class="kicker">Compared</p>
-				<h2>A viewer, or a review loop?</h2>
+				<h2>How verdict compares.</h2>
 				<p>Diff viewers make a change easier to read. verdict makes reading it count.</p>
 			</div>
 			<div class="table-wrap">
 				<table class="compare">
 					<thead>
-						<tr><th></th><th class="us">verdict</th><th>Hunk</th><th>delta / difftastic</th></tr>
+						<tr><th></th><th class="us">Verdict</th><th>Hunk</th><th>delta / difftastic</th></tr>
 					</thead>
 					<tbody>
 						{compare.map(([row, us, hunk, delta]) => (
@@ -375,13 +406,14 @@ Summary: 1 approved, 1 rejected,
 					</tbody>
 				</table>
 			</div>
-			<a class="more center" href={docs('other-tools')}>verdict with other tools →</a>
+			<div class="center-wrap">
+				<a class="more center" href={docs('other-tools')}>verdict with other tools →</a>
+			</div>
 		</div>
 	</section>
 
 	<!-- Final CTA -->
 	<section class="final">
-		<div class="hero-grid" aria-hidden="true"></div>
 		<div class="wrap final-in">
 			<h2>Two commands to a closed loop.</h2>
 			<p>

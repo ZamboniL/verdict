@@ -34,7 +34,9 @@ feedback.
    running when you installed the hooks doesn't get a review.
 
 3. When the agent finishes its turn, the review opens with the files it changed.
-   The top bar shows the prompt you gave.
+   Press `t` (or click **Turn** in the window's top bar) to see the prompt you gave
+   and the checks the agent ran. In the terminal, the prompt also shows in the top
+   bar.
 
 4. Review and submit. If you didn't reject, comment, ask or write anything,
    the agent finishes its turn as usual. Otherwise the agent gets your review as

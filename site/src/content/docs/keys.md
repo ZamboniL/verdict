@@ -5,7 +5,8 @@ slug: docs/keys
 
 The window and the terminal share their keys. Keys that only work in one of them
 say so in the last column. Every action in the window also has a button, and `?`
-in the terminal shows the key list. On macOS, `Cmd` works in place of `Ctrl`.
+shows the key list in both interfaces (as a drawer above the footer in the window).
+On macOS, `Cmd` works in place of `Ctrl`.
 
 ## Moving
 
@@ -34,7 +35,7 @@ in the terminal shows the key list. On macOS, `Cmd` works in place of `Ctrl`.
 | `Ctrl+A` | approve every undecided hunk | |
 | `!` | turn the hunk's reason, comment or question into a project rule | |
 | `Enter`, `i` | write or change the reason, comment or question on the hunk or file | terminal |
-| `m` | write the general message to the agent | terminal |
+| `m` | write the general message to the agent (opens the feedback drawer in the window) | |
 | `o` | ask the agent to commit the work when you submit | |
 
 Pressing the key of a hunk's current decision clears it.
@@ -58,9 +59,9 @@ Pressing the key of a hunk's current decision clears it.
 | `f` | show the whole file, including unchanged lines between hunks | |
 | `s` | switch between the unified and split views | |
 | `Space` | fold or unfold the file | |
-| `t` | open the turn panel: your prompt, the agent's checks and its last message | |
+| `t` | switch to the Turn overview tab (or open the turn panel in the terminal) | |
 | `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks | |
-| `?` | show the keys | terminal |
+| `?` | show the keys | |
 
 ## Submitting and leaving
 
@@ -74,7 +75,7 @@ Pressing the key of a hunk's current decision clears it.
 
 | Key | Does | Where |
 |---|---|---|
-| `Esc` | leave the text box | window |
+| `Esc` | leave a text box, close a footer drawer, or return from the Turn tab | window |
 | `Enter` | save the text | terminal |
 | `Esc` | cancel | terminal |
 | `Alt+Enter`, `Shift+Enter`, `Ctrl+J` | start a new line | terminal |

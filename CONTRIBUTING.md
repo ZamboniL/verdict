@@ -58,7 +58,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/draft.rs` | saving unsubmitted reviews and restoring them |
 | `src/session.rs` | per-session turn snapshots, and what a session's transcript says it touched |
 | `src/turn.rs` | reading a Claude Code transcript: the prompt, the commands the agent ran and whether they passed, sub-agents |
-| `src/brief.rs` | the turn panel's sections, shared by both interfaces |
+| `src/brief.rs` | the Turn overview / turn panel sections, shared by both interfaces |
 | `src/handoff.rs` | which session owns which changes, and sending feedback to a session whose turn is over |
 | `src/followup.rs` | carrying the last review's feedback to the next review of the same session |
 | `src/checks.rs` | running the reviewer's `checks` in the background |
@@ -74,7 +74,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/langs.rs` | which file gets which grammar, beyond what giallo knows |
 | `src/tm.rs` | reading TextMate grammars and VS Code themes |
 | `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap and help (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
-| `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the bars and panels, `capture.rs` the scripted screenshots |
+| `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `theme.rs` the Graphite and Stone Light palettes and bundled Geist fonts, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
 | `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, and `workflows.rs` checks the actions lockfile |
 
@@ -304,7 +304,7 @@ or an unclosed quote stops verdict before the window opens, with exit status 2.
 Leave `VERDICT_KEYS` unset to capture the review as it first opens.
 
 The screenshot mode only exists in the window. It needs a display (X11, Wayland or
-WSLg on Linux). The window opens at 1280×860 logical pixels, so with display
+WSLg on Linux). The window opens at 1320×880 logical pixels, so with display
 scaling, the PNG is larger by the scale factor. For the terminal, use a terminal
 recorder, like the one behind `docs/tui-demo.svg`.
 

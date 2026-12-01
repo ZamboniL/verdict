@@ -6,43 +6,28 @@ use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Icon {
-    Check,
-    /// Two checks: approve everything that's left.
-    CheckAll,
-    Cross,
-    /// A speech bubble: a comment.
+    /// A speech bubble: a line comment.
     Bubble,
     /// A speech bubble with dots: what the agent said.
     Message,
-    /// Two panes side by side.
-    Split,
-    /// Arrows out up and down: the whole file around the hunks.
-    Expand,
     /// Play-and-bar: skip the review.
     Skip,
-    /// A paper plane.
-    Send,
     Trash,
-    Keyboard,
     /// Read-only: you look, nothing changes.
     Eye,
-    /// Linked to an agent session.
+    /// Linked to a sub-agent.
     Link,
     Warning,
-    /// A stack of files.
-    Files,
     /// An arrow pointing left: where a renamed file came from.
     From,
     /// Lines with a bar beside them: picked lines.
     Lines,
-    /// A question mark in a circle: ask the agent.
-    Question,
-    /// A bookmark: a lasting project rule.
-    Rule,
     /// A circular arrow: what you said last time.
     Again,
-    /// A dot on a line, as git graphs draw a commit.
-    Commit,
+    /// Switch to the light palette.
+    Sun,
+    /// Switch to the dark palette.
+    Moon,
 }
 
 /// Draw `icon` centered at `c`, in `color`.
@@ -71,15 +56,6 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
         line(&[(-2.5, 2.5), (-3.5, 5.5), (0.5, 2.5)]);
     };
     match icon {
-        Icon::Check => line(&[(-4.5, 0.0), (-1.5, 3.5), (4.5, -3.5)]),
-        Icon::CheckAll => {
-            line(&[(-6.0, 0.5), (-3.5, 3.5), (1.5, -2.5)]);
-            line(&[(-1.0, 1.5), (1.0, 3.5), (6.0, -3.5)]);
-        }
-        Icon::Cross => {
-            line(&[(-4.0, -4.0), (4.0, 4.0)]);
-            line(&[(-4.0, 4.0), (4.0, -4.0)]);
-        }
         Icon::Bubble => bubble(),
         Icon::Message => {
             bubble();
@@ -87,42 +63,15 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
                 p.circle_filled(at(x, -1.25), 0.9, color);
             }
         }
-        Icon::Commit => {
-            p.circle_stroke(c, 3.0, s);
-            line(&[(-6.5, 0.0), (-3.0, 0.0)]);
-            line(&[(3.0, 0.0), (6.5, 0.0)]);
-        }
-        Icon::Split => {
-            rect(-6.0, -5.0, 6.0, 5.0, 1.5);
-            line(&[(0.0, -5.0), (0.0, 5.0)]);
-        }
-        Icon::Expand => {
-            line(&[(0.0, -6.0), (0.0, 6.0)]);
-            line(&[(-3.5, -2.5), (0.0, -6.0), (3.5, -2.5)]);
-            line(&[(-3.5, 2.5), (0.0, 6.0), (3.5, 2.5)]);
-        }
         Icon::Skip => {
             closed(&[(-4.5, -4.5), (2.0, 0.0), (-4.5, 4.5)]);
             line(&[(4.5, -4.5), (4.5, 4.5)]);
-        }
-        Icon::Send => {
-            closed(&[(-5.5, -5.0), (6.0, 0.0), (-5.5, 5.0), (-3.0, 0.0)]);
-            line(&[(-3.0, 0.0), (1.5, 0.0)]);
         }
         Icon::Trash => {
             line(&[(-5.5, -3.5), (5.5, -3.5)]);
             line(&[(-1.75, -3.5), (-1.5, -5.5), (1.5, -5.5), (1.75, -3.5)]);
             line(&[(-4.0, -3.5), (-3.25, 5.5), (3.25, 5.5), (4.0, -3.5)]);
             line(&[(0.0, -1.0), (0.0, 3.0)]);
-        }
-        Icon::Keyboard => {
-            rect(-6.5, -4.5, 6.5, 4.5, 1.5);
-            for y in [-2.0, 0.5] {
-                for x in [-4.0, -1.33, 1.33, 4.0] {
-                    p.circle_filled(at(x, y), 0.75, color);
-                }
-            }
-            line(&[(-2.5, 2.75), (2.5, 2.75)]);
         }
         Icon::Eye => {
             let lens: Vec<(f32, f32)> = (0..=16)
@@ -143,10 +92,6 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
             line(&[(0.0, -1.5), (0.0, 1.5)]);
             p.circle_filled(at(0.0, 3.3), 0.85, color);
         }
-        Icon::Files => {
-            rect(-3.5, -4.5, 4.5, 5.5, 1.0);
-            line(&[(-5.5, 3.5), (-5.5, -6.5), (2.5, -6.5)]);
-        }
         Icon::From => {
             line(&[(5.5, 0.0), (-5.0, 0.0)]);
             line(&[(-1.5, -3.5), (-5.0, 0.0), (-1.5, 3.5)]);
@@ -157,26 +102,6 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
                 line(&[(-2.5, y), (5.5, y)]);
             }
         }
-        Icon::Question => {
-            p.circle_stroke(c, 6.0, s);
-            line(&[
-                (-2.0, -1.75),
-                (-1.5, -3.25),
-                (0.0, -3.75),
-                (1.75, -3.0),
-                (2.0, -1.5),
-                (0.0, 0.0),
-                (0.0, 1.25),
-            ]);
-            p.circle_filled(at(0.0, 3.4), 0.85, color);
-        }
-        Icon::Rule => closed(&[
-            (-4.0, -6.0),
-            (4.0, -6.0),
-            (4.0, 6.0),
-            (0.0, 2.5),
-            (-4.0, 6.0),
-        ]),
         Icon::Again => {
             let arc: Vec<(f32, f32)> = (0..=12)
                 .map(|i| {
@@ -187,6 +112,37 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
             line(&arc);
             let (ex, ey) = arc[arc.len() - 1];
             line(&[(ex - 3.0, ey - 0.5), (ex, ey), (ex + 0.5, ey - 3.0)]);
+        }
+        Icon::Sun => {
+            p.circle_stroke(c, 2.8, s);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let (ca, sa) = (a.cos(), a.sin());
+                line(&[(ca * 4.5, sa * 4.5), (ca * 6.2, sa * 6.2)]);
+            }
+        }
+        Icon::Moon => {
+            // A crescent: the part of a disc a second, offset disc doesn't cover.
+            // The outline runs along the outer circle's uncovered side, then back
+            // along the inner circle's edge between the two points they cross.
+            use std::f32::consts::{PI, TAU};
+            let (big, small, (dx, dy)) = (5.6_f32, 4.6_f32, (3.0_f32, -2.6_f32));
+            let d = dx.hypot(dy);
+            let toward = dy.atan2(dx);
+            let a = (d * d + big * big - small * small) / (2.0 * d);
+            let outer_half = (a / big).acos();
+            let inner_half = ((d - a) / small).acos();
+            let mut pts: Vec<(f32, f32)> = (0..=24)
+                .map(|i| {
+                    let t = toward + outer_half + (TAU - 2.0 * outer_half) * i as f32 / 24.0;
+                    (big * t.cos(), big * t.sin())
+                })
+                .collect();
+            pts.extend((1..16).map(|i| {
+                let t = toward + PI + inner_half - 2.0 * inner_half * i as f32 / 16.0;
+                (dx + small * t.cos(), dy + small * t.sin())
+            }));
+            closed(&pts);
         }
     }
 }
@@ -199,16 +155,4 @@ pub(super) fn label(ui: &mut egui::Ui, icon: Icon, color: Color32) -> egui::Resp
         paint(ui.painter(), rect.center(), icon, color);
     }
     resp
-}
-
-/// The icon for a decision.
-pub(super) fn decision(d: crate::diff::Decision) -> Icon {
-    use crate::diff::Decision::*;
-    match d {
-        Approve => Icon::Check,
-        Reject => Icon::Cross,
-        Comment => Icon::Bubble,
-        Ask => Icon::Question,
-        Pending => Icon::Lines,
-    }
 }

@@ -1,11 +1,11 @@
 ---
-// Starlight's header with the landing page's links added, so moving between the
-// site and the docs keeps the same navigation.
+// Starlight's header styled after the Ledger GUI's top bar: editorial serif
+// `Verdict / docs` on the left, search in the middle, and site links + GitHub +
+// Graphite/Stone Light theme toggle on the right.
 import config from 'virtual:starlight/user-config';
 import Search from 'virtual:starlight/components/Search';
-import SiteTitle from 'virtual:starlight/components/SiteTitle';
 import SocialIcons from 'virtual:starlight/components/SocialIcons';
-import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import ThemeToggle from './ThemeToggle.astro';
 
 const shouldRenderSearch =
 	config.pagefind || config.components.Search !== '@astrojs/starlight/components/Search.astro';
@@ -13,7 +13,11 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
 
 <div class="header">
-	<div class="title-wrapper sl-flex"><SiteTitle /></div>
+	<div class="title-wrapper sl-flex">
+		<a class="brand-wordmark" href={`${base}/`}>Verdict</a>
+		<span class="brand-sep" aria-hidden="true">/</span>
+		<a class="brand-section" href={`${base}/docs/`}>docs</a>
+	</div>
 	<div class="sl-flex print:hidden">{shouldRenderSearch && <Search />}</div>
 	<div class="sl-hidden md:sl-flex print:hidden right-group">
 		<nav class="links" aria-label="Site">
@@ -22,7 +26,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 			<a href="https://github.com/ZamboniL/verdict/releases">Releases</a>
 		</nav>
 		<div class="sl-flex social-icons"><SocialIcons /></div>
-		<ThemeSelect />
+		<ThemeToggle />
 	</div>
 </div>
 
@@ -37,6 +41,8 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 		}
 
 		.title-wrapper {
+			align-items: baseline;
+			gap: 0.5rem;
 			overflow: clip;
 			padding: 0.25rem;
 			margin: -0.25rem;
@@ -45,13 +51,8 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 
 		.right-group,
 		.social-icons {
-			gap: 1rem;
+			gap: 0.85rem;
 			align-items: center;
-		}
-		.social-icons::after {
-			content: '';
-			height: 2rem;
-			border-inline-end: 1px solid var(--sl-color-gray-5);
 		}
 
 		@media (min-width: 50rem) {
@@ -83,17 +84,54 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 		}
 	}
 
-	.links {
-		display: flex;
-		gap: 1.25rem;
-		font-size: 0.875rem;
-	}
-	.links a {
-		color: var(--sl-color-gray-3);
+	.brand-wordmark {
+		font-family: var(--font-serif);
+		font-style: italic;
+		font-weight: 700;
+		font-size: 1.2rem;
+		line-height: 1;
+		letter-spacing: -0.01em;
+		color: var(--fg);
 		text-decoration: none;
 	}
+
+	.brand-sep {
+		color: var(--faint);
+		font-weight: 300;
+		font-size: 0.95rem;
+		user-select: none;
+	}
+
+	.brand-section {
+		color: var(--muted);
+		font-size: 0.875rem;
+		font-weight: 500;
+		text-decoration: none;
+		transition: color 0.14s;
+	}
+
+	.brand-section:hover {
+		color: var(--fg);
+	}
+
+	.links {
+		display: flex;
+		gap: 1.15rem;
+		font-size: 0.84rem;
+	}
+
+	.links a {
+		color: var(--muted);
+		text-decoration: none;
+		transition: color 0.14s;
+	}
+
 	.links a:hover,
 	.links a[aria-current='page'] {
-		color: var(--sl-color-white);
+		color: var(--fg);
+	}
+
+	.links a[aria-current='page'] {
+		font-weight: 500;
 	}
 </style>

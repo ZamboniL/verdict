@@ -7,7 +7,7 @@ A language pack tells verdict what one language's code looks like: how it writes
 tests, assertions, comments and function signatures, which calls are escape
 hatches or debug output, which files are lockfiles and tool configs, and which
 commands run its tests, linters and builds. Most [risk flags](risk-flags.md) and
-the [turn panel](turn.md)'s list of checks come from the packs.
+the [Turn overview](turn.md)'s list of checks come from the packs.
 
 ## The built-in packs
 
@@ -176,7 +176,7 @@ that a formatter only spread over several lines.
 ### `[commands]`
 
 The commands of the language's tools, as words matched against the commands the
-agent ran. They decide what the turn panel counts as a test, a lint or a build.
+agent ran. They decide what the Turn overview counts as a test, a lint or a build.
 
 | Key | Meaning |
 |---|---|

@@ -1,103 +1,263 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The window's colors and egui style.
+//! The window's palettes (Graphite dark and Stone Light), bundled Geist / Geist Mono
+//! font weights, serif wordmark setup, and egui style.
 
 use crate::diff::Decision;
-use crate::git::Status;
-use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle, vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle,
+    vec2,
+};
 
-pub(super) mod pal {
-    use eframe::egui::Color32;
-    const fn c(hex: u32) -> Color32 {
-        Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+/// The built-in window themes: Graphite (dark) and Stone Light (light).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum ThemeKind {
+    #[default]
+    Graphite,
+    StoneLight,
+}
+
+impl ThemeKind {
+    pub(super) fn toggle(self) -> Self {
+        match self {
+            Self::Graphite => Self::StoneLight,
+            Self::StoneLight => Self::Graphite,
+        }
     }
-    /// Behind the file cards.
-    pub const BG: Color32 = c(0x0e1014);
-    /// Top bar, sidebar, bottom bar.
-    pub const PANEL: Color32 = c(0x14161b);
-    /// A file card.
-    pub const CARD: Color32 = c(0x181b21);
-    /// A file card's header strip.
-    pub const HEADER: Color32 = c(0x1d2027);
-    /// A hunk's header row.
-    pub const HUNK_HEAD: Color32 = c(0x1b1e25);
-    /// Hovered and selected rows, active toggles.
-    pub const RAISED: Color32 = c(0x252a35);
-    /// Line numbers.
-    pub const GUTTER: Color32 = c(0x15171c);
-    /// Unchanged code between hunks in the full-file view.
-    pub const GAP: Color32 = c(0x131519);
-    /// The empty side of a split row.
-    pub const EMPTY: Color32 = c(0x121418);
-    /// Card and panel borders.
-    pub const BORDER: Color32 = c(0x2a2f39);
-    /// The border of the selected card.
-    pub const BORDER_HI: Color32 = c(0x3b4252);
-    /// Dividers inside a card.
-    pub const SOFT: Color32 = c(0x23272f);
-    /// Body text.
-    pub const TEXT: Color32 = c(0xe2e5ea);
+
+    pub(super) fn palette(self) -> Palette {
+        match self {
+            Self::Graphite => Palette::GRAPHITE,
+            Self::StoneLight => Palette::STONE_LIGHT,
+        }
+    }
+
+    /// Syntax theme override for giallo (`None` uses the user's configured dark theme).
+    pub(super) fn syntax_theme(self) -> Option<String> {
+        match self {
+            Self::Graphite => None,
+            Self::StoneLight => Some("light-plus".into()),
+        }
+    }
+
+    /// The theme picked last time, from `window.json` in the config dir.
+    pub(super) fn load() -> Self {
+        load_theme(&window_state_path())
+    }
+
+    /// Remember this theme for the next window. Failing to write only means the
+    /// next window opens in the default theme, so errors are ignored.
+    pub(super) fn save(self) {
+        let _ = save_theme(&window_state_path(), self);
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Graphite => "dark",
+            Self::StoneLight => "light",
+        }
+    }
+}
+
+/// `window.json` in the config dir: what the window remembers between reviews.
+fn window_state_path() -> std::path::PathBuf {
+    crate::highlight::config_dir().join("window.json")
+}
+
+fn load_theme(path: &std::path::Path) -> ThemeKind {
+    let theme = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("theme")?.as_str().map(str::to_owned));
+    match theme.as_deref() {
+        Some("light") => ThemeKind::StoneLight,
+        _ => ThemeKind::Graphite,
+    }
+}
+
+/// Set `theme` in `path`, keeping any other keys the file has.
+fn save_theme(path: &std::path::Path, theme: ThemeKind) -> std::io::Result<()> {
+    let mut state = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&t).ok())
+        .unwrap_or_default();
+    state.insert("theme".into(), theme.name().into());
+    let text = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
+    crate::store::write_atomic(path, text + "\n")
+}
+
+/// Every surface, hairline, text and signal color for one theme.
+#[derive(Clone, Copy)]
+pub(super) struct Palette {
+    pub is_light: bool,
+    /// Main scrolling canvas behind the files and hunks.
+    pub canvas: Color32,
+    /// Code surfaces, top bar, footer bar, active sidebar row.
+    pub surface: Color32,
+    /// Left file rail and expandable footer drawer.
+    pub sidebar: Color32,
+    /// Context strips, inline composers, hovered hints.
+    pub subtle: Color32,
+    /// Hover / active neutral controls.
+    pub hover: Color32,
+    /// Primary 1px structural hairlines.
+    pub border: Color32,
+    /// Softer internal dividers.
+    pub border_soft: Color32,
+    /// Line-number gutter background.
+    pub gutter: Color32,
+    /// Unchanged lines between hunks in full-file view.
+    pub gap: Color32,
+    /// Empty half of a split diff row.
+    pub empty: Color32,
+    /// Primary text.
+    pub text: Color32,
     /// Secondary text.
-    pub const DIM: Color32 = c(0x8d939e);
-    /// Hints and placeholders.
-    pub const FAINT: Color32 = c(0x5d636e);
-    /// Background of an added line.
-    pub const ADD_BG: Color32 = c(0x15271c);
-    /// Line numbers of an added line.
-    pub const ADD_GUTTER: Color32 = c(0x1b3424);
-    /// Background of a removed line.
-    pub const DEL_BG: Color32 = c(0x2b171b);
-    /// Line numbers of a removed line.
-    pub const DEL_GUTTER: Color32 = c(0x3b1e24);
-    /// The words that changed inside an added / removed line.
-    pub const ADD_EMPH: Color32 = c(0x23533a);
-    /// The words that changed inside a removed line.
-    pub const DEL_EMPH: Color32 = c(0x63262f);
-    /// Approved hunks, added files, good news.
-    pub const GREEN: Color32 = c(0x5cc98a);
-    /// Rejected hunks, deleted files, high-severity flags.
-    pub const RED: Color32 = c(0xec6f7a);
-    /// Edits and renames.
-    pub const BLUE: Color32 = c(0x6cb4f5);
-    /// Comments, modified files, medium-severity flags and warnings.
-    pub const AMBER: Color32 = c(0xe9c46a);
-    /// Selection and focus.
-    pub const ACCENT: Color32 = c(0x8b9cff);
-    /// Questions, and what you asked last time.
-    pub const VIOLET: Color32 = c(0xc792ea);
-    /// What the agent says about its own change.
-    pub const TEAL: Color32 = c(0x5fd4c4);
-    /// Text on a filled button.
-    pub const ON_FILL: Color32 = c(0x0e1014);
+    pub muted: Color32,
+    /// Faint metadata, line numbers, placeholders.
+    pub faint: Color32,
+    /// Primary monochrome button fill (high-contrast Send / Submit).
+    pub ink_bg: Color32,
+    /// Text on `ink_bg`.
+    pub ink_fg: Color32,
+    /// Diff line & word backgrounds.
+    pub add_bg: Color32,
+    pub add_gutter: Color32,
+    pub add_emph: Color32,
+    pub del_bg: Color32,
+    pub del_gutter: Color32,
+    pub del_emph: Color32,
+    /// Semantic signals (restrained ink in light mode, clean luminous tones in dark).
+    pub green: Color32,
+    pub green_bg: Color32,
+    pub green_bd: Color32,
+    pub red: Color32,
+    pub red_bg: Color32,
+    pub red_bd: Color32,
+    pub amber: Color32,
+    pub amber_bg: Color32,
+    pub amber_bd: Color32,
+    pub violet: Color32,
+    pub blue: Color32,
+    /// Text on a filled semantic decision button.
+    pub on_accent: Color32,
 }
 
-pub(super) fn decision_color(d: Decision) -> Color32 {
-    match d {
-        Decision::Pending => pal::FAINT,
-        Decision::Approve => pal::GREEN,
-        Decision::Reject => pal::RED,
-        Decision::Comment => pal::AMBER,
-        Decision::Ask => pal::VIOLET,
+const fn hex(v: u32) -> Color32 {
+    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+impl Palette {
+    pub const GRAPHITE: Palette = Palette {
+        is_light: false,
+        canvas: hex(0x0f1116),
+        surface: hex(0x14171e),
+        sidebar: hex(0x111319),
+        subtle: hex(0x181b23),
+        hover: hex(0x20242f),
+        border: hex(0x242936),
+        border_soft: hex(0x1c202a),
+        gutter: hex(0x12151b),
+        gap: hex(0x101319),
+        empty: hex(0x0e1015),
+        text: hex(0xe5e8ef),
+        muted: hex(0x8f97a8),
+        faint: hex(0x5c6475),
+        ink_bg: hex(0xe8ebf2),
+        ink_fg: hex(0x0f1116),
+        add_bg: hex(0x142621),
+        add_gutter: hex(0x173128),
+        add_emph: hex(0x1f4c3a),
+        del_bg: hex(0x2a181e),
+        del_gutter: hex(0x371d24),
+        del_emph: hex(0x5d2632),
+        green: hex(0x4fc88d),
+        green_bg: hex(0x162922),
+        green_bd: hex(0x24503d),
+        red: hex(0xeb6e7a),
+        red_bg: hex(0x2c191f),
+        red_bd: hex(0x592b35),
+        amber: hex(0xe2b354),
+        amber_bg: hex(0x282115),
+        amber_bd: hex(0x524222),
+        violet: hex(0xb894eb),
+        blue: hex(0x6cb4f5),
+        on_accent: hex(0x0f1116),
+    };
+
+    pub const STONE_LIGHT: Palette = Palette {
+        is_light: true,
+        canvas: hex(0xf7f6f2),
+        surface: hex(0xffffff),
+        sidebar: hex(0xf2f0ea),
+        subtle: hex(0xf9f8f4),
+        hover: hex(0xece9e0),
+        border: hex(0xe4e1d7),
+        border_soft: hex(0xefece4),
+        gutter: hex(0xfaf9f6),
+        gap: hex(0xf6f5f0),
+        empty: hex(0xf4f2ec),
+        text: hex(0x1c1b18),
+        muted: hex(0x5c574f),
+        faint: hex(0x969085),
+        ink_bg: hex(0x1c1b18),
+        ink_fg: hex(0xffffff),
+        add_bg: hex(0xeef9f2),
+        add_gutter: hex(0xddf3e5),
+        add_emph: hex(0xbce8cc),
+        del_bg: hex(0xfdf1f0),
+        del_gutter: hex(0xfae1df),
+        del_emph: hex(0xf4c2be),
+        green: hex(0x1f7a4c),
+        green_bg: hex(0xe8f6ee),
+        green_bd: hex(0xb6dec8),
+        red: hex(0xc93b2b),
+        red_bg: hex(0xfcecea),
+        red_bd: hex(0xf2bcb6),
+        amber: hex(0x9a5b13),
+        amber_bg: hex(0xfdf4e3),
+        amber_bd: hex(0xebd0a0),
+        violet: hex(0x6d28d9),
+        blue: hex(0x1d4ed8),
+        on_accent: hex(0xffffff),
+    };
+
+    pub fn decision_color(&self, d: Decision) -> Color32 {
+        match d {
+            Decision::Pending => self.faint,
+            Decision::Approve => self.green,
+            Decision::Reject => self.red,
+            Decision::Comment => self.amber,
+            Decision::Ask => self.violet,
+        }
     }
-}
 
-/// The color of a risk flag.
-pub(super) fn severity_color(s: crate::risk::Severity) -> Color32 {
-    match s {
-        crate::risk::Severity::High => pal::RED,
-        crate::risk::Severity::Medium => pal::AMBER,
-        crate::risk::Severity::Low => pal::DIM,
+    pub fn severity_color(&self, s: crate::risk::Severity) -> Color32 {
+        match s {
+            crate::risk::Severity::High => self.red,
+            crate::risk::Severity::Medium => self.amber,
+            crate::risk::Severity::Low => self.muted,
+        }
     }
-}
 
-/// The color of a line of the turn summary.
-pub(super) fn tone_color(t: crate::brief::Tone) -> Color32 {
-    use crate::brief::Tone;
-    match t {
-        Tone::Text => pal::TEXT,
-        Tone::Dim | Tone::Code => pal::DIM,
-        Tone::Good => pal::GREEN,
-        Tone::Warn => pal::AMBER,
-        Tone::Bad => pal::RED,
+    pub fn tone_color(&self, t: crate::brief::Tone) -> Color32 {
+        use crate::brief::Tone;
+        match t {
+            Tone::Text => self.text,
+            Tone::Dim | Tone::Code => self.muted,
+            Tone::Good => self.green,
+            Tone::Warn => self.amber,
+            Tone::Bad => self.red,
+        }
+    }
+
+    pub fn tone_pill(&self, t: crate::brief::Tone) -> (Color32, Color32, Color32) {
+        use crate::brief::Tone;
+        match t {
+            Tone::Good => (self.green, self.green_bg, self.green_bd),
+            Tone::Warn => (self.amber, self.amber_bg, self.amber_bd),
+            Tone::Bad => (self.red, self.red_bg, self.red_bd),
+            Tone::Text | Tone::Dim | Tone::Code => (self.muted, self.subtle, self.border),
+        }
     }
 }
 
@@ -106,55 +266,247 @@ pub(super) fn tint(base: Color32, c: Color32, t: f32) -> Color32 {
     base.lerp_to_gamma(c, t)
 }
 
-pub(super) fn status_color(s: Status) -> Color32 {
-    match s {
-        Status::Modified => pal::AMBER,
-        Status::Deleted => pal::RED,
-        Status::Untracked => pal::GREEN,
-        Status::Renamed => pal::BLUE,
-    }
+/// Font family name for the editorial serif wordmark (`Verdict`).
+pub(super) fn serif_family() -> FontFamily {
+    FontFamily::Name("serif".into())
 }
 
-pub(super) fn setup_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = pal::PANEL;
-    v.window_fill = pal::PANEL;
-    v.extreme_bg_color = pal::BG;
-    v.faint_bg_color = pal::HEADER;
-    v.override_text_color = Some(pal::TEXT);
-    v.selection.bg_fill = Color32::from_rgb(0x2e, 0x3a, 0x5c);
-    v.selection.stroke = Stroke::new(1.0, pal::ACCENT);
-    v.hyperlink_color = pal::ACCENT;
+/// Geist Light (300) for quiet helper copy, subtle subtitles, and receding labels.
+pub(super) fn sans_light(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("sans_light".into()))
+}
+
+/// Geist Medium (500) for primary buttons, active tabs/decisions, and selected filenames.
+pub(super) fn sans_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("sans_medium".into()))
+}
+
+/// Geist SemiBold (600) for page titles, uppercase micro-headings, and composer titles.
+pub(super) fn sans_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("sans_semibold".into()))
+}
+
+/// Geist Mono Light (300) for receding gutter line numbers, path prefixes, and key hints.
+pub(super) fn mono_light(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("mono_light".into()))
+}
+
+/// Geist Mono Medium (500) for file heading basenames, hunk counters, stats, and shortcuts.
+pub(super) fn mono_medium(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("mono_medium".into()))
+}
+
+/// Register the bundled Geist + Geist Mono weights as the default UI and code
+/// fonts, plus a system serif font (if available) for the editorial *Verdict*
+/// wordmark. Keeps egui's built-in fonts as fallbacks for symbols and emoji.
+pub(super) fn setup_fonts(ctx: &egui::Context) {
+    let mut defs = FontDefinitions::default();
+
+    for (name, bytes) in [
+        (
+            "geist_light",
+            include_bytes!("fonts/Geist-Light.ttf").as_slice(),
+        ),
+        (
+            "geist_regular",
+            include_bytes!("fonts/Geist-Regular.ttf").as_slice(),
+        ),
+        (
+            "geist_medium",
+            include_bytes!("fonts/Geist-Medium.ttf").as_slice(),
+        ),
+        (
+            "geist_semibold",
+            include_bytes!("fonts/Geist-SemiBold.ttf").as_slice(),
+        ),
+        (
+            "geist_mono_light",
+            include_bytes!("fonts/GeistMono-Light.ttf").as_slice(),
+        ),
+        (
+            "geist_mono_regular",
+            include_bytes!("fonts/GeistMono-Regular.ttf").as_slice(),
+        ),
+        (
+            "geist_mono_medium",
+            include_bytes!("fonts/GeistMono-Medium.ttf").as_slice(),
+        ),
+    ] {
+        defs.font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+    }
+
+    let prop_fallback = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mono_fallback = defs
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
+
+    let with_fallback = |primary: &str, secondary: &str, tail: &[String]| {
+        let mut list = Vec::with_capacity(tail.len() + 2);
+        list.push(primary.into());
+        if secondary != primary {
+            list.push(secondary.into());
+        }
+        list.extend(tail.iter().cloned());
+        list
+    };
+
+    defs.families.insert(
+        FontFamily::Proportional,
+        with_fallback("geist_regular", "geist_regular", &prop_fallback),
+    );
+    defs.families.insert(
+        FontFamily::Monospace,
+        with_fallback("geist_mono_regular", "geist_mono_regular", &mono_fallback),
+    );
+    defs.families.insert(
+        FontFamily::Name("sans_light".into()),
+        with_fallback("geist_light", "geist_regular", &prop_fallback),
+    );
+    defs.families.insert(
+        FontFamily::Name("sans_medium".into()),
+        with_fallback("geist_medium", "geist_regular", &prop_fallback),
+    );
+    defs.families.insert(
+        FontFamily::Name("sans_semibold".into()),
+        with_fallback("geist_semibold", "geist_regular", &prop_fallback),
+    );
+    defs.families.insert(
+        FontFamily::Name("mono_light".into()),
+        with_fallback("geist_mono_light", "geist_mono_regular", &mono_fallback),
+    );
+    defs.families.insert(
+        FontFamily::Name("mono_medium".into()),
+        with_fallback("geist_mono_medium", "geist_mono_regular", &mono_fallback),
+    );
+
+    let candidates = [
+        // Linux / WSL common serif fonts (italic preferred for the editorial wordmark)
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSerif-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSerif-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+        // macOS
+        "/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf",
+        "/System/Library/Fonts/Supplemental/Georgia Italic.ttf",
+        "/System/Library/Fonts/NewYorkItalic.ttf",
+        // Windows
+        r"C:\Windows\Fonts\georgiaz.ttf",
+        r"C:\Windows\Fonts\georgiai.ttf",
+        r"C:\Windows\Fonts\timesbi.ttf",
+    ];
+    let mut serif_list = Vec::new();
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            defs.font_data
+                .insert("verdict_serif".into(), FontData::from_owned(bytes).into());
+            serif_list.push("verdict_serif".into());
+            break;
+        }
+    }
+    if let Some(prop) = defs.families.get(&FontFamily::Proportional) {
+        serif_list.extend(prop.iter().cloned());
+    }
+    defs.families.insert(serif_family(), serif_list);
+    ctx.set_fonts(defs);
+}
+
+/// Apply `pal` to `ctx`'s visuals and typography.
+pub(super) fn setup_style(ctx: &egui::Context, pal: Palette) {
+    ctx.set_theme(if pal.is_light {
+        egui::Theme::Light
+    } else {
+        egui::Theme::Dark
+    });
+    let mut v = if pal.is_light {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+    v.panel_fill = pal.surface;
+    v.window_fill = pal.surface;
+    v.extreme_bg_color = pal.canvas;
+    v.faint_bg_color = pal.subtle;
+    v.override_text_color = Some(pal.text);
+    v.selection.bg_fill = if pal.is_light {
+        Color32::from_rgb(0xd8, 0xe4, 0xf8)
+    } else {
+        Color32::from_rgb(0x28, 0x33, 0x4d)
+    };
+    v.selection.stroke = Stroke::new(1.0, pal.muted);
+    v.hyperlink_color = pal.blue;
     v.window_corner_radius = CornerRadius::same(8);
     v.menu_corner_radius = CornerRadius::same(6);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal::BORDER);
-    v.widgets.noninteractive.bg_fill = pal::PANEL;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.border);
+    v.widgets.noninteractive.bg_fill = pal.surface;
     for (w, fill) in [
-        (&mut v.widgets.inactive, pal::HEADER),
-        (&mut v.widgets.hovered, pal::RAISED),
-        (&mut v.widgets.active, pal::RAISED),
+        (&mut v.widgets.inactive, pal.subtle),
+        (&mut v.widgets.hovered, pal.hover),
+        (&mut v.widgets.active, pal.hover),
     ] {
         w.corner_radius = CornerRadius::same(6);
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
-        w.bg_stroke = Stroke::new(1.0, pal::BORDER);
+        w.bg_stroke = Stroke::new(1.0, pal.border);
     }
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, pal::BORDER_HI);
-    v.widgets.active.bg_stroke = Stroke::new(1.0, pal::ACCENT);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.faint);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, pal.muted);
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
         s.text_styles
-            .insert(TextStyle::Body, FontId::proportional(14.0));
+            .insert(TextStyle::Body, FontId::proportional(13.5));
         s.text_styles
-            .insert(TextStyle::Button, FontId::proportional(13.0));
+            .insert(TextStyle::Button, FontId::proportional(12.5));
         s.text_styles
             .insert(TextStyle::Small, FontId::proportional(11.5));
         s.text_styles
-            .insert(TextStyle::Monospace, FontId::monospace(13.0));
+            .insert(TextStyle::Monospace, FontId::monospace(12.5));
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.button_padding = vec2(10.0, 4.0);
         s.spacing.scroll.floating = true;
-        s.spacing.scroll.bar_width = 8.0;
+        s.spacing.scroll.bar_width = 7.0;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil;
+
+    #[test]
+    fn remembers_the_theme_and_keeps_other_keys() {
+        let dir = testutil::temp_dir("window-theme");
+        let p = dir.join("window.json");
+        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&p, r#"{"other": 1}"#).unwrap();
+        save_theme(&p, ThemeKind::StoneLight).unwrap();
+        assert_eq!(load_theme(&p), ThemeKind::StoneLight);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["other"], 1);
+        save_theme(&p, ThemeKind::Graphite).unwrap();
+        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_state_falls_back_to_graphite() {
+        let dir = testutil::temp_dir("window-theme-bad");
+        let p = dir.join("window.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&p, "not json").unwrap();
+        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        std::fs::write(&p, r#"{"theme": "sepia"}"#).unwrap();
+        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

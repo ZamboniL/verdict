@@ -5,7 +5,7 @@
 //! resize it, and a thin border outlines it. On macOS the system's traffic lights
 //! stay, inside the top bar.
 
-use super::theme::pal;
+use super::theme::Palette;
 use eframe::egui::{
     self, Color32, CursorIcon, Rect, ResizeDirection, Sense, Stroke, ViewportCommand, vec2,
 };
@@ -70,18 +70,18 @@ pub(super) fn drag_area(ui: &mut egui::Ui, rect: Rect) {
 }
 
 /// Close, maximize and minimize, for a right-to-left layout.
-pub(super) fn window_buttons(ui: &mut egui::Ui) {
+pub(super) fn window_buttons(ui: &mut egui::Ui, pal: &Palette) {
     let ctx = ui.ctx().clone();
     let max = maximized(&ctx);
     ui.spacing_mut().item_spacing.x = 2.0;
-    if window_button(ui, Icon::Close, "Close").clicked() {
+    if window_button(ui, Icon::Close, "Close", pal).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
     let tip = if max { "Restore" } else { "Maximize" };
-    if window_button(ui, Icon::Maximize(max), tip).clicked() {
+    if window_button(ui, Icon::Maximize(max), tip, pal).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
     }
-    if window_button(ui, Icon::Minimize, "Minimize").clicked() {
+    if window_button(ui, Icon::Minimize, "Minimize", pal).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 }
@@ -94,19 +94,25 @@ enum Icon {
     Minimize,
 }
 
-fn window_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(34.0, 26.0), Sense::click());
+fn window_button(ui: &mut egui::Ui, icon: Icon, tip: &str, pal: &Palette) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::click());
     let p = ui.painter();
     let close = matches!(icon, Icon::Close);
     if r.hovered() {
         let fill = if close {
             Color32::from_rgb(0xc4, 0x2b, 0x1c)
         } else {
-            pal::SOFT
+            pal.hover
         };
         p.rect_filled(rect, 5, fill);
     }
-    let col = if r.hovered() { pal::TEXT } else { pal::DIM };
+    let col = if r.hovered() && close {
+        Color32::WHITE
+    } else if r.hovered() {
+        pal.text
+    } else {
+        pal.muted
+    };
     let s = Stroke::new(1.2, col);
     let c = rect.center();
     match icon {
@@ -127,7 +133,7 @@ fn window_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
             let back = Rect::from_center_size(c + vec2(1.5, -1.5), vec2(7.5, 7.5));
             let front = Rect::from_center_size(c + vec2(-1.5, 1.5), vec2(7.5, 7.5));
             p.rect_stroke(back, 1, s, egui::StrokeKind::Middle);
-            p.rect_filled(front, 1, pal::PANEL);
+            p.rect_filled(front, 1, pal.surface);
             p.rect_stroke(front, 1, s, egui::StrokeKind::Middle);
         }
         Icon::Minimize => {
@@ -139,7 +145,7 @@ fn window_button(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
 
 /// Resizing from the window's edges, and the border around it. Call it after
 /// everything else, so the border is on top.
-pub(super) fn edges(ctx: &egui::Context) {
+pub(super) fn edges(ctx: &egui::Context, pal: &Palette) {
     let screen = ctx.content_rect();
     let max = maximized(ctx);
     if !max {
@@ -147,7 +153,7 @@ pub(super) fn edges(ctx: &egui::Context) {
         ctx.layer_painter(layer).rect_stroke(
             screen,
             0,
-            Stroke::new(1.0, pal::BORDER),
+            Stroke::new(1.0, pal.border),
             egui::StrokeKind::Inside,
         );
     }

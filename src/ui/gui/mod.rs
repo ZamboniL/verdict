@@ -16,15 +16,30 @@ use crate::diff::{Decision, FileHl};
 use crate::draft::Drafts;
 use crate::review::{Effect, Review};
 use crate::ui::keys::{self, Command};
-use crate::ui::{Mode, Outcome, hl_jobs, spawn_highlighter};
+use crate::ui::{Mode, Outcome, hl_jobs, spawn_highlighter_with_theme};
 use backend::event_loop_hook;
 use capture::Capture;
-use eframe::egui::{self, Event, Key};
+use eframe::egui::{self, Event, Key, Stroke};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
-use theme::{pal, setup_style};
+use theme::{ThemeKind, setup_fonts, setup_style};
+
+/// Active top-level page in the window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tab {
+    Review,
+    Turn,
+}
+
+/// Optional drawer docked directly above the slim 36px footer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FooterDrawer {
+    Feedback,
+    Keys,
+}
 
 /// Show `review` in the window until it's submitted (`Some`) or closed (`None`).
 pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
@@ -45,13 +60,19 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let frame = chrome::Frame::pick();
+    // Scripted screenshots always use the default theme, so they look the same.
+    let theme = if capture.is_some() {
+        ThemeKind::default()
+    } else {
+        ThemeKind::load()
+    };
     let opts = eframe::NativeOptions {
         viewport: frame.viewport(
             egui::ViewportBuilder::default()
                 .with_title(format!("verdict: {name}"))
                 .with_app_id("verdict")
-                .with_inner_size([1280.0, 860.0])
-                .with_min_inner_size([640.0, 400.0]),
+                .with_inner_size([1320.0, 880.0])
+                .with_min_inner_size([680.0, 440.0]),
         ),
         event_loop_builder: event_loop_hook(),
         ..Default::default()
@@ -61,23 +82,20 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         "verdict",
         opts,
         Box::new(move |cc| {
-            setup_style(&cc.egui_ctx);
+            setup_fonts(&cc.egui_ctx);
+            setup_style(&cc.egui_ctx, theme.palette());
             let mut review = review;
             let wake = cc.egui_ctx.clone();
             if capture.is_none() {
                 review.start_checks(&repo, move || wake.request_repaint());
             }
-            // Open the turn panel when it has a warning to show.
-            let show_agent = !review.linked.unaddressed.is_empty()
-                || matches!(
-                    crate::brief::headline(&review),
-                    Some((crate::brief::Tone::Warn | crate::brief::Tone::Bad, _))
-                );
             let ctx = cc.egui_ctx.clone();
             let jobs = hl_jobs(&review.files);
             let hl_left = jobs.len();
             let (tx, rx) = mpsc::channel();
-            spawn_highlighter(jobs, tx, move || ctx.request_repaint());
+            spawn_highlighter_with_theme(jobs, theme.syntax_theme(), tx, move || {
+                ctx.request_repaint();
+            });
             Ok(Box::new(App {
                 repo,
                 r: review,
@@ -87,7 +105,12 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 result: res,
                 done: false,
                 hl_rx: rx,
-                show_agent,
+                tab: Tab::Review,
+                drawer: None,
+                theme,
+                expanded_notes: HashSet::new(),
+                hidden_hunk_notes: HashSet::new(),
+                hidden_file_notes: HashSet::new(),
                 hl_left,
                 capture,
                 drafts,
@@ -110,15 +133,25 @@ struct App {
     result: Rc<RefCell<Option<Outcome>>>,
     done: bool,
     hl_rx: mpsc::Receiver<(usize, FileHl)>,
-    /// The agent's last message is shown in a side panel.
-    show_agent: bool,
+    /// Active top-level tab: diff review or Turn overview.
+    tab: Tab,
+    /// Optional drawer expanded above the footer bar.
+    drawer: Option<FooterDrawer>,
+    /// Graphite (dark) or Stone Light (light).
+    theme: ThemeKind,
+    /// Hunks whose single-line context strip is expanded (`(fi, hi)`).
+    expanded_notes: HashSet<(usize, usize)>,
+    /// Hunks whose inline/sticky note composer the user collapsed (`(fi, hi)`).
+    hidden_hunk_notes: HashSet<(usize, usize)>,
+    /// Files whose whole-file note composer the user collapsed (`fi`).
+    hidden_file_notes: HashSet<usize>,
     /// Files still waiting for the background highlighter.
     hl_left: usize,
     /// Scripted screenshot run (`VERDICT_SCREENSHOT`), for development and docs.
     capture: Option<Capture>,
     /// The review saved as you go, until it's submitted or skipped.
     drafts: Drafts,
-    /// Something to tell the reviewer, shown in the bottom bar until dismissed.
+    /// Something to tell the reviewer, shown above the footer until dismissed.
     notice: Option<String>,
     /// Who draws the window's frame.
     frame: chrome::Frame,
@@ -138,6 +171,8 @@ struct Focus {
     line: Option<(usize, usize, usize)>,
     /// This project rule's text box.
     rule: Option<usize>,
+    /// General feedback box inside the footer drawer.
+    general: bool,
 }
 
 impl Focus {
@@ -152,6 +187,28 @@ impl Focus {
 }
 
 impl App {
+    /// Switch between Graphite (dark) and Stone Light (light), updating egui
+    /// visuals and re-highlighting files with a matching syntax theme. The next
+    /// window opens in the theme picked here.
+    pub(super) fn toggle_theme(&mut self, ctx: &egui::Context) {
+        self.theme = self.theme.toggle();
+        if self.capture.is_none() {
+            self.theme.save();
+        }
+        setup_style(ctx, self.theme.palette());
+        for f in &mut self.r.files {
+            f.hl = None;
+        }
+        let jobs = hl_jobs(&self.r.files);
+        self.hl_left = jobs.len();
+        let (tx, rx) = mpsc::channel();
+        let wake = ctx.clone();
+        spawn_highlighter_with_theme(jobs, self.theme.syntax_theme(), tx, move || {
+            wake.request_repaint();
+        });
+        self.hl_rx = rx;
+    }
+
     /// Read the diff again if it changed (watch mode), or now when asked.
     fn reload(&mut self, ctx: &egui::Context, now: bool) {
         match crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now) {
@@ -159,9 +216,14 @@ impl App {
                 self.hl_left = jobs.len();
                 let (tx, rx) = mpsc::channel();
                 let wake = ctx.clone();
-                spawn_highlighter(jobs, tx, move || wake.request_repaint());
+                spawn_highlighter_with_theme(jobs, self.theme.syntax_theme(), tx, move || {
+                    wake.request_repaint();
+                });
                 self.hl_rx = rx;
                 self.focus = Focus::default();
+                self.expanded_notes.clear();
+                self.hidden_hunk_notes.clear();
+                self.hidden_file_notes.clear();
                 self.notice = Some(msg);
             }
             Ok(None) => {}
@@ -185,11 +247,15 @@ impl App {
     }
 
     fn set_decision(&mut self, d: Decision) {
+        if let Some(pair) = self.r.sel_pair() {
+            self.hidden_hunk_notes.remove(&pair);
+        }
         let e = self.r.set_decision(d);
         self.effect(e);
     }
 
     fn file_action(&mut self, fi: usize, d: Decision) {
+        self.hidden_file_notes.remove(&fi);
         let e = self.r.file_action(fi, d);
         self.effect(e);
     }
@@ -214,6 +280,22 @@ impl App {
     fn keyboard(&mut self, ctx: &egui::Context) {
         let typing = ctx.text_edit_focused();
         let line_mode = self.r.lines.is_some();
+
+        // Esc outside a text box closes an open footer drawer or returns from Turn tab.
+        if !typing && !line_mode {
+            let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+            if esc {
+                if self.drawer.is_some() {
+                    self.drawer = None;
+                    return;
+                }
+                if self.tab == Tab::Turn {
+                    self.tab = Tab::Review;
+                    return;
+                }
+            }
+        }
+
         let found = ctx.input(|i| {
             i.events.iter().enumerate().find_map(|(n, e)| {
                 let Event::Key {
@@ -236,7 +318,11 @@ impl App {
         let Some((n, cmd)) = found else {
             return;
         };
-        if cmd != Command::Submit && self.r.sel_pair().is_none() {
+        if !matches!(
+            cmd,
+            Command::Submit | Command::AgentMessage | Command::GeneralNote | Command::Help
+        ) && self.r.sel_pair().is_none()
+        {
             return;
         }
         if self.run(cmd, ctx) {
@@ -248,26 +334,53 @@ impl App {
         }
     }
 
-    /// Carry out a shortcut. False for the ones the window doesn't have (it has
-    /// buttons, a scroll bar and a close button for those).
+    /// Carry out a shortcut.
     fn run(&mut self, c: Command, ctx: &egui::Context) -> bool {
         let cur = self.r.cur_file();
         match c {
-            Command::Next => self.r.next(),
-            Command::Prev => self.r.prev(),
-            Command::First => self.r.first(),
-            Command::Last => self.r.last(),
-            Command::NextFile => self.r.next_file(),
-            Command::PrevFile => self.r.prev_file(),
-            Command::NextPending => self.r.next_pending(),
+            Command::Next => {
+                self.tab = Tab::Review;
+                self.r.next();
+            }
+            Command::Prev => {
+                self.tab = Tab::Review;
+                self.r.prev();
+            }
+            Command::First => {
+                self.tab = Tab::Review;
+                self.r.first();
+            }
+            Command::Last => {
+                self.tab = Tab::Review;
+                self.r.last();
+            }
+            Command::NextFile => {
+                self.tab = Tab::Review;
+                self.r.next_file();
+            }
+            Command::PrevFile => {
+                self.tab = Tab::Review;
+                self.r.prev_file();
+            }
+            Command::NextPending => {
+                self.tab = Tab::Review;
+                self.r.next_pending();
+            }
             Command::NextNote { forward } => {
+                self.tab = Tab::Review;
                 if !self.r.next_noted(forward) {
                     self.notice = Some("The agent hasn't written a note on any hunk.".into());
                 }
             }
-            Command::Decide(d) => self.set_decision(d),
+            Command::Decide(d) => {
+                self.tab = Tab::Review;
+                self.set_decision(d);
+            }
             Command::File(d) => match cur {
-                Some(fi) => self.file_action(fi, d),
+                Some(fi) => {
+                    self.tab = Tab::Review;
+                    self.file_action(fi, d);
+                }
                 None => return false,
             },
             Command::Clear => self.r.clear(),
@@ -285,6 +398,7 @@ impl App {
                 None => return false,
             },
             Command::ToggleLines => {
+                self.tab = Tab::Review;
                 let e = self.r.toggle_lines();
                 self.effect(e);
             }
@@ -296,9 +410,26 @@ impl App {
             Command::LeaveLines => self.r.lines = None,
             Command::Reload => self.reload(ctx, true),
             Command::AgentMessage => {
-                self.show_agent = !self.show_agent && !crate::brief::sections(&self.r).is_empty();
+                if !crate::brief::sections(&self.r).is_empty() {
+                    self.tab = match self.tab {
+                        Tab::Review => Tab::Turn,
+                        Tab::Turn => Tab::Review,
+                    };
+                }
+            }
+            Command::GeneralNote => {
+                let open = self.drawer == Some(FooterDrawer::Feedback);
+                self.drawer = (!open).then_some(FooterDrawer::Feedback);
+                if self.drawer == Some(FooterDrawer::Feedback) {
+                    self.focus.general = true;
+                }
+            }
+            Command::Help => {
+                let open = self.drawer == Some(FooterDrawer::Keys);
+                self.drawer = (!open).then_some(FooterDrawer::Keys);
             }
             Command::AddRule => {
+                self.drawer = Some(FooterDrawer::Feedback);
                 let i = self.r.add_rule();
                 self.focus.rule = Some(i);
             }
@@ -319,11 +450,9 @@ impl App {
                 }
             }
             Command::Note
-            | Command::GeneralNote
             | Command::ScrollPage { .. }
             | Command::ScrollSideways { .. }
             | Command::ScrollHome
-            | Command::Help
             | Command::AskSubmit
             | Command::Quit => return false,
         }
@@ -348,6 +477,8 @@ fn key_of(key: Key, shift: bool) -> Option<keys::Key> {
         Key::PageUp => K::PageUp,
         Key::PageDown => K::PageDown,
         Key::Space => K::Char(' '),
+        Key::Questionmark => K::Char('?'),
+        Key::Slash if shift => K::Char('?'),
         _ => {
             let mut chars = key.symbol_or_name().chars();
             let (Some(c), None) = (chars.next(), chars.next()) else {
@@ -362,6 +493,8 @@ fn key_of(key: Key, shift: bool) -> Option<keys::Key> {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let pal = self.theme.palette();
+
         while let Ok((i, hl)) = self.hl_rx.try_recv() {
             if let Some(f) = self.r.files.get_mut(i) {
                 f.hl = Some(hl);
@@ -369,7 +502,6 @@ impl eframe::App for App {
             self.hl_left = self.hl_left.saturating_sub(1);
         }
         self.r.poll();
-        // Notes the agent writes while the review is open show up within a second.
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         if self.capture.is_none() && !ctx.text_edit_focused() {
             self.reload(&ctx, false);
@@ -378,47 +510,77 @@ impl eframe::App for App {
         if self.r.take_moved() {
             self.focus.scroll_to_sel = true;
         }
-        let bar = |x: i8, y: i8| {
-            egui::Frame::new()
-                .fill(pal::PANEL)
-                .inner_margin(egui::Margin::symmetric(x, y))
-        };
-        egui::Panel::top("top").frame(bar(14, 8)).show(ui, |ui| {
-            if self.frame.is_drawn() {
-                chrome::drag_area(ui, ui.max_rect().expand2(egui::vec2(14.0, 8.0)));
-            }
-            self.top_bar(ui);
-        });
+
+        // Top bar with 1px bottom hairline + 2px progress line
+        let top_resp = egui::Panel::top("top")
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.surface)
+                    .inner_margin(egui::Margin {
+                        left: 18,
+                        right: 14,
+                        top: 7,
+                        bottom: 9,
+                    }),
+            )
+            .show(ui, |ui| {
+                if self.frame.is_drawn() {
+                    chrome::drag_area(ui, ui.max_rect().expand2(egui::vec2(18.0, 8.0)));
+                }
+                self.top_bar(ui, &pal);
+            });
+        let top_rect = top_resp.response.rect;
+        ui.painter().hline(
+            top_rect.x_range(),
+            top_rect.bottom(),
+            Stroke::new(1.0, pal.border),
+        );
+        self.paint_header_progress(ui, top_rect, &pal);
+
+        // Slim 36px footer + optional expandable drawer
         egui::Panel::bottom("bottom")
-            .frame(bar(14, 8))
-            .show(ui, |ui| self.bottom_bar(ui));
-        let sections = if self.show_agent {
-            crate::brief::sections(&self.r)
-        } else {
-            Vec::new()
-        };
-        if !sections.is_empty() {
-            egui::Panel::right("agent")
-                .resizable(true)
-                .default_size(400.0)
-                .frame(bar(14, 10))
-                .show(ui, |ui| panels::turn_panel(ui, &sections));
+            .frame(egui::Frame::new().fill(pal.surface))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                self.bottom_bar(ui, &pal);
+            });
+
+        // Recompute palette in case theme toggle clicked in top bar
+        let pal = self.theme.palette();
+        let sections = crate::brief::sections(&self.r);
+        if self.tab == Tab::Turn && sections.is_empty() {
+            self.tab = Tab::Review;
         }
-        egui::Panel::left("files")
-            .resizable(true)
-            .default_size(260.0)
-            .frame(bar(8, 10))
-            .show(ui, |ui| self.file_list(ui));
+
+        if self.tab == Tab::Review {
+            let rail = egui::Panel::left("files")
+                .resizable(true)
+                .default_size(232.0)
+                .min_size(176.0)
+                .max_size(360.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.sidebar)
+                        .inner_margin(egui::Margin::symmetric(10, 12)),
+                )
+                .show(ui, |ui| self.file_list(ui, &pal));
+            let rail_rect = rail.response.rect;
+            ui.painter().vline(
+                rail_rect.right(),
+                rail_rect.y_range(),
+                Stroke::new(1.0, pal.border),
+            );
+        }
+
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal::BG).inner_margin(egui::Margin {
-                left: 14,
-                right: 14,
-                top: 10,
-                bottom: 0,
-            }))
-            .show(ui, |ui| self.diff_view(ui));
+            .frame(egui::Frame::new().fill(pal.canvas))
+            .show(ui, |ui| match self.tab {
+                Tab::Review => self.diff_view(ui, &pal),
+                Tab::Turn => self.turn_view(ui, &sections, &pal),
+            });
+
         if self.frame == chrome::Frame::Own {
-            chrome::edges(&ctx);
+            chrome::edges(&ctx, &pal);
         }
         if !self.done {
             self.drafts.save(&self.r);

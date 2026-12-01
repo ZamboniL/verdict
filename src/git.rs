@@ -538,9 +538,26 @@ pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
 }
 
 /// The repository's git directory (`.git`, or the worktree's own git dir).
+/// Remembered for each `repo` once found, since a review asks for it often and a
+/// git process is slow to start on Windows. A miss isn't remembered: `repo` may
+/// become a repository later.
 pub fn git_dir(repo: &Path) -> Option<PathBuf> {
+    static FOUND: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, PathBuf>>> =
+        std::sync::Mutex::new(None);
+    let lock = || {
+        FOUND
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(d) = lock().as_ref().and_then(|m| m.get(repo)) {
+        return Some(d.clone());
+    }
     let out = run(repo, &["rev-parse", "--absolute-git-dir"]).ok()?;
-    Some(PathBuf::from(String::from_utf8(out).ok()?.trim()))
+    let dir = PathBuf::from(String::from_utf8(out).ok()?.trim());
+    lock()
+        .get_or_insert_default()
+        .insert(repo.to_owned(), dir.clone());
+    Some(dir)
 }
 
 /// The content the index holds for `path`.
@@ -554,6 +571,58 @@ pub fn index_blob(repo: &Path, path: &str) -> Result<Vec<u8>> {
 pub fn hash_object(repo: &Path, content: &[u8]) -> Result<String> {
     let oid = run_stdin(repo, &["hash-object", "-w", "--stdin"], content)?;
     Ok(String::from_utf8_lossy(&oid).trim().to_owned())
+}
+
+/// Write each of `contents` to the object database; return their object ids, in
+/// order. Like [`hash_object`], but with one git process for all of them: the
+/// contents go to temporary files in the git directory, and `git hash-object
+/// --stdin-paths` reads them all.
+pub fn hash_objects(repo: &Path, contents: &[&[u8]]) -> Result<Vec<String>> {
+    if contents.len() < 2 {
+        return contents.iter().map(|c| hash_object(repo, c)).collect();
+    }
+    let Some(git) = git_dir(repo) else {
+        return Err(Error::Invalid("no git directory".into()));
+    };
+    let dir = git
+        .join("verdict")
+        .join(format!("blobs-{}", std::process::id()));
+    // `--stdin-paths` takes one path per line and unquotes a leading '"'.
+    let usable = dir
+        .to_str()
+        .is_some_and(|d| !d.contains(['\n', '\r']) && !d.starts_with('"'));
+    if !usable {
+        return contents.iter().map(|c| hash_object(repo, c)).collect();
+    }
+    struct Cleanup<'a>(&'a Path);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
+    let _cleanup = Cleanup(&dir);
+    let mut input = String::new();
+    for (i, c) in contents.iter().enumerate() {
+        let p = dir.join(i.to_string());
+        std::fs::write(&p, c).map_err(|e| Error::Invalid(format!("{}: {e}", p.display())))?;
+        input.push_str(p.to_str().expect("checked above"));
+        input.push('\n');
+    }
+    // Content from stdin is hashed as is; `--no-filters` does the same for files.
+    let out = run_stdin(
+        repo,
+        &["hash-object", "-w", "--no-filters", "--stdin-paths"],
+        input.as_bytes(),
+    )?;
+    let oids: Vec<String> = String::from_utf8_lossy(&out)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    if oids.len() != contents.len() {
+        return Err(Error::Invalid("git hash-object: unexpected output".into()));
+    }
+    Ok(oids)
 }
 
 /// How [`hash_files`] reads a working-tree file.
@@ -625,6 +694,26 @@ pub fn hash_files(repo: &Path, paths: &[&str], how: Hash) -> Result<Vec<String>>
 mod tests {
     use super::*;
     use crate::testutil::{self, git};
+
+    #[test]
+    fn hash_objects_matches_hash_object() {
+        let dir = testutil::repo("hash-objects");
+        let contents: [&[u8]; 4] = [b"one\n", b"two\r\nlines\r\n", b"", b"\x00\xff binary"];
+        let oids = hash_objects(&dir, &contents).unwrap();
+        let each: Vec<String> = contents
+            .iter()
+            .map(|c| hash_object(&dir, c).unwrap())
+            .collect();
+        assert_eq!(oids, each);
+        // The objects are written, and the temporary files are gone.
+        assert_eq!(
+            run(&dir, &["cat-file", "blob", &oids[1]]).unwrap(),
+            contents[1]
+        );
+        let left = std::fs::read_dir(git_dir(&dir).unwrap().join("verdict")).unwrap();
+        assert_eq!(left.count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn status_leaves_the_index_alone() {

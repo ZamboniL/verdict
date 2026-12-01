@@ -257,10 +257,11 @@ it within a second. See [Agent notes](agent-notes.md).
 : How sure the agent is.
 
 `--file PATH SUMMARY`
-: A summary of the file, shown at the top of its card.
+: A summary of the file, shown under its file heading.
 
 `--summary SUMMARY`
-: A summary of the whole change, shown in the turn panel.
+: A summary of the whole change, shown in the Turn overview (or turn panel in the
+  terminal).
 
 `--stdin`
 : Read many notes as JSON, in the [notes file format](notes-format.md) or as a
@@ -279,7 +280,7 @@ verdict: note on src/limiter.rs, line 18, saved
 **Notes**
 
 A range whose end comes before its start is refused, with exit status 1. A note on
-a file that isn't changed is still saved, and the turn panel counts it.
+a file that isn't changed is still saved, and the Turn overview counts it.
 
 ### `verdict notes`
 

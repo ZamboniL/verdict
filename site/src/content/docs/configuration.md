@@ -12,7 +12,9 @@ verdict reads `config.toml` from its config directory:
 
 `verdict langs` prints the directory on its first line. `verdict init` creates it,
 with an example `config.toml` and empty `grammars/`, `themes/`, `extensions/` and
-`plugins/` folders. The [plugins](plugins.md) page covers `plugins/`. It never overwrites a `config.toml` you already have.
+`plugins/` folders. The [plugins](plugins.md) page covers `plugins/`. The window
+also writes `window.json` there to remember its theme (see
+[Reviewing](reviewing.md)). It never overwrites a `config.toml` you already have.
 
 To set the common keys without editing the file, run
 [`verdict setup`](cli.md#verdict-setup) in a terminal. It asks about each one,
@@ -153,7 +155,7 @@ checks = ["cargo test", "cargo clippy -- -D warnings"]
 
 verdict runs them one after another in the background, in the repository root,
 through `sh -c` (`cmd /C` on Windows), on the agent's version of the code. Each
-result shows in the [turn panel](turn.md#the-turn-panel). A failed check's last 30
+result shows in the [Turn overview](turn.md#the-turn-overview). A failed check's last 30
 lines of output go in the feedback, if the review sends any. Other reviews, like
 `--staged` or a commit range, don't run checks.
 
@@ -184,8 +186,10 @@ commit_when_approved = true
 
 The syntax highlighting theme. Default `"dark-plus"`. It can be any theme that
 `verdict themes` lists, including ones you added. An unknown theme falls back to
-`dark-plus`, and `verdict themes` prints a warning about it. See [Syntax
-highlighting](highlighting.md).
+`dark-plus`, and `verdict themes` prints a warning about it. This theme applies in
+the terminal and in the window's dark **Graphite** theme. When you switch the
+window to **Stone Light**, it uses `light-plus` instead, so code stays readable on
+the light background. See [Syntax highlighting](highlighting.md).
 
 ## `[languages]`
 

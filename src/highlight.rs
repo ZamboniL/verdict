@@ -599,11 +599,27 @@ impl Registry {
     }
 
     /// Highlight `lines` (each ending in '\n') from the top, stopping after `upto` lines.
+    #[cfg(test)]
     pub fn highlight(&self, lang: &str, lines: &[String], upto: usize) -> Vec<Line> {
+        self.highlight_with_theme(lang, lines, upto, None)
+    }
+
+    /// Like [`highlight`], optionally overriding the theme name (used when the GUI
+    /// toggles between its dark and light palettes).
+    pub fn highlight_with_theme(
+        &self,
+        lang: &str,
+        lines: &[String],
+        upto: usize,
+        theme: Option<&str>,
+    ) -> Vec<Line> {
         let Some((text, n)) = source_text(lines, upto) else {
             return Vec::new();
         };
-        let opts = HighlightOptions::new(lang, ThemeVariant::Single(&self.theme_name));
+        let name = theme
+            .filter(|t| self.hl.contains_theme(t))
+            .unwrap_or(&self.theme_name);
+        let opts = HighlightOptions::new(lang, ThemeVariant::Single(name));
         let Ok(hl) = self.hl.highlight(&text, &opts) else {
             return Vec::new();
         };

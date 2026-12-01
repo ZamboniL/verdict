@@ -4,9 +4,10 @@ slug: docs/agent-notes
 ---
 
 An agent can explain its change while it works, by leaving notes on its own hunks
-with `verdict note`. A note shows over the hunk it's about, next to verdict's own
-risk flags, so you read the agent's reason and verdict's warning side by side. The
-[verdict skill](claude-code.md#the-skill) teaches Claude Code to do this.
+with `verdict note`. A note sits over the hunk it's about (inside a collapsible
+context strip in the window), alongside verdict's risk flags and any earlier
+feedback. The [verdict skill](claude-code.md#the-skill) teaches Claude Code to do
+this.
 
 ![Agent notes over their hunks](images/agent-notes.png)
 
@@ -31,8 +32,8 @@ The place can be:
 | `PATH:LINE --old` | those lines of the old version (removed code) |
 | `PATH --hunk N` | hunk `N`, numbered as in the review |
 | `PATH` | the whole file |
-| `--file PATH` | the file's summary, at the top of its card |
-| `--summary` | the whole change, in the [turn panel](turn.md) |
+| `--file PATH` | the file's summary, under its file heading |
+| `--summary` | the whole change, in the [Turn overview](turn.md) |
 
 `--why TEXT` adds the reasoning under the summary. `--confidence low`, `medium`
 or `high` shows how sure the agent is. `--author NAME` sets the label. It defaults
@@ -42,7 +43,7 @@ as `Agent`. [`verdict note`](cli.md#verdict-note) lists every option, and
 format](notes-format.md).
 
 A note with lines goes on the hunk that shows those lines, or the nearest one. A
-note on a file that isn't in the review is counted in the turn panel instead.
+note on a file that isn't in the review is counted in the Turn overview instead.
 
 ## Notes in an open review
 
@@ -58,7 +59,8 @@ works and explains.
 When you ask about a hunk (`w`), the feedback asks the agent to put its answer on
 the question's lines with `verdict note`. In the next review, your question shows
 over that hunk (`↺ You asked: ...`) with the agent's answer right under it
-(`↳ Claude: ...`). A note the agent leaves on a hunk you rejected or commented on
+(`↳ Claude: ...`; in the window, click the context strip to expand it when there is
+more than one line). A note the agent leaves on a hunk you rejected or commented on
 reads as its reply in the same way.
 
 ## Listing and clearing notes

@@ -21,9 +21,8 @@ export default defineConfig({
 	},
 	integrations: [
 		starlight({
-			title: 'verdict',
+			title: 'Verdict',
 			description: 'Hunk-by-hunk review of AI-written code changes, fed back to the agent.',
-			logo: { src: './src/assets/logo.svg', replacesTitle: false },
 			favicon: '/favicon.svg',
 			social: [{ icon: 'github', label: 'GitHub', href: repo }],
 			editLink: { baseUrl: `${repo}/edit/main/site/` },
@@ -39,7 +38,7 @@ export default defineConfig({
 			expressiveCode: {
 				themes: ['github-dark-default', 'github-light-default'],
 				styleOverrides: {
-					borderRadius: '0.5rem',
+					borderRadius: '7px',
 					codeFontFamily: "'Geist Mono Variable', ui-monospace, monospace",
 					uiFontFamily: "'Geist Variable', system-ui, sans-serif",
 				},

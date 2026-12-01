@@ -29,15 +29,18 @@ fn mix(f: &FileDiff, pick: impl Fn(&Hunk) -> bool) -> Vec<String> {
 /// the approved version is a deletion.
 type Version = (String, Option<(Mode, String)>);
 
+/// A [`Version`] whose content hasn't been written to git yet.
+type Pending = (String, Option<(Mode, Vec<u8>)>);
+
 /// The versions approving `f`'s approved hunks makes. Approving a renamed file's
 /// hunks approves the move: the old path is approved as deleted.
-fn versions(repo: &Path, f: &FileDiff) -> git::Result<Vec<Version>> {
+fn versions(f: &FileDiff) -> Vec<Pending> {
     let approved = |h: &Hunk| h.decision == Decision::Approve;
     if !f.hunks.iter().any(approved) {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     if !f.new_exists && f.all(Decision::Approve) {
-        return Ok(vec![(f.path.clone(), None)]);
+        return vec![(f.path.clone(), None)];
     }
     let picked = |header: &str| f.hunks.iter().find(|h| h.header == header).map(approved);
     let content = if !f.binary {
@@ -52,24 +55,32 @@ fn versions(repo: &Path, f: &FileDiff) -> git::Result<Vec<Version>> {
         (Some(false), Some(m)) => m,
         _ => f.mode,
     };
-    let mut out = vec![(
-        f.path.clone(),
-        Some((mode, git::hash_object(repo, &content)?)),
-    )];
+    let mut out = vec![(f.path.clone(), Some((mode, content)))];
     if let Some(from) = &f.old_path {
         out.push((from.clone(), None));
     }
-    Ok(out)
+    out
 }
 
 /// Record every approved hunk in `files`. Approved hunks then leave the review
 /// until their code changes again; everything else stays in it. When every hunk
 /// is approved, the base moves to HEAD.
 pub fn apply(repo: &Path, files: &[FileDiff]) -> git::Result<()> {
-    let mut all = Vec::new();
-    for f in files {
-        all.extend(versions(repo, f)?);
-    }
+    let pending: Vec<Pending> = files.iter().flat_map(versions).collect();
+    // One git process writes every blob: approving thousands of files would
+    // otherwise start thousands of them.
+    let contents: Vec<&[u8]> = pending
+        .iter()
+        .filter_map(|(_, v)| v.as_ref().map(|(_, c)| c.as_slice()))
+        .collect();
+    let mut oids = git::hash_objects(repo, &contents)?.into_iter();
+    let all: Vec<Version> = pending
+        .into_iter()
+        .map(|(path, v)| {
+            let v = v.map(|(mode, _)| (mode, oids.next().expect("one oid per blob")));
+            (path, v)
+        })
+        .collect();
     let everything = files.iter().all(|f| f.all(Decision::Approve));
     let shown = files
         .iter()

@@ -9,9 +9,15 @@ session's transcript, so it can show you the prompt, the commands the agent ran,
 and what it said at the end. This works in reviews the hook opens and in
 [reviews you run later](sessions.md#reviewing-after-the-turn-is-over).
 
-## The top bar
+## Status at a glance
 
-The top bar shows your prompt and one status about the agent's checks:
+In the window, the top bar has a centered **Review | Turn** switcher whenever the
+turn has information to show. A colored dot on **Turn** summarizes the check status
+(green when tests passed, amber when files were edited after the last check or
+earlier feedback went unaddressed, red when a check failed), and hovering shows the
+full phrase.
+
+In the terminal, the top bar shows your prompt and the status phrase directly:
 
 ```text
  ratelimit  3 hunks · +6 −2 · 3 pending · edited after last test · t: the turn
@@ -30,11 +36,13 @@ verdict decides what counts as a test, a build or a lint from the commands in it
 [language packs](language-packs.md#commands). A check whose output shows a failure
 counts as failed even if it exited with 0, as `cargo test | tail` does.
 
-## The turn panel
+## The turn overview
 
-Press `t` (or click its button in the window's top bar) to open the turn panel. It has these sections, each only when there's something in it:
+Press `t` (or click **Turn** in the window's top bar) to open the Turn overview tab
+in the window, or the turn panel in the terminal. Press `t` or `Esc` to go back to
+the diff. It shows these sections, each only when there's something in it:
 
-![The turn panel, with the agent's summary of its change](images/turn.png)
+![The Turn overview tab, showing the prompt, agent summary, test run status, and final reply](images/turn.png)
 
 What you asked
 : The prompt that started the turn. A turn the agent spent on your review
@@ -63,10 +71,7 @@ Your last review
 What the agent said
 : The agent's last message of the turn.
 
-The window opens the panel by itself when the status is a warning, or when the
-agent left part of your last review unaddressed.
-
-Here's the panel for a turn where the agent ran `cargo test` and then edited two
+Here's the overview for a turn where the agent ran `cargo test` and then edited two
 files:
 
 ```text
@@ -84,17 +89,19 @@ The limiter now refills in proportion to the time since the last refill.
 ## Follow-ups
 
 When your review sends the agent back to work, the next review of that session
-shows your earlier feedback again, over the hunk that answers it, marked `↺`:
+shows your earlier feedback again, over the hunk that answers it:
 
 ```text
 ▌ ● 1/2 @@ -13,7 +13,7 @@                                              pending
 ▌    ↺ You rejected: Remove the debug println.
 ```
 
-If the agent left a note on the same hunk, it shows right under yours, marked
-`↳`, so the exchange reads as a thread. Feedback on files the agent didn't change
-again is listed under "Your last review" in the turn panel. A new prompt of your
-own starts fresh: the follow-ups from the last review are dropped.
+In the window, prior feedback sits in the hunk's collapsible context strip above the
+code. If the agent left a note on the same hunk, expanding the strip shows its reply
+right under yours, marked `↳`, so the exchange reads as a thread. Feedback on files
+the agent didn't change again is listed under "Your last review" in the Turn
+overview (and flagged by the amber dot on **Turn**). A new prompt of your own starts
+fresh: the follow-ups from the last review are dropped.
 
 ## Files from sub-agents
 

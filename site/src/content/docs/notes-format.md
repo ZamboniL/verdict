@@ -38,9 +38,9 @@ with verdict unchanged.
 | Field | Required | Meaning |
 |---|---|---|
 | `version` | no | `1` |
-| `summary` | no | the whole change, shown in the turn panel |
+| `summary` | no | the whole change, shown in the Turn overview |
 | `files[].path` | yes | the file, relative to the repository root, with `/` separators. For a renamed file, either path works. |
-| `files[].summary` | no | the file, shown at the top of its card |
+| `files[].summary` | no | the file, shown under its file heading |
 | `annotations[].summary` | yes | the note's headline |
 | `annotations[].newRange` | no | `[first, last]` lines of the new version, starting at 1, both included |
 | `annotations[].oldRange` | no | the same, for the old version |
