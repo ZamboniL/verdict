@@ -6,11 +6,11 @@ import starlightLinksValidator from 'starlight-links-validator';
 import { remarkDefinitionList, defListHastHandlers } from 'remark-definition-list';
 import remarkMdLinks from './src/plugins/remark-md-links.mjs';
 
-const base = '/verdict';
+const base = '/';
 const repo = 'https://github.com/ZamboniL/verdict';
 
 export default defineConfig({
-	site: 'https://zambonil.github.io',
+	site: 'https://verdict-two-peach.vercel.app',
 	base,
 	trailingSlash: 'always',
 	markdown: {

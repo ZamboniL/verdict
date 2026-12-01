@@ -126,7 +126,7 @@ themes/, unpacked VS Code extensions to extensions/, and plugins to plugins/: a
 folder with a plugin.toml whose language packs add to or replace the built-in
 ones.
 
-Documentation: https://zambonil.github.io/verdict/docs/
+Documentation: https://verdict-two-peach.vercel.app/docs/
 ";
 
 fn main() -> ExitCode {
