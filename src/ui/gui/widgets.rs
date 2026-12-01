@@ -176,6 +176,7 @@ pub(super) fn text_link(
 }
 
 /// Restrained tinted pill with optional leading dot or icon (`Approved`, `generated`, warnings).
+/// Text too long for the room left in the row ends in `…`.
 pub(super) fn pill(
     ui: &mut egui::Ui,
     icon: Option<Icon>,
@@ -184,15 +185,16 @@ pub(super) fn pill(
     bg: Color32,
     border: Color32,
 ) -> egui::Response {
-    let g = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(11.0), fg);
     let icon_w = match (icon, text.is_empty()) {
         (None, _) => 0.0,
         (Some(_), true) => 14.0,
         (Some(_), false) => 16.0,
     };
     let pad = if text.is_empty() { 4.0 } else { 8.0 };
+    let font = FontId::proportional(11.0);
+    let room = ui.available_width() - icon_w - pad * 2.0;
+    let text = fit_end(text, room, text_width(ui.painter(), font.clone()));
+    let g = ui.painter().layout_no_wrap(text, font, fg);
     let w = g.size().x + icon_w + pad * 2.0;
     let h = g.size().y.max(16.0) + 4.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
@@ -357,10 +359,17 @@ pub(super) fn reason_chips(ui: &mut egui::Ui, reasons: &[String], buf: &mut Stri
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+        // A chip wider than a whole line ends in `…`; the full reason is still used.
+        let room = ui.max_rect().width() - 18.0;
+        let font = FontId::proportional(11.0);
         for r in reasons {
-            let g = ui
-                .painter()
-                .layout_no_wrap(r.clone(), FontId::proportional(11.0), pal.muted);
+            let text = fit_end(r, room, text_width(ui.painter(), font.clone()));
+            let tip = if text == *r {
+                "Use this saved reason".to_owned()
+            } else {
+                format!("Use this saved reason: {r}")
+            };
+            let g = ui.painter().layout_no_wrap(text, font.clone(), pal.muted);
             let (rect, resp) =
                 ui.allocate_exact_size(vec2(g.size().x + 18.0, 22.0), Sense::click());
             if ui.is_rect_visible(rect) {
@@ -384,7 +393,7 @@ pub(super) fn reason_chips(ui: &mut egui::Ui, reasons: &[String], buf: &mut Stri
                     .galley(pos, g, if resp.hovered() { pal.text } else { pal.muted });
             }
             if resp
-                .on_hover_text("Use this saved reason")
+                .on_hover_text(tip)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
