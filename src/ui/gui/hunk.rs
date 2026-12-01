@@ -344,7 +344,7 @@ fn context_strip(
             if expanded {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 for (i, n) in notes.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    let note = |ui: &mut egui::Ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         icons::label(ui, n.icon, n.color);
                         let lbl = ui.add(
@@ -355,13 +355,19 @@ fn context_strip(
                         if let Some(t) = &n.tip {
                             lbl.on_hover_text(RichText::new(t).monospace().size(11.5));
                         }
-                        if i == 0 {
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                if text_link(ui, "less", pal.faint, pal.text).clicked() {
-                                    toggled = true;
-                                }
-                            });
+                    };
+                    if i > 0 {
+                        ui.horizontal(note);
+                        continue;
+                    }
+                    // `less` goes in first, from the right, so the first note wraps
+                    // before it instead of running under it.
+                    ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+                        if text_link(ui, "less", pal.faint, pal.text).clicked() {
+                            toggled = true;
                         }
+                        ui.add_space(6.0);
+                        ui.with_layout(egui::Layout::left_to_right(Align::Min), note);
                     });
                 }
             } else {
