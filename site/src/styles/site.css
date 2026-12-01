@@ -280,30 +280,51 @@ h3 {
 /* ---------- hero ---------- */
 
 .hero {
-	padding: clamp(22px, 3vh, 42px) 0 clamp(38px, 5vh, 64px);
+	padding: clamp(48px, 8vh, 96px) 0 clamp(38px, 5vh, 64px);
 	border-bottom: 1px solid var(--border);
 }
 
 .wrap-hero {
-	max-width: 1620px;
+	max-width: 1680px;
 	padding-left: clamp(20px, 2.2vw, 38px);
 	padding-right: clamp(20px, 2.2vw, 38px);
 }
 
 .hero-grid {
 	display: grid;
-	grid-template-columns: minmax(340px, 418px) minmax(0, 1fr);
-	gap: 32px clamp(24px, 2.6vw, 44px);
-	align-items: center;
+	grid-template-columns: minmax(0, 1fr);
+	gap: clamp(28px, 3.5vh, 44px);
 }
 
 .hero-head {
 	padding-top: 0;
 	min-width: 0;
+	max-width: 720px;
+	margin: 0 auto;
+	text-align: center;
 }
 
 .hero-stage {
+	position: relative;
+	isolation: isolate;
 	min-width: 0;
+	perspective: 2400px;
+	perspective-origin: 50% 0;
+}
+
+/* Tilted by the scroll script in index.astro */
+.hero-stage .wb-wrap {
+	transform-origin: 50% 100%;
+}
+
+/* Soft glow behind the workbench so it lifts off the page */
+.hero-stage::before {
+	content: '';
+	position: absolute;
+	inset: -6% -4% -10%;
+	z-index: -1;
+	background: radial-gradient(ellipse 60% 55% at 50% 45%, var(--glow), transparent 75%);
+	pointer-events: none;
 }
 
 .hero h1 {
@@ -323,7 +344,7 @@ h3 {
 	margin-top: 1.35rem;
 	display: flex;
 	flex-direction: column;
-	align-items: flex-start;
+	align-items: center;
 	gap: 0.75rem;
 	min-width: 0;
 	max-width: 100%;
@@ -333,6 +354,7 @@ h3 {
 	margin: 0 !important;
 	max-width: 100%;
 	width: 100%;
+	text-align: left;
 }
 
 .hero-install .copy-cmd pre {
@@ -343,6 +365,7 @@ h3 {
 .hero-links {
 	display: flex;
 	flex-wrap: wrap;
+	justify-content: center;
 	gap: 0.5rem 1.25rem;
 }
 
@@ -356,13 +379,6 @@ h3 {
 }
 
 @media (max-width: 1180px) {
-	.hero-grid {
-		grid-template-columns: minmax(0, 1fr);
-		gap: 28px;
-	}
-	.hero-head {
-		max-width: 680px;
-	}
 	.hero h1 {
 		font-size: clamp(2.05rem, 4.6vw, 2.95rem);
 	}
@@ -465,20 +481,14 @@ h3 {
 	color: var(--fg);
 }
 
-.wb-hint {
-	margin: 0;
-	color: var(--faint);
-	font-size: 0.77rem;
-}
-
 .wb-frame {
 	position: relative;
 	container-type: inline-size;
 	border: 1px solid var(--border);
-	border-radius: 2px;
+	border-radius: 6px;
 	background: var(--canvas);
 	overflow: hidden;
-	box-shadow: var(--shadow);
+	box-shadow: var(--shadow-lift);
 	outline: none;
 }
 
@@ -486,10 +496,11 @@ h3 {
 	border-color: var(--blue);
 }
 
-/* Fixed-height stage ensures 0.00px layout shift when toggling GUI <-> TUI */
+/* Both panes share one stage height, so toggling GUI <-> TUI never shifts the layout.
+   The height follows the frame's width (cqi) and stays within the viewport. */
 .wb-stage {
 	position: relative;
-	height: 676px;
+	height: clamp(676px, min(58cqi, 82vh), 940px);
 	background: var(--canvas);
 }
 
@@ -2660,7 +2671,7 @@ h3 {
 
 @media (max-width: 600px) {
 	.hero {
-		padding: 28px 0 48px;
+		padding: 40px 0 48px;
 	}
 	.wrap {
 		padding: 0 16px;
