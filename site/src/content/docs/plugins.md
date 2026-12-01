@@ -65,7 +65,7 @@ This adds a pack for Elixir, which has no built-in pack.
    ```
 
    `verdict pack command mix test` prints `test`, so the
-   [turn panel](turn.md) counts `mix test` as a test run. The other
+   [Turn overview](turn.md) counts `mix test` as a test run. The other
    `verdict pack` commands are in [See what the packs make of
    something](language-packs.md#see-what-the-packs-make-of-something).
 

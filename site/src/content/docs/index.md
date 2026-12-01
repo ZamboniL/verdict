@@ -21,11 +21,11 @@ base](how-it-works.md) explains this model, and most of verdict follows from
 it.
 
 With the Claude Code hooks set up, verdict opens on its own when the agent finishes
-a turn. It shows only the files that session changed, next to the prompt you gave
-and the tests the agent ran. When you submit, your review goes back to the agent as
-its next instruction. You can also review later, after the session has closed, and
-the feedback still reaches the session that made the change. [Sessions and
-turns](sessions.md) describes how.
+a turn. It shows only the files that session changed, with your prompt and the tests
+the agent ran in the [Turn overview](turn.md). When you submit, your review goes back
+to the agent as its next instruction. You can also review later, after the session
+has closed, and the feedback still reaches the session that made the change.
+[Sessions and turns](sessions.md) describes how.
 
 verdict also reviews diffs that no agent wrote: staged changes, commit ranges,
 stashes, pull requests, patch files and Jujutsu revisions. Those reviews are

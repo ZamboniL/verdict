@@ -10,9 +10,9 @@ const { lines, comments = [] } = Astro.props;
 	<pre><code>{lines.map((line, i) => (
 		<span class="line"><span class="prompt">$</span> {line}{comments[i] && <span class="comment">  {comments[i]}</span>}{'\n'}</span>
 	))}</code></pre>
-	<button type="button" class="copy-btn" data-copy={lines.join('\n')} aria-label="Copy commands">
-		<svg class="i-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-		<svg class="i-done" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
+	<button type="button" class="copy-btn" data-copy={lines.join('\n')} aria-label="Copy commands" title="Copy commands">
+		<svg class="i-copy" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+		<svg class="i-done" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"></path></svg>
 	</button>
 </div>
 
@@ -35,43 +35,49 @@ const { lines, comments = [] } = Astro.props;
 		align-items: center;
 		max-width: 100%;
 		margin: 0 auto;
-		border: 1px solid var(--line);
-		border-radius: 10px;
-		background: var(--bg-raised);
+		border: 1px solid var(--border);
+		border-radius: 7px;
+		background: var(--surface);
 		text-align: left;
 	}
 	pre {
 		margin: 0;
-		padding: 0.9rem 3.25rem 0.9rem 1.1rem;
+		padding: 0.85rem 3.25rem 0.85rem 1.05rem;
 		overflow-x: auto;
-		font: 0.85rem/1.7 var(--font-mono);
+		font: 0.82rem/1.7 var(--font-mono);
 		color: var(--fg);
 	}
 	.prompt {
-		color: var(--fg-faint);
+		color: var(--faint);
 		user-select: none;
 	}
 	.comment {
-		color: var(--fg-faint);
+		color: var(--faint);
+		font-weight: 300;
 	}
 	.copy-btn {
 		position: absolute;
-		top: 0.6rem;
-		right: 0.6rem;
+		top: 0.55rem;
+		right: 0.55rem;
 		display: grid;
 		place-items: center;
-		width: 2rem;
-		height: 2rem;
-		border: 1px solid var(--line);
-		border-radius: 7px;
-		background: var(--bg-card);
-		color: var(--fg-dim);
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: var(--subtle);
+		color: var(--muted);
 		cursor: pointer;
-		transition: color 0.15s, border-color 0.15s;
+		transition:
+			color 0.14s,
+			border-color 0.14s,
+			background 0.14s;
 	}
 	.copy-btn:hover {
 		color: var(--fg);
-		border-color: var(--line-strong);
+		border-color: var(--faint);
+		background: var(--hover);
 	}
 	.i-done {
 		display: none;

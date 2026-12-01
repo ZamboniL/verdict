@@ -94,8 +94,8 @@ The message has these sections, in this order, and leaves out any that would be
 empty:
 
 `## General feedback`
-: The message you wrote for the agent as a whole (`m` in the terminal, the box at
-  the bottom of the window).
+: The message you wrote for the agent as a whole (`m` in either interface, or
+  **General note & rules** in the window's footer).
 
 `## New project rules`
 : The rules you made with `!`. The agent is asked to add them to `CLAUDE.md` (or

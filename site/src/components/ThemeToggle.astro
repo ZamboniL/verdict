@@ -1,17 +1,42 @@
 ---
-// Flips between light and dark, and stores the choice under Starlight's key so
-// the docs open in the same theme.
+// Flips between Graphite (dark) and Stone Light (light), storing the choice
+// under Starlight's key so the landing page and docs share one theme.
 ---
 
-<button class="theme-toggle icon-link" type="button" aria-label="Toggle light and dark theme">
-	<svg class="sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"
-		><circle cx="12" cy="12" r="4"></circle><path
-			d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
-		></path></svg
+<button
+	class="theme-toggle icon-btn"
+	type="button"
+	aria-label="Switch between Graphite and Stone Light theme"
+	title="Switch between Graphite and Stone Light theme"
+>
+	<svg
+		class="sun"
+		viewBox="0 0 16 16"
+		width="15"
+		height="15"
+		fill="none"
+		stroke="currentColor"
+		stroke-width="1.4"
+		stroke-linecap="round"
+		aria-hidden="true"
 	>
-	<svg class="moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-		><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg
+		<circle cx="8" cy="8" r="2.6"></circle>
+		<path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"></path>
+	</svg>
+	<svg
+		class="moon"
+		viewBox="0 0 16 16"
+		width="15"
+		height="15"
+		fill="none"
+		stroke="currentColor"
+		stroke-width="1.4"
+		stroke-linecap="round"
+		stroke-linejoin="round"
+		aria-hidden="true"
 	>
+		<path d="M13.2 9.4A5.4 5.4 0 1 1 6.6 2.8a4.3 4.3 0 0 0 6.6 6.6z"></path>
+	</svg>
 </button>
 
 <script>
@@ -28,17 +53,38 @@
 
 <style>
 	.theme-toggle {
-		background: none;
-		border: 0;
+		display: inline-grid;
+		place-items: center;
+		width: 30px;
+		height: 30px;
+		padding: 0;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: transparent;
+		color: var(--muted);
 		cursor: pointer;
+		transition:
+			background 0.14s,
+			border-color 0.14s,
+			color 0.14s;
 	}
+	.theme-toggle:hover {
+		background: var(--subtle);
+		border-color: var(--faint);
+		color: var(--fg);
+	}
+	/* Match the GUI: Graphite (dark) shows Sun to switch to Stone Light;
+	   Stone Light (light) shows Moon to switch to Graphite. */
 	.sun {
+		display: block;
+	}
+	.moon {
 		display: none;
 	}
 	:global([data-theme='light']) .sun {
-		display: block;
+		display: none;
 	}
 	:global([data-theme='light']) .moon {
-		display: none;
+		display: block;
 	}
 </style>

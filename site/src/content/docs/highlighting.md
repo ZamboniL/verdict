@@ -19,7 +19,10 @@ verdict themes
 ...
 ```
 
-To change the theme, set `theme` in [`[highlight]`](configuration.md#highlight).
+To change the syntax highlighting theme, set `theme` in
+[`[highlight]`](configuration.md#highlight). In the window, that theme applies to
+the default **Graphite** dark palette; switching to **Stone Light** via the sun/moon
+button in the top bar uses `light-plus` while light mode is active.
 
 ## Add a language or a theme
 

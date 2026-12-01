@@ -153,7 +153,7 @@ checks = ["cargo test", "cargo clippy -- -D warnings"]
 
 verdict runs them one after another in the background, in the repository root,
 through `sh -c` (`cmd /C` on Windows), on the agent's version of the code. Each
-result shows in the [turn panel](turn.md#the-turn-panel). A failed check's last 30
+result shows in the [Turn overview](turn.md#the-turn-overview). A failed check's last 30
 lines of output go in the feedback, if the review sends any. Other reviews, like
 `--staged` or a commit range, don't run checks.
 
@@ -184,8 +184,10 @@ commit_when_approved = true
 
 The syntax highlighting theme. Default `"dark-plus"`. It can be any theme that
 `verdict themes` lists, including ones you added. An unknown theme falls back to
-`dark-plus`, and `verdict themes` prints a warning about it. See [Syntax
-highlighting](highlighting.md).
+`dark-plus`, and `verdict themes` prints a warning about it. This theme applies in
+the terminal and in the window's default **Graphite** dark theme; switching the
+window to **Stone Light** from the top bar temporarily uses `light-plus` so code
+stays readable on light surfaces. See [Syntax highlighting](highlighting.md).
 
 ## `[languages]`
 

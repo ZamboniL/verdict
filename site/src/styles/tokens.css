@@ -1,58 +1,96 @@
-/* Colors and type shared by the landing page and the docs. The docs map these
-   onto Starlight's variables in docs.css. `data-theme` is set by the same inline
-   script Starlight uses, so both halves of the site follow one theme choice. */
+/* Shared Ledger design tokens mirrored from src/ui/gui/theme.rs:
+   Graphite (dark, default) and Stone Light (light). `data-theme` is stored
+   under Starlight's `starlight-theme` key so the landing page and docs always
+   stay in step. */
 :root {
 	--font-sans: 'Geist Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
 	--font-mono: 'Geist Mono Variable', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+	--font-serif: Georgia, 'Liberation Serif', 'DejaVu Serif', 'Times New Roman', serif;
 
-	--bg: #0a0a0a;
-	--bg-raised: #111111;
-	--bg-card: #141414;
-	--bg-hover: #1c1c1c;
-	--line: #262626;
-	--line-strong: #3a3a3a;
-	--fg: #ededed;
-	--fg-dim: #a1a1a1;
-	--fg-faint: #6e6e6e;
+	/* Graphite (dark) */
+	--canvas: #0f1116;
+	--sidebar: #111319;
+	--surface: #14171e;
+	--subtle: #181b23;
+	--hover: #20242f;
+	--border: #242936;
+	--border-soft: #1c202a;
+	--gutter: #12151b;
 
-	--accent: #8b9cff;
-	--accent-strong: #aab6ff;
-	--accent-soft: rgb(139 156 255 / 0.14);
-	--green: #4cc38a;
-	--green-soft: rgb(76 195 138 / 0.14);
-	--red: #f16a6a;
-	--red-soft: rgb(241 106 106 / 0.14);
-	--amber: #f0b443;
-	--amber-soft: rgb(240 180 67 / 0.14);
-	--teal: #4fd1c5;
+	--fg: #e5e8ef;
+	--muted: #8f97a8;
+	--faint: #5c6475;
 
-	--radius: 12px;
-	--shadow: 0 0 0 1px var(--line), 0 24px 60px -24px rgb(0 0 0 / 0.6);
+	/* High-contrast monochrome primary fill */
+	--ink-bg: #e8ebf2;
+	--ink-fg: #0f1116;
+
+	/* Diff tints */
+	--add-bg: #142621;
+	--add-emph: #1f4c3a;
+	--del-bg: #2a181e;
+	--del-emph: #5d2632;
+
+	/* Restrained semantic signals */
+	--green: #4fc88d;
+	--green-bg: #162922;
+	--green-bd: #24503d;
+	--red: #eb6e7a;
+	--red-bg: #2c191f;
+	--red-bd: #592b35;
+	--amber: #e2b354;
+	--amber-bg: #282115;
+	--amber-bd: #524222;
+	--violet: #b894eb;
+	--violet-bg: #211a2e;
+	--violet-bd: #453564;
+	--blue: #6cb4f5;
+	--on-accent: #0f1116;
+
+	--radius-sm: 6px;
+	--radius: 8px;
+	--shadow: 0 1px 2px rgb(0 0 0 / 0.28), 0 18px 44px -26px rgb(0 0 0 / 0.65);
 	color-scheme: dark;
 }
 
 :root[data-theme='light'] {
-	--bg: #ffffff;
-	--bg-raised: #fafafa;
-	--bg-card: #ffffff;
-	--bg-hover: #f4f4f5;
-	--line: #e8e8e8;
-	--line-strong: #d4d4d4;
-	--fg: #171717;
-	--fg-dim: #5e5e5e;
-	--fg-faint: #8f8f8f;
+	/* Stone Light (light) */
+	--canvas: #f7f6f2;
+	--sidebar: #f2f0ea;
+	--surface: #ffffff;
+	--subtle: #f9f8f4;
+	--hover: #ece9e0;
+	--border: #e4e1d7;
+	--border-soft: #efece4;
+	--gutter: #faf9f6;
 
-	--accent: #4f5fd6;
-	--accent-strong: #3a48b8;
-	--accent-soft: rgb(79 95 214 / 0.1);
-	--green: #18864f;
-	--green-soft: rgb(24 134 79 / 0.1);
-	--red: #c9373f;
-	--red-soft: rgb(201 55 63 / 0.09);
-	--amber: #a86b00;
-	--amber-soft: rgb(168 107 0 / 0.1);
-	--teal: #0f7f75;
+	--fg: #1c1b18;
+	--muted: #5c574f;
+	--faint: #969085;
 
-	--shadow: 0 0 0 1px var(--line), 0 24px 60px -28px rgb(0 0 0 / 0.18);
+	--ink-bg: #1c1b18;
+	--ink-fg: #ffffff;
+
+	--add-bg: #eef9f2;
+	--add-emph: #bce8cc;
+	--del-bg: #fdf1f0;
+	--del-emph: #f4c2be;
+
+	--green: #1f7a4c;
+	--green-bg: #e8f6ee;
+	--green-bd: #b6dec8;
+	--red: #c93b2b;
+	--red-bg: #fcecea;
+	--red-bd: #f2bcb6;
+	--amber: #9a5b13;
+	--amber-bg: #fdf4e3;
+	--amber-bd: #ebd0a0;
+	--violet: #6d28d9;
+	--violet-bg: #f3ecfc;
+	--violet-bd: #d5bef7;
+	--blue: #1d4ed8;
+	--on-accent: #ffffff;
+
+	--shadow: 0 1px 2px rgb(28 27 24 / 0.05), 0 18px 44px -28px rgb(28 27 24 / 0.16);
 	color-scheme: light;
 }

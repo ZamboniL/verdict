@@ -30,9 +30,10 @@ way.
    ```
 
    verdict opens a window when there's a display, and the terminal interface
-   otherwise. Add `--gui` or `--tui` to pick one. Each changed file is a card, and
-   each card lists its hunks, numbered `1/2`, `2/2`, and so on. `Cargo.toml` comes
-   first because it carries a risk flag: `dependencies changed: tracing = "0.1"`.
+   otherwise. Add `--gui` or `--tui` to pick one. Each changed file appears as a
+   section with its hunks below it (numbered `1/2`, `2/2`, and so on when a file
+   has more than one hunk). `Cargo.toml` comes first because it carries a risk flag:
+   `dependencies changed: tracing = "0.1"`.
 
    ![verdict in the terminal](images/tui-demo.svg)
 
@@ -40,22 +41,22 @@ way.
    to the next and previous file.
 
 4. Approve the dependency. With `Cargo.toml` selected, press `A` to approve the
-   whole file. The card folds, and verdict moves on to the next file.
+   whole file. The file folds, and verdict moves on to the next file.
 
 5. Reject the debug output. On the hunk that adds `println!`, press `r`, type a
-   reason, and press `Enter`:
+   reason, and press `Esc` in the window (or `Enter` in the terminal):
 
    ```text
    Remove the debug println, use the tracing crate if you need logs here.
    ```
 
-   The hunk is now marked `rejected`, with your reason under it.
+   The hunk is now marked rejected, with your reason shown right above its code.
 
 6. Ask about the refill rule. On the next hunk, press `w`, type a question, and
-   press `Enter`. A question keeps the code as it is, and the agent is asked to
-   answer it.
+   press `Esc` in the window (or `Enter` in the terminal). A question keeps the code
+   as it is, and the agent is asked to answer it.
 
-7. Submit. In the window, press `Ctrl+Enter` or click **Submit**. In the
+7. Submit. In the window, press `Ctrl+Enter`, `Ctrl+S`, or click **Submit**. In the
    terminal, press `Ctrl+S` to submit at once, or `S` to be asked first.
 
 8. Check git:

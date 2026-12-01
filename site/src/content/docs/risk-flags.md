@@ -8,9 +8,10 @@ swallowed error, a possible secret. verdict finds them with patterns, so they po
 you at code to read. They don't prove anything is wrong, and they miss things. They
 never go to the agent.
 
-Flags show at the top of their file's card, colored by severity, and files with
-flags come first in the review. `verdict pack flags` prints the flags for your
-unreviewed changes without opening a review:
+Flags show in the file's heading and rail row, colored by severity, and hunk-level
+flags appear in the hunk's context strip above the code. Files with flags come first
+in the review. `verdict pack flags` prints the flags for your unreviewed changes
+without opening a review:
 
 ```sh
 verdict pack flags
@@ -68,6 +69,6 @@ signature that a formatter only spread over more lines.
 ## Deleted files
 
 A file deleted as a whole gets no flags for what it removes. Deleting a file
-removes its tests, its assertions and all of its lines, and the `D` next to its
-name already says so. The one exception is a deleted test file, which gets
+removes its tests, its assertions and all of its lines, and its diff already shows
+that the whole file is gone. The one exception is a deleted test file, which gets
 `test_removed`.
