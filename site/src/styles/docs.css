@@ -125,6 +125,14 @@ h1#_top {
 	white-space: nowrap;
 }
 
+/* Starlight lets table cells break anywhere, which squeezes a text column down
+   to one letter per line beside a wide code column on phones. Break only between
+   words instead; the table already scrolls sideways when it can't fit. */
+.sl-markdown-content table :is(th, td),
+.sl-markdown-content table :is(th, td) * {
+	overflow-wrap: normal;
+}
+
 /* Definition lists, used in the reference pages */
 .sl-markdown-content dl dt {
 	font-weight: 600;
