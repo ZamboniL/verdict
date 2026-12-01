@@ -122,22 +122,27 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
             }
         }
         Icon::Moon => {
-            let pts: Vec<(f32, f32)> = (0..=16)
+            // A crescent: the part of a disc a second, offset disc doesn't cover.
+            // The outline runs along the outer circle's uncovered side, then back
+            // along the inner circle's edge between the two points they cross.
+            use std::f32::consts::{PI, TAU};
+            let (big, small, (dx, dy)) = (5.6_f32, 4.6_f32, (3.0_f32, -2.6_f32));
+            let d = dx.hypot(dy);
+            let toward = dy.atan2(dx);
+            let a = (d * d + big * big - small * small) / (2.0 * d);
+            let outer_half = (a / big).acos();
+            let inner_half = ((d - a) / small).acos();
+            let mut pts: Vec<(f32, f32)> = (0..=24)
                 .map(|i| {
-                    let t = -0.35 + 1.45 * (i as f32 / 16.0);
-                    let a = t * std::f32::consts::PI;
-                    (5.2 * a.cos(), 5.2 * a.sin())
+                    let t = toward + outer_half + (TAU - 2.0 * outer_half) * i as f32 / 24.0;
+                    (big * t.cos(), big * t.sin())
                 })
                 .collect();
-            line(&pts);
-            let inner: Vec<(f32, f32)> = (0..=10)
-                .map(|i| {
-                    let t = -0.25 + 1.1 * (i as f32 / 10.0);
-                    let a = t * std::f32::consts::PI;
-                    (3.4 * a.cos() + 2.2, 3.4 * a.sin() - 1.2)
-                })
-                .collect();
-            line(&inner);
+            pts.extend((1..16).map(|i| {
+                let t = toward + PI + inner_half - 2.0 * inner_half * i as f32 / 16.0;
+                (dx + small * t.cos(), dy + small * t.sin())
+            }));
+            closed(&pts);
         }
     }
 }

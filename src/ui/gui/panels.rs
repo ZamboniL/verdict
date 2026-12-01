@@ -119,27 +119,9 @@ impl App {
                     self.toggle_theme(&ctx);
                 }
 
-                if self.tab == Tab::Review {
-                    let split_label = if self.r.split { "Split" } else { "Unified" };
-                    if toggle_button(ui, split_label, Some("s"), self.r.split, true, pal)
-                        .on_hover_text("Old and new side by side  (s)")
-                        .clicked()
-                    {
-                        self.r.toggle_split();
-                    }
-
-                    let cur_file = self.r.cur_file();
-                    let can_full = cur_file.is_some_and(|fi| !self.r.files[fi].binary);
-                    let is_full = cur_file.is_some_and(|fi| self.r.full.contains_key(&fi));
-                    if toggle_button(ui, "Full", Some("f"), is_full, can_full, pal)
-                        .on_hover_text("Show the whole file around the hunks  (f)")
-                        .clicked()
-                        && let Some(fi) = cur_file
-                    {
-                        let e = self.r.toggle_full(fi);
-                        self.effect(e);
-                    }
-                } else if toggle_button(ui, "Back to diff", Some("t"), false, true, pal).clicked() {
+                if self.tab == Tab::Turn
+                    && toggle_button(ui, "Back to diff", Some("t"), false, true, pal).clicked()
+                {
                     self.tab = Tab::Review;
                 }
 
