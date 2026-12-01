@@ -238,8 +238,7 @@ pnpm dev                 # http://localhost:4321/
 ```
 
 `pnpm build` writes the static site to `site/dist/` and fails on a broken
-internal link or anchor. The pages workflow builds and publishes the site when
-`site/` changes.
+internal link or anchor. Vercel builds and publishes the site from `site/`.
 
 ## Releasing
 
