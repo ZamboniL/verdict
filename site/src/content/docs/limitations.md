@@ -10,9 +10,10 @@ page of the feature they affect.
 
 When two Claude Code sessions work in the same repository at the same time, and
 one of them runs shell commands, verdict can't tell which session changed a file:
-a shell command could have touched anything. The review of that session's turn
-then shows every file that changed during the turn, including the other session's
-edits. Sessions that only use file-editing tools don't have this problem. See
+a shell command could have touched anything. The same goes for sub-agents, MCP
+tools and any other tool verdict doesn't know to be read-only. The review of that
+session's turn then shows every file that changed during the turn, including the
+other session's edits. Sessions that only use file-editing tools don't have this problem. See
 [Which files a turn changed](sessions.md#which-files-a-turn-changed).
 
 ## Risk flags are patterns
