@@ -552,6 +552,18 @@ pub fn is_test_path(path: &str) -> bool {
     any_glob(path, |p| &p.test_paths)
 }
 
+/// Whether `path` holds tests: a test file by a pack's naming (`*_test.go`), or
+/// a source file of some pack in a test directory (`tests/a.rs`), leaving out
+/// the fixtures and docs in those directories (`tests/fixtures/a.json`).
+pub fn holds_tests(path: &str, grammar: Option<&str>) -> bool {
+    let named = all()
+        .iter()
+        .flat_map(|p| &p.test_paths)
+        .filter(|g| !g.ends_with("/**"))
+        .any(|g| crate::highlight::glob_match(g.as_bytes(), path.as_bytes()));
+    named || (is_test_path(path) && for_file(path, grammar).is_some())
+}
+
 /// Whether `path` is a CI file or a tool's config by some pack.
 pub fn is_config(path: &str) -> bool {
     any_glob(path, |p| &p.config)

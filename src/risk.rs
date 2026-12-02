@@ -839,8 +839,12 @@ fn file_flags(f: &FileDiff, out: &mut Vec<Flag>) {
     }
     // A deleted file's removals (tests, assertions, many lines) are what deleting
     // it means, so they aren't flagged one by one. Only a whole test file going
-    // away is worth a flag of its own.
-    if f.status == Status::Deleted && !f.binary && crate::packs::is_test_path(&f.path) {
+    // away is worth a flag of its own: one that holds tests, not a fixture or a
+    // README in a test directory.
+    if f.status == Status::Deleted
+        && !f.binary
+        && crate::packs::holds_tests(&f.path, grammar_of(f).as_deref())
+    {
         out.push(Flag {
             kind: FlagKind::TestRemoved,
             hunk: None,
