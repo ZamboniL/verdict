@@ -180,3 +180,24 @@ failed = false
 [[output]]
 text = '''   Compiling error-chain v0.12.4'''
 failed = false
+
+[[case]]
+name = "deleted fixture under tests is not a test file"
+path = "tests/fixtures/old.json"
+old = '''
+{"a": 1}
+'''
+deleted = true
+flags = []
+
+[[case]]
+name = "deleted source file under tests is a test file"
+path = "tests/cli.rs"
+old = '''
+#[test]
+fn runs() {
+    assert!(true);
+}
+'''
+deleted = true
+flags = ["test_removed"]

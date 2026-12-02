@@ -204,3 +204,12 @@ failed = true
 [[output]]
 text = '''ok  	example.com/a	0.01s'''
 failed = false
+
+[[case]]
+name = "deleted testdata input is not a test file"
+path = "parser/testdata/in.txt"
+old = '''
+a b c
+'''
+deleted = true
+flags = []
