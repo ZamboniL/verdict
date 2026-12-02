@@ -318,9 +318,14 @@ impl App {
         let Some((n, cmd)) = found else {
             return;
         };
+        // These work with nothing selected, as in an emptied review.
         if !matches!(
             cmd,
-            Command::Submit | Command::AgentMessage | Command::GeneralNote | Command::Help
+            Command::Submit
+                | Command::AgentMessage
+                | Command::GeneralNote
+                | Command::Help
+                | Command::Reload
         ) && self.r.sel_pair().is_none()
         {
             return;
@@ -594,5 +599,78 @@ impl eframe::App for App {
         if let Some(c) = &mut self.capture {
             c.feed(ctx, raw, self.hl_left == 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::Source;
+    use crate::testutil::{git, repo};
+
+    /// Ctrl+R still reloads once a reload left nothing to review.
+    #[test]
+    fn ctrl_r_reloads_an_empty_review() {
+        let dir = repo("gui-reload-empty");
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        git(&dir, &["commit", "-qm", "a"]);
+        std::fs::write(dir.join("a.txt"), "b\n").unwrap();
+        let files = crate::diff::load(&dir, &Source::Worktree, None).unwrap();
+        let mut r = Review::new(files, false, Source::Worktree);
+        r.watch = Some(crate::watch::Watch::new(
+            &dir,
+            &Source::Worktree,
+            None,
+            Vec::new(),
+        ));
+        let mut app = App {
+            repo: dir.clone(),
+            r,
+            mode: Mode::Manual,
+            focus: Focus::default(),
+            error: None,
+            result: Rc::default(),
+            done: false,
+            hl_rx: mpsc::channel().1,
+            tab: Tab::Review,
+            drawer: None,
+            theme: ThemeKind::default(),
+            expanded_notes: HashSet::new(),
+            hidden_hunk_notes: HashSet::new(),
+            hidden_file_notes: HashSet::new(),
+            hl_left: 0,
+            capture: None,
+            drafts: Drafts::off(),
+            notice: None,
+            frame: chrome::Frame::System,
+        };
+        let ctx = egui::Context::default();
+        let press = |app: &mut App| {
+            let input = egui::RawInput {
+                events: vec![Event::Key {
+                    key: Key::R,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| app.keyboard(ui.ctx()));
+            out.textures_delta.clear();
+        };
+        // Revert the change and reload: nothing left.
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        press(&mut app);
+        assert!(app.r.files.is_empty());
+        // Change it again: Ctrl+R brings it back.
+        std::fs::write(dir.join("a.txt"), "c\n").unwrap();
+        press(&mut app);
+        assert_eq!(
+            app.r.files.len(),
+            1,
+            "Ctrl+R did nothing on an empty review"
+        );
     }
 }
