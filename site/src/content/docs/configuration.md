@@ -159,6 +159,12 @@ result shows in the [Turn overview](turn.md#the-turn-overview). A failed check's
 lines of output go in the feedback, if the review sends any. Other reviews, like
 `--staged` or a commit range, don't run checks.
 
+When the review ends, verdict stops the check that's still running, along with
+anything it started, and skips the checks that haven't started yet. On Unix it
+sends `SIGTERM` to the check's process group. On Windows it ends the check's
+process tree with `taskkill /T /F`. The feedback only reports checks that
+finished, so one stopped this way doesn't show up in it.
+
 ### `rules_file`
 
 The file the agent is asked to add rules made with `!` to, relative to the
