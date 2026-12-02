@@ -245,6 +245,43 @@ mod tests {
     }
 
     #[test]
+    fn a_same_size_edit_in_the_index_second_is_still_seen() {
+        // git re-reads an entry whose file has the same mtime as the index file
+        // ("racily clean"). Set that up in the past, then edit the file without
+        // changing its size or mtime, so only that re-read finds the edit.
+        let dir = testutil::repo("autocrlf-racy");
+        git(&dir, &["config", "core.trustctime", "false"]);
+        std::fs::write(dir.join("t.txt"), "a\r\nb\r\nc\r\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        git(&dir, &["config", "core.autocrlf", "true"]);
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+        let set = |p: &Path| {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(when)
+                .unwrap()
+        };
+        set(&dir.join("t.txt"));
+        git(&dir, &["update-index", "--refresh"]);
+        std::fs::write(dir.join("t.txt"), "a\r\nB\r\nc\r\n").unwrap();
+        set(&dir.join("t.txt"));
+        set(&dir.join(".git/index"));
+
+        let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
+        assert_eq!(files.len(), 1, "the edit is shown");
+        for h in &mut files[0].hunks {
+            h.decision = Decision::Approve;
+        }
+        apply(&dir, &files).unwrap();
+        assert_eq!(blob(&dir, "t.txt").unwrap(), "a\r\nB\r\nc\r\n");
+        assert!(load(&dir, &git::Source::Worktree, None).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn eol_attribute_files_diff_and_approve_in_git_form() {
         let setup =
             |d: &Path| std::fs::write(d.join(".gitattributes"), "t.txt text eol=crlf\n").unwrap();

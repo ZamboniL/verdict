@@ -685,6 +685,15 @@ fn add_to_index_copy(repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
     if index.is_file() {
         std::fs::copy(&index, &copy)
             .map_err(|e| Error::Invalid(format!("{}: {e}", index.display())))?;
+        // git re-reads an entry whose file changed in the same second as the index
+        // was written ("racily clean"), judging by the index file's mtime. The copy
+        // must keep that mtime, or git trusts the stale entry and stores old content.
+        if let Ok(m) = std::fs::metadata(&index).and_then(|m| m.modified()) {
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(&copy)
+                .and_then(|f| f.set_modified(m));
+        }
     }
     for chunk in arg_chunks(paths) {
         // A split index would have git write a new shared index beside git's own.
