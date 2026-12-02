@@ -1066,4 +1066,18 @@ Binary files a/x.bin and b/x.bin differ
         let headers: Vec<&str> = files[0].hunks.iter().map(|h| h.header.as_str()).collect();
         assert_eq!(headers, [crate::diff::MODE_CHANGED, crate::diff::BINARY]);
     }
+
+    /// What `git diff` writes for a binary file only made executable: no
+    /// "Binary files" line, so no content hunk, as for a worktree review.
+    #[test]
+    fn a_binary_file_with_only_a_mode_change_has_only_the_mode_hunk() {
+        let p = "\
+diff --git a/x.bin b/x.bin
+old mode 100644
+new mode 100755
+";
+        let files = files_from_patch(p, None).unwrap();
+        let headers: Vec<&str> = files[0].hunks.iter().map(|h| h.header.as_str()).collect();
+        assert_eq!(headers, [crate::diff::MODE_CHANGED]);
+    }
 }

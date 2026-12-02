@@ -260,6 +260,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn approving_an_unchanged_binary_records_its_mode_and_move() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = testutil::repo("binary-unchanged-approve");
+        std::fs::write(dir.join("img.bin"), b"a\0b").unwrap();
+        std::fs::write(dir.join("b.bin"), b"x\0y").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        let p = dir.join("img.bin");
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&p, perm).unwrap();
+        std::fs::rename(dir.join("b.bin"), dir.join("c.bin")).unwrap();
+
+        let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
+        for f in &mut files {
+            assert_eq!(f.hunks.len(), 1, "{}", f.path);
+            f.hunks[0].decision = Decision::Approve;
+        }
+        apply(&dir, &files).unwrap();
+        // The mode and the move are approved, the bytes untouched.
+        assert!(load(&dir, &git::Source::Worktree, None).unwrap().is_empty());
+        assert_eq!(blob(&dir, "b.bin"), None);
+        assert_eq!(blob(&dir, "c.bin").unwrap(), "x\0y");
+        assert_eq!(blob(&dir, "img.bin").unwrap(), "a\0b");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Enough files that git's output fills a pipe before it has read all its
     /// input, and more than one batch of pathspecs.
     #[test]

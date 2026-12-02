@@ -332,21 +332,25 @@ pub(super) fn build(v: Versions) -> Option<FileDiff> {
     };
     f.hunks.extend(mode_hunk);
     if binary {
-        f.hunks.push(Hunk::placeholder(
-            BINARY,
-            format!(
-                "binary content: {} bytes -> {} bytes",
-                f.old_bytes.len(),
-                f.new_bytes.len()
-            ),
-        ));
-        return Some(f);
+        // Only a content change gets the placeholder: a binary file that was just
+        // moved or chmodded is handled below like an unchanged text file.
+        if f.old_bytes != f.new_bytes {
+            f.hunks.push(Hunk::placeholder(
+                BINARY,
+                format!(
+                    "binary content: {} bytes -> {} bytes",
+                    f.old_bytes.len(),
+                    f.new_bytes.len()
+                ),
+            ));
+        }
+    } else {
+        // Not binary, so both sides are UTF-8.
+        let text = |b: &[u8]| split_lines(std::str::from_utf8(b).unwrap_or_default());
+        f.old = text(&f.old_bytes);
+        f.new = text(&f.new_bytes);
+        f.hunks.extend(compute_hunks(&f.old, &f.new));
     }
-    // Not binary, so both sides are UTF-8.
-    let text = |b: &[u8]| split_lines(std::str::from_utf8(b).unwrap_or_default());
-    f.old = text(&f.old_bytes);
-    f.new = text(&f.new_bytes);
-    f.hunks.extend(compute_hunks(&f.old, &f.new));
     if f.hunks.is_empty() {
         // One hunk stands for a change with no lines to show, to approve or reject.
         let (header, text) = match (&f.old_path, f.status, f.new_exists) {
@@ -462,6 +466,32 @@ mod tests {
             blob(&dir, "sub/new.txt").unwrap(),
             BODY.replace("four", "FOUR")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unchanged_binary_gets_no_content_hunk() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = testutil::repo("binary-unchanged");
+        std::fs::write(dir.join("img.bin"), b"a\0b").unwrap();
+        std::fs::write(dir.join("b.bin"), b"x\0y").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        // Made executable, content untouched; and moved, content untouched.
+        let p = dir.join("img.bin");
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&p, perm).unwrap();
+        std::fs::rename(dir.join("b.bin"), dir.join("c.bin")).unwrap();
+
+        let files = load(&dir, &git::Source::Worktree, None).unwrap();
+        let headers = |path: &str| -> Vec<String> {
+            let f = files.iter().find(|f| f.path == path).unwrap();
+            f.hunks.iter().map(|h| h.header.clone()).collect()
+        };
+        assert_eq!(headers("img.bin"), [MODE_CHANGED]);
+        assert_eq!(headers("c.bin"), ["renamed, content unchanged"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
