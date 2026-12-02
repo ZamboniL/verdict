@@ -180,3 +180,52 @@ failed = false
 [[output]]
 text = '''   Compiling error-chain v0.12.4'''
 failed = false
+
+[[output]]
+text = '''
+  2 passing (12ms)
+  1 failing'''
+failed = true
+
+[[output]]
+text = '''src/a.ts(3,1): error TS2304: Cannot find name 'x'.
+Found 2 errors in the same file, starting at: src/a.ts:3'''
+failed = true
+
+[[output]]
+text = '''Found 1 error in src/a.ts:3'''
+failed = true
+
+[[output]]
+text = ''' Test Files  1 failed | 2 passed (3)'''
+failed = true
+
+[[output]]
+text = '''test result: FAILED. 3 passed; 1 failed; 0 ignored'''
+failed = true
+
+[[output]]
+text = '''--- FAIL: TestA (0.00s)
+FAIL'''
+failed = true
+
+[[output]]
+text = '''✖ 3 problems (2 errors, 1 warning)'''
+failed = true
+
+[[output]]
+text = '''
+PASS src/form.test.js
+  ✓ returns 2 errors for an empty form (3 ms)
+  ✓ reports 1 failed upload to the user (1 ms)
+
+Tests:       2 passed, 2 total'''
+failed = false
+
+[[output]]
+text = '''
+  form
+    ✔ shows 3 errors when every field is blank
+
+  1 passing (4ms)'''
+failed = false

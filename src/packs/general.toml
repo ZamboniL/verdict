@@ -33,8 +33,11 @@ config = [
 common_names = ["main", "init", "run", "get", "set", "update", "test", "setup", "teardown", "call", "apply", "load", "save", "open", "close", "read", "write", "start", "stop", "handle", "process", "execute", "create", "delete", "render", "build", "parse"]
 
 [commands]
-# What a failed run prints, to catch one a pipe hid from the exit code.
-failure = ['(?m)^FAILED\b', '(?m)^FAIL\s', '\b[1-9]\d* (failed|failing|errors?)\b', '(?m)^error:', '(?m)^Error:']
+# What a failed run prints, to catch one a pipe hid from the exit code. A count
+# only counts where a summary puts it, ending its line or a list item ("1 failed,
+# 2 passed", "2 failing", "(2 errors, 1 warning)"), so a test named "returns 2
+# errors for an empty form" doesn't fail a passing run.
+failure = ['(?m)^FAILED\b', '(?m)^FAIL(\s|$)', '(?m)\b[1-9]\d* (failed|failing|errors?)[ \t]*([,;.|)]|$)', '\bFound [1-9]\d* errors?\b', '(?m)^error:', '(?m)^Error:']
 test = ["make test", "make check", "ctest", "dotnet test", "swift test", "zig build test", "mix test"]
 build = ["make", "cmake --build", "ninja", "dotnet build", "swift build", "zig build"]
 install = ["brew install", "apt install", "apt-get install", "dnf install", "pacman -s"]
