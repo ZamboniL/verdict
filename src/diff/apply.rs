@@ -210,6 +210,41 @@ mod tests {
     }
 
     #[test]
+    fn autocrlf_keeps_crlf_already_in_the_index() {
+        // Committed with CRLF before autocrlf was turned on: git keeps storing CRLF
+        // (it doesn't convert files whose index blob has CRs), so one edited line is
+        // one changed line.
+        let dir = testutil::repo("autocrlf-crlf-index");
+        std::fs::write(dir.join("t.txt"), crlf(OLD)).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        git(&dir, &["config", "core.autocrlf", "true"]);
+        std::fs::write(dir.join("t.txt"), crlf(NEW)).unwrap();
+
+        let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].line_stats(),
+            file(&crlf(OLD), &crlf(NEW)).line_stats()
+        );
+        for h in &mut files[0].hunks {
+            h.decision = Decision::Approve;
+        }
+        apply(&dir, &files).unwrap();
+        // What `git add` would store: CRLF kept.
+        assert_eq!(blob(&dir, "t.txt").unwrap(), crlf(NEW));
+        assert!(load(&dir, &git::Source::Worktree, None).unwrap().is_empty());
+        // The index copy the stored form came from is gone, and the index is as it was.
+        let left = std::fs::read_dir(dir.join(".git/verdict")).unwrap();
+        assert!(
+            left.flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with("index"))
+        );
+        assert!(git::run(&dir, &["diff", "--cached", "--quiet"]).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn eol_attribute_files_diff_and_approve_in_git_form() {
         let setup =
             |d: &Path| std::fs::write(d.join(".gitattributes"), "t.txt text eol=crlf\n").unwrap();
