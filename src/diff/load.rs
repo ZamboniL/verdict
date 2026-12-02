@@ -178,17 +178,16 @@ fn stored_forms(repo: &Path, paths: &[&str]) -> git::Result<HashMap<String, Vec<
     }
     let raw = git::hash_files(repo, paths, git::Hash::Raw)?;
     let stored = git::hash_files(repo, paths, git::Hash::Stored)?;
-    let converted: Vec<&str> = paths
+    // `Hash::Stored` has written the stored form of each file it converts.
+    let (converted, oids): (Vec<&str>, Vec<&str>) = paths
         .iter()
         .zip(raw.iter().zip(&stored))
         .filter(|(_, (r, s))| r != s)
-        .map(|(p, _)| *p)
-        .collect();
+        .map(|(p, (_, s))| (*p, s.as_str()))
+        .unzip();
     if converted.is_empty() {
         return Ok(HashMap::new());
     }
-    let oids = git::hash_files(repo, &converted, git::Hash::StoreObject)?;
-    let oids: Vec<&str> = oids.iter().map(String::as_str).collect();
     let blobs = git::blobs(repo, &oids)?;
     Ok(converted.into_iter().map(String::from).zip(blobs).collect())
 }
