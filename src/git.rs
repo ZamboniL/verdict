@@ -488,6 +488,27 @@ pub fn parse_range(repo: &Path, spec: &str) -> Result<Source> {
     })
 }
 
+/// A path git listed, as a string; `None`, with a warning on stderr (once per
+/// name), when it isn't valid UTF-8. verdict keeps paths as strings, and a lossy
+/// one would name neither the file on disk nor its entry in git.
+pub fn utf8_path(raw: &[u8]) -> Option<String> {
+    if let Ok(p) = std::str::from_utf8(raw) {
+        return Some(p.to_owned());
+    }
+    static WARNED: std::sync::Mutex<Option<std::collections::HashSet<Vec<u8>>>> =
+        std::sync::Mutex::new(None);
+    let mut warned = WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if warned.get_or_insert_default().insert(raw.to_owned()) {
+        eprintln!(
+            "verdict: skipping {}: file name isn't valid UTF-8",
+            String::from_utf8_lossy(raw)
+        );
+    }
+    None
+}
+
 /// Files that differ between the two sides of `source`, other than the working
 /// tree (see [`changed`]).
 pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
@@ -524,10 +545,10 @@ pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
             Some(b'M' | b'T') => Status::Modified,
             _ => continue,
         };
-        entries.push(Entry {
-            path: String::from_utf8_lossy(path).into_owned(),
-            status,
-        });
+        let Some(path) = utf8_path(path) else {
+            continue;
+        };
+        entries.push(Entry { path, status });
     }
     Ok(entries)
 }

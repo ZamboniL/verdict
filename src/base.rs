@@ -373,6 +373,9 @@ fn migrate(repo: &Path, head: &str) {
         let mut approved = BTreeMap::new();
         let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
         while let (Some(meta), Some(p)) = (fields.next(), fields.next()) {
+            let Some(p) = git::utf8_path(p) else {
+                continue;
+            };
             let meta = String::from_utf8_lossy(meta);
             let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
             let [_, new_mode, old_oid, new_oid, _] = f.as_slice() else {
@@ -380,7 +383,7 @@ fn migrate(repo: &Path, head: &str) {
             };
             let zero = |o: &str| o.bytes().all(|b| b == b'0');
             approved.insert(
-                String::from_utf8_lossy(p).into_owned(),
+                p,
                 Approval {
                     base: if zero(old_oid) {
                         String::new()
@@ -437,7 +440,9 @@ impl Base {
             let [old_mode, new_mode, old_oid, _, st] = f.as_slice() else {
                 continue;
             };
-            let path = String::from_utf8_lossy(path).into_owned();
+            let Some(path) = git::utf8_path(path) else {
+                continue;
+            };
             let status = match st.as_bytes().first() {
                 Some(b'A') => Status::Untracked,
                 Some(b'D') => Status::Deleted,
@@ -468,7 +473,9 @@ impl Base {
             &["ls-files", "-z", "--others", "--exclude-standard", "--"],
         )?;
         for p in out.split(|b| *b == 0).filter(|f| !f.is_empty()) {
-            let p = String::from_utf8_lossy(p).into_owned();
+            let Some(p) = git::utf8_path(p) else {
+                continue;
+            };
             // Taken out of git's index but still on disk: not deleted.
             let status = match found.get(&p) {
                 Some(Status::Deleted) => Status::Modified,
