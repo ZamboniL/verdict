@@ -139,9 +139,8 @@ fn run(repo: &Path, command: &str, cur: &Current) -> Option<(bool, String)> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .env("VERDICT_DISABLE", "1");
-    // Its own process group, so stopping it stops what the shell started too.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // The check stays in verdict's process group, so a Ctrl-C or hangup that
+    // ends verdict without dropping `Checks` ends the check too.
     let child = {
         let mut pid = cur.pid.lock().unwrap_or_else(|e| e.into_inner());
         if cur.stopped.load(Ordering::SeqCst) {
@@ -178,19 +177,38 @@ fn run(repo: &Path, command: &str, cur: &Current) -> Option<(bool, String)> {
     })
 }
 
-/// Stop the check running as process `pid` and everything it started: its process
-/// group on Unix, its process tree on Windows.
+/// Stop the check running as process `pid` and every process it started. On Unix
+/// each process is paused before its children are listed, so none can start
+/// another one in between, and then they're all sent `SIGTERM`. verdict's own
+/// process group is left alone: under the hook it can hold Claude Code too.
 fn kill(pid: u32) {
-    let mut cmd = if cfg!(windows) {
-        let mut c = std::process::Command::new("taskkill");
-        c.args(["/T", "/F", "/PID", &pid.to_string()]);
-        c
-    } else {
-        let mut c = std::process::Command::new("kill");
-        c.args(["-TERM", "--", &format!("-{pid}")]);
-        c
-    };
-    let _ = cmd
+    if cfg!(windows) {
+        quiet("taskkill", &["/T", "/F", "/PID", &pid.to_string()]);
+        return;
+    }
+    let mut all = Vec::new();
+    let mut todo = vec![pid.to_string()];
+    while let Some(p) = todo.pop() {
+        quiet("kill", &["-STOP", &p]);
+        let kids = std::process::Command::new("pgrep")
+            .args(["-P", &p])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        todo.extend(kids.split_whitespace().map(str::to_owned));
+        all.push(p);
+    }
+    let pids: Vec<&str> = all.iter().map(String::as_str).collect();
+    quiet("kill", &[&["-TERM", "--"], &pids[..]].concat());
+    quiet("kill", &[&["-CONT", "--"], &pids[..]].concat());
+}
+
+/// Run `program` with `args` and wait for it, ignoring its output and result.
+fn quiet(program: &str, args: &[&str]) {
+    let _ = std::process::Command::new(program)
+        .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -235,6 +253,55 @@ mod tests {
             !dir.join("late").exists(),
             "the check ran on after the review"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Run by `checks_die_with_verdict_on_ctrl_c` in a child process: start a
+    /// check in the folder it's given and wait to be killed.
+    #[test]
+    #[ignore = "a helper process for checks_die_with_verdict_on_ctrl_c"]
+    fn hold_a_running_check() {
+        let Some(dir) = std::env::var_os("VERDICT_TEST_CHECK_DIR") else {
+            return;
+        };
+        let _c = Checks::start(
+            Path::new(&dir),
+            &["touch started; sleep 1; touch late".into()],
+            || {},
+        );
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    }
+
+    /// A Ctrl-C in the terminal (SIGINT to verdict's process group) ends verdict
+    /// without dropping `Checks`, so it has to reach the check too.
+    #[test]
+    fn checks_die_with_verdict_on_ctrl_c() {
+        use std::os::unix::process::CommandExt;
+        let dir = crate::testutil::temp_dir("checks-sigint");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "checks::tests::hold_a_running_check",
+                "--exact",
+                "--ignored",
+            ])
+            .env("VERDICT_TEST_CHECK_DIR", &dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while !dir.join("started").exists() && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(dir.join("started").exists(), "the check didn't start");
+        let group = format!("-{}", child.id());
+        quiet("kill", &["-INT", "--", &group]);
+        let _ = child.wait();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let late = dir.join("late").exists();
+        quiet("kill", &["-KILL", "--", &group]);
+        assert!(!late, "the check ran on after verdict was interrupted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
