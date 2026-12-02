@@ -149,13 +149,24 @@ theme = "dark-plus"
 # File associations, like VS Code's "files.associations".
 # Keys are globs: a pattern without "/" matches the file name, otherwise the
 # repo-relative path ("**" crosses directories). Values are a language name or
-# alias (`verdict langs`) or an extension such as "ts".
+# alias (`verdict langs`) or an extension such as "ts". When several globs
+# match, the longest one wins.
 [languages]
 # "*.mdx" = "markdown"
 # "Justfile" = "make"
 # "*.conf" = "ini"
 # "docker/**/*.env" = "shellscript"
 "#;
+
+/// `[languages]` associations in the order [`Registry::lang_for`] tries them. As in
+/// VS Code, the longest matching glob wins, so `docker/**/*.env` beats `*.env`.
+/// Globs of equal length go in alphabetical order (TOML tables have no order).
+fn by_precedence(languages: BTreeMap<String, String>) -> Vec<(String, String)> {
+    let mut assoc: Vec<_> = languages.into_iter().collect();
+    // Stable sort: the BTreeMap order breaks ties.
+    assoc.sort_by_key(|(glob, _)| std::cmp::Reverse(glob.chars().count()));
+    assoc
+}
 
 /// A TextMate grammar the user added, with what an extension says about it.
 struct Source {
@@ -372,7 +383,7 @@ impl Registry {
             user_filenames: HashMap::new(),
             user_scopes: HashMap::new(),
             user_first_lines: Vec::new(),
-            assoc: cfg.languages.into_iter().collect(),
+            assoc: by_precedence(cfg.languages),
             warnings: Vec::new(),
         };
         for src in sources {
@@ -869,6 +880,22 @@ mod tests {
         );
         assert_eq!(hl[2][0].text, "if", "embedded JavaScript is tokenized");
         assert_eq!(hl[2][0].rgb, [0xff, 0, 0]);
+    }
+
+    #[test]
+    fn a_path_association_beats_a_file_name_one() {
+        let dir = crate::testutil::temp_dir("hl-assoc");
+        std::fs::write(
+            dir.join("config.toml"),
+            "[languages]\n\"docker/**/*.env\" = \"shellscript\"\n\"*.env\" = \"ini\"\n",
+        )
+        .unwrap();
+        let r = Registry::load_from(&dir);
+        assert_eq!(
+            r.lang_for("docker/a/x.env", None).as_deref(),
+            Some("shellscript")
+        );
+        assert_eq!(r.lang_for("x.env", None).as_deref(), Some("ini"));
     }
 
     #[test]
