@@ -142,11 +142,13 @@ impl TurnInfo {
         let Some(kind) = kind else {
             return Verify::Nothing;
         };
+        // The one that ran last, wherever it's listed: a sub-agent's checks are
+        // numbered by when they ran, between the main agent's.
         let last = self
             .commands
             .iter()
-            .rev()
-            .find(|c| c.kind == kind && c.ok.is_some())
+            .filter(|c| c.kind == kind && c.ok.is_some())
+            .max_by_key(|c| c.seq)
             .cloned()
             .expect("found above");
         if last.ok == Some(false) {
@@ -322,8 +324,8 @@ struct Reader<'a> {
     sub: Option<(usize, usize)>,
     /// tool_use id -> index into `info.commands`.
     pending: HashMap<String, usize>,
-    /// Sub-agent prompt -> its description and the number of the call that
-    /// started it, for the agents started this turn.
+    /// Agent tool_use id -> the sub-agent's description and the number of the
+    /// call that started it, for the agents started this turn.
     agents: HashMap<String, (String, usize)>,
 }
 
@@ -413,8 +415,8 @@ impl Reader<'_> {
                 .or(input["subagent_type"].as_str())
                 .unwrap_or("sub-agent")
                 .to_owned();
-            if let Some(p) = input["prompt"].as_str() {
-                self.agents.insert(p.trim().to_owned(), (desc.clone(), seq));
+            if let Some(id) = b["id"].as_str() {
+                self.agents.insert(id.to_owned(), (desc.clone(), seq));
             }
             self.info.subagents.push(desc);
         }
@@ -435,6 +437,112 @@ fn subagent_files(transcript: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// One sub-agent the main agent started, anywhere in the session.
+struct AgentCall {
+    /// The Agent call's tool_use id.
+    id: String,
+    prompt: String,
+    /// The sub-agent's id, from the call's result: its transcript is
+    /// `agent-<id>.jsonl`.
+    agent: Option<String>,
+}
+
+/// Every sub-agent the main agent started in the transcript, in order.
+fn agent_calls(lines: &[(usize, serde_json::Value)]) -> Vec<AgentCall> {
+    let mut calls: Vec<AgentCall> = Vec::new();
+    let mut by_id = HashMap::new();
+    for (_, v) in lines {
+        if v["isSidechain"].as_bool() == Some(true) {
+            continue;
+        }
+        for b in v["message"]["content"].as_array().into_iter().flatten() {
+            match b["type"].as_str() {
+                Some("tool_use") if AGENT_TOOLS.contains(&b["name"].as_str().unwrap_or("")) => {
+                    let Some(id) = b["id"].as_str() else {
+                        continue;
+                    };
+                    by_id.insert(id.to_owned(), calls.len());
+                    calls.push(AgentCall {
+                        id: id.to_owned(),
+                        prompt: b["input"]["prompt"]
+                            .as_str()
+                            .unwrap_or("")
+                            .trim()
+                            .to_owned(),
+                        agent: None,
+                    });
+                }
+                Some("tool_result") => {
+                    let call = b["tool_use_id"].as_str().and_then(|id| by_id.get(id));
+                    if let (Some(&i), Some(agent)) = (call, v["toolUseResult"]["agentId"].as_str())
+                    {
+                        calls[i].agent = Some(agent.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    calls
+}
+
+/// The session's sub-agent transcripts, each with the id of the Agent call that
+/// started it. A file is named after the sub-agent's id, which the call's result
+/// gives. A file no result names (an older Claude Code, a call with no result
+/// yet) goes to a call with the same prompt that has no named file: the last
+/// such file to the last such call, and so on back, so an earlier turn's
+/// sub-agent with the same prompt stays with its own call.
+fn subagents(transcript: &Path, calls: &[AgentCall]) -> Vec<(String, Vec<serde_json::Value>)> {
+    let named: HashMap<&str, &str> = calls
+        .iter()
+        .filter_map(|c| Some((c.agent.as_deref()?, c.id.as_str())))
+        .collect();
+    let mut out = Vec::new();
+    // Prompt -> (first timestamp, file, entries) of the files no result names.
+    type Unnamed = Vec<(String, PathBuf, Vec<serde_json::Value>)>;
+    let mut unnamed: BTreeMap<String, Unnamed> = BTreeMap::new();
+    for f in subagent_files(transcript) {
+        let Ok(t) = std::fs::read_to_string(&f) else {
+            continue;
+        };
+        let entries: Vec<serde_json::Value> = t
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let agent = f
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("agent-"));
+        if let Some(&id) = agent.and_then(|a| named.get(a)) {
+            out.push((id.to_owned(), entries));
+            continue;
+        }
+        let Some(task) = entries
+            .iter()
+            .find(|v| v["type"].as_str() == Some("user"))
+            .map(|v| prompt_text(v).trim().to_owned())
+        else {
+            continue;
+        };
+        let first = entries
+            .iter()
+            .find_map(|v| v["timestamp"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        unnamed.entry(task).or_default().push((first, f, entries));
+    }
+    for (prompt, mut files) in unnamed {
+        files.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        let free = calls
+            .iter()
+            .filter(|c| c.agent.is_none() && c.prompt == prompt);
+        for ((_, _, entries), c) in files.into_iter().rev().zip(free.rev()) {
+            out.push((c.id.clone(), entries));
+        }
+    }
+    out
+}
+
 /// Read the turn that starts at byte `from` of `transcript` (or, without it, at the
 /// last prompt) and ends at byte `to` (or the end). `None` when the transcript
 /// can't be read.
@@ -444,25 +552,30 @@ pub fn read(
     from: Option<u64>,
     to: Option<u64>,
 ) -> Option<TurnInfo> {
-    let mut text = std::fs::read_to_string(transcript).ok()?;
-    if let Some(n) = to.and_then(|n| usize::try_from(n).ok())
-        && n <= text.len()
-        && text.is_char_boundary(n)
-    {
-        text.truncate(n);
-    }
+    let text = std::fs::read_to_string(transcript).ok()?;
+    let end = match to.and_then(|n| usize::try_from(n).ok()) {
+        Some(n) if n <= text.len() && text.is_char_boundary(n) => n,
+        _ => text.len(),
+    };
     let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
-    let lines: Vec<(usize, serde_json::Value)> = {
+    // The whole transcript, which tells which sub-agent each Agent call started;
+    // the turn reads only the lines that end by `end`.
+    let (all, before_end) = {
         let mut at = 0;
         let mut v = Vec::new();
+        let mut n = 0;
         for line in text.split_inclusive('\n') {
             if let Ok(j) = serde_json::from_str::<serde_json::Value>(line.trim()) {
                 v.push((at, j));
+                if at + line.trim_end().len() <= end {
+                    n = v.len();
+                }
             }
             at += line.len();
         }
-        v
+        (v, n)
     };
+    let lines = &all[..before_end];
     let typed = |v: &serde_json::Value| {
         v["type"].as_str() == Some("user")
             && v["isSidechain"].as_bool() != Some(true)
@@ -471,7 +584,7 @@ pub fn read(
     };
     // Where the turn starts: the offset, or the last thing the user typed.
     let start = match from.and_then(|n| usize::try_from(n).ok()) {
-        Some(n) if n <= text.len() => n,
+        Some(n) if n <= end => n,
         _ => lines
             .iter()
             .rev()
@@ -503,22 +616,8 @@ pub fn read(
     // Sub-agents started this turn, from their own transcripts. Their tool calls
     // are placed right after the call that started them, in their own order.
     if !r.agents.is_empty() {
-        for f in subagent_files(transcript) {
-            let Ok(t) = std::fs::read_to_string(&f) else {
-                continue;
-            };
-            let entries: Vec<serde_json::Value> = t
-                .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .collect();
-            let Some(task) = entries
-                .iter()
-                .find(|v| v["type"].as_str() == Some("user"))
-                .map(|v| prompt_text(v).trim().to_owned())
-            else {
-                continue;
-            };
-            let Some((desc, started)) = r.agents.get(&task).cloned() else {
+        for (id, entries) in subagents(transcript, &agent_calls(&all)) {
+            let Some((desc, started)) = r.agents.get(&id).cloned() else {
                 continue;
             };
             r.sub = Some((started, started));
@@ -528,6 +627,8 @@ pub fn read(
             r.sub = None;
         }
     }
+    // In the order they ran, sub-agents' among the main agent's.
+    r.info.commands.sort_by_key(|c| c.seq);
     Some(r.info)
 }
 
@@ -814,7 +915,164 @@ mod tests {
             t.subagent_authors("b.rs").as_deref(),
             Some("Port the parser")
         );
-        assert_eq!(t.commands[1].by.as_deref(), Some("Port the parser"));
+        // Listed in the order they ran: the sub-agent's test before the main agent's.
+        assert_eq!(t.commands[0].by.as_deref(), Some("Port the parser"));
+        assert_eq!(t.commands[1].by, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The check that ran last decides, wherever its line sits in the list: a
+    /// sub-agent's failing test is overtaken by the main agent's passing one.
+    #[test]
+    fn last_check_is_the_latest_run_not_the_last_listed() {
+        let dir = testutil::temp_dir("turn-sub-order");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+        let a = repo
+            .join("a.rs")
+            .display()
+            .to_string()
+            .replace('\\', "\\\\");
+        let f = repo.join("s.jsonl");
+        std::fs::write(
+            &f,
+            [
+                user(r#""fix it""#),
+                tool(
+                    "1",
+                    "Agent",
+                    r#"{"description":"impl","prompt":"implement it"}"#,
+                ),
+                tool("2", "Bash", r#"{"command":"cargo test"}"#),
+                result("2", false, "test result: ok. 3 passed; 0 failed"),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let sub = repo.join("s").join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("agent-x.jsonl"),
+            [
+                user(r#""implement it""#),
+                tool("9", "Write", &format!(r#"{{"file_path":"{a}"}}"#)),
+                tool("10", "Bash", r#"{"command":"cargo test"}"#),
+                result("10", true, "test result: FAILED. 2 passed; 1 failed"),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let t = read(&f, &repo, None, None).unwrap();
+        assert!(
+            matches!(t.verify(), Verify::Passed { tests: true, .. }),
+            "{:?}",
+            t.verify()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sub-agent transcript left from an earlier turn isn't read into this turn
+    /// because this turn's sub-agent was given the same prompt.
+    #[test]
+    fn earlier_turns_subagent_with_same_prompt_is_not_counted() {
+        let dir = testutil::temp_dir("turn-sub-old");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+        let path = |n: &str| repo.join(n).display().to_string().replace('\\', "\\\\");
+        let (a, b) = (path("a.rs"), path("b.rs"));
+        let f = repo.join("s.jsonl");
+        let mut lines = vec![
+            user(r#""first""#),
+            tool(
+                "1",
+                "Agent",
+                r#"{"description":"fixer one","prompt":"Fix the failing tests"}"#,
+            ),
+        ];
+        std::fs::write(&f, lines.join("\n") + "\n").unwrap();
+        let from = std::fs::metadata(&f).unwrap().len();
+        lines.extend([
+            user(r#""second""#),
+            tool(
+                "2",
+                "Agent",
+                r#"{"description":"fixer two","prompt":"Fix the failing tests"}"#,
+            ),
+        ]);
+        std::fs::write(&f, lines.join("\n")).unwrap();
+        let sub = repo.join("s").join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            sub.join("agent-1.jsonl"),
+            [
+                user(r#""Fix the failing tests""#),
+                tool("9", "Write", &format!(r#"{{"file_path":"{a}"}}"#)),
+                tool("10", "Bash", r#"{"command":"cargo test"}"#),
+                result("10", true, "test result: FAILED. 2 passed; 1 failed"),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            sub.join("agent-2.jsonl"),
+            [
+                user(r#""Fix the failing tests""#),
+                tool("19", "Write", &format!(r#"{{"file_path":"{b}"}}"#)),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        for from in [Some(from), None] {
+            let t = read(&f, &repo, from, None).unwrap();
+            assert!(!t.authors.contains_key("a.rs"), "{from:?}: {t:?}");
+            assert!(t.commands.is_empty(), "{from:?}: {t:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each Agent call's result names its sub-agent, whose transcript is
+    /// `agent-<id>.jsonl`: that link wins over the order of same-prompt files.
+    #[test]
+    fn subagent_is_found_by_the_id_its_call_returned() {
+        let dir = testutil::temp_dir("turn-sub-id");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+        let path = |n: &str| repo.join(n).display().to_string().replace('\\', "\\\\");
+        let (a, b) = (path("a.rs"), path("b.rs"));
+        let started = |id: &str, agent: &str| {
+            format!(
+                r#"{{"type":"user","toolUseResult":{{"agentId":"{agent}"}},"message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"launched"}}]}}}}"#
+            )
+        };
+        let agent = r#"{"description":"fixer","prompt":"Fix it"}"#;
+        let f = repo.join("s.jsonl");
+        std::fs::write(
+            &f,
+            [
+                user(r#""first""#),
+                tool("1", "Agent", agent),
+                started("1", "old"),
+                user(r#""second""#),
+                tool("2", "Agent", agent),
+                started("2", "new"),
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        let sub = repo.join("s").join("subagents");
+        std::fs::create_dir_all(&sub).unwrap();
+        // By name alone, `new` sorts first and would be taken for the older call.
+        for (name, file) in [("old", &a), ("new", &b)] {
+            std::fs::write(
+                sub.join(format!("agent-{name}.jsonl")),
+                [
+                    user(r#""Fix it""#),
+                    tool("9", "Write", &format!(r#"{{"file_path":"{file}"}}"#)),
+                ]
+                .join("\n"),
+            )
+            .unwrap();
+        }
+        let t = read(&f, &repo, None, None).unwrap();
+        assert!(!t.authors.contains_key("a.rs"), "{t:?}");
+        assert_eq!(t.subagent_authors("b.rs").as_deref(), Some("fixer"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
