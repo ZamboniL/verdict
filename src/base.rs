@@ -82,9 +82,11 @@ fn file(repo: &Path, name: &str) -> git::Result<PathBuf> {
         .ok_or_else(|| git::Error::Invalid("not a git repository".into()))
 }
 
-fn read<T: for<'de> Deserialize<'de> + Default>(repo: &Path, name: &str) -> Option<T> {
+/// The file's contents, or `None` when it's missing or doesn't parse, so a corrupt
+/// file is handled like a missing one rather than read as the default.
+fn read<T: for<'de> Deserialize<'de>>(repo: &Path, name: &str) -> Option<T> {
     let text = std::fs::read_to_string(file(repo, name).ok()?).ok()?;
-    Some(serde_json::from_str(&text).unwrap_or_default())
+    serde_json::from_str(&text).ok()
 }
 
 fn write<T: Serialize>(repo: &Path, name: &str, value: &T) -> git::Result<()> {
@@ -589,6 +591,21 @@ pub(crate) mod tests {
     fn commit(dir: &Path, msg: &str) {
         git(dir, &["add", "-A"]);
         git(dir, &["commit", "-qm", msg]);
+    }
+
+    #[test]
+    fn unreadable_base_json_is_treated_as_missing() {
+        let dir = testutil::repo("base-unreadable");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        assert!(changed(&dir).is_empty());
+        git(&dir, &["checkout", "-q", "--detach"]);
+        std::fs::write(store::dir(&dir).unwrap().join("base.json"), "").unwrap();
+        // Nothing changed since HEAD: an unreadable base.json mustn't make the empty
+        // tree the base and show every file as added.
+        assert!(changed(&dir).is_empty(), "{:?}", changed(&dir));
+        assert_eq!(load(&dir).unwrap().commit, head(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
