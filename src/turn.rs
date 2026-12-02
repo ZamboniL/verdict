@@ -665,6 +665,13 @@ mod tests {
         assert!(!shows_failure("Finished dev profile, 0 errors"));
     }
 
+    /// A passing run whose test names mention errors still passed.
+    #[test]
+    fn passing_run_naming_errors_in_a_test_title_passes() {
+        let out = "PASS src/form.test.js\n  \u{2713} returns 2 errors for an empty form (3 ms)\n\nTests:       2 passed, 2 total";
+        assert!(!shows_failure(out));
+    }
+
     #[test]
     fn classifies_commands() {
         assert_eq!(classify("cargo test --all"), CmdKind::Test);

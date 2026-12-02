@@ -61,7 +61,9 @@ cargo test 2>&1 | verdict pack output
 ```
 
 `verdict pack output` reads a check's output on stdin and prints `failed` or
-`passed`, from the packs' failure patterns.
+`passed`, from the packs' failure patterns. It skips lines that start with a
+pass mark (`✓`, `✔` or `√`), because jest and mocha print those before a passing
+test's name, and a name like "returns 2 errors" says nothing about the run.
 
 ## Add a language pack
 
