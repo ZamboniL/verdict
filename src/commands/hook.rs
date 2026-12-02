@@ -170,7 +170,7 @@ impl<'a> Hook<'a> {
             .as_str()
             .filter(|m| !m.trim().is_empty())
             .map(String::from)
-            .or_else(|| session::last_reply(self.transcript_path()?));
+            .or_else(|| session::last_reply(self.transcript_path()?, None));
         review.turn = self
             .transcript_path()
             .and_then(|t| turn::read(t, repo, turn.transcript_at, turn_to));

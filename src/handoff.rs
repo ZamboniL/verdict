@@ -73,9 +73,10 @@ impl Owner {
         }
     }
 
-    /// The agent's last reply, for the reviewer to read.
+    /// The agent's last reply in the turn that made the changes (up to `turn_to`),
+    /// for the reviewer to read.
     pub fn last_reply(&self) -> Option<String> {
-        session::last_reply(Path::new(self.transcript.as_deref()?))
+        session::last_reply(Path::new(self.transcript.as_deref()?), self.turn_to)
     }
 
     /// Record `files` as left in `snap`: the content each is in now, or forgotten

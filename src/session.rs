@@ -255,10 +255,17 @@ pub fn repo_path(repo: &Path, path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// The agent's final reply this turn: its text after the last tool call. `None` if
-/// the transcript can't be read or the turn has no text.
-pub fn last_reply(transcript: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(transcript).ok()?;
+/// The agent's final reply this turn: its text after the last tool call, reading
+/// the transcript up to byte `to` (or the end). `None` if the transcript can't be
+/// read or the turn has no text.
+pub fn last_reply(transcript: &Path, to: Option<u64>) -> Option<String> {
+    let mut text = std::fs::read_to_string(transcript).ok()?;
+    if let Some(n) = to.and_then(|n| usize::try_from(n).ok())
+        && n <= text.len()
+        && text.is_char_boundary(n)
+    {
+        text.truncate(n);
+    }
     let mut reply: Vec<String> = Vec::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -382,8 +389,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            last_reply(&f).as_deref(),
+            last_reply(&f, None).as_deref(),
             Some("Fixed the refill.\n\nLeft a println for now.")
+        );
+        // Read up to a byte offset: the reply of the turn that ends there, not a
+        // later one.
+        let first = user(r#""first""#).len() + 1 + text("old turn").len() + 1;
+        assert_eq!(
+            last_reply(&f, Some(first as u64)).as_deref(),
+            Some("old turn")
         );
         // A turn that ends on a tool call has no reply yet.
         std::fs::write(
@@ -391,7 +405,7 @@ mod tests {
             [user(r#""go""#), text("On it."), tool.to_owned()].join("\n"),
         )
         .unwrap();
-        assert_eq!(last_reply(&f), None);
+        assert_eq!(last_reply(&f, None), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
