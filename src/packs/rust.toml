@@ -34,7 +34,7 @@ code_like = [
   '^\s*(let|const|static|fn|pub|if|else|for|while|loop|match|impl|struct|enum|trait|mod|return)\b.*[;{:)]\s*$',
   '^\s*use\s+[\w:{}, *]+;\s*$',
   '^\s*return\s+[\w.()\[\]]+\s*;?\s*$',
-  '^\s*[\w.\[\]]+(::\w+)*\s*!?\(.*\)\s*[;{]?\s*$',
+  '^\s*[\w.\[\]]+(::\w+)*!?\(.*\)\s*[;{]?\s*$',
   '^\s*[\w.\[\]]+\s*[+\-*/]?=\s*([^=\s].*;|[^=\s]\S*|[^=\s].*[)\]}])\s*$',
   '^\s*[{}]\s*$',
 ]

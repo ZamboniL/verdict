@@ -22,7 +22,7 @@ common_names = ["toString", "equals", "hashCode", "compareTo", "close", "run", "
 # After a comment marker: what reads as code rather than prose.
 code_like = [
   '^\s*(public|private|protected|static|final|if|else|for|while|switch|return|class|interface|new|throw|try|catch|import|package)\b.*[;{)]\s*$',
-  '^\s*[\w.\[\]]+\s*\(.*\)\s*[;{]?\s*$',
+  '^\s*[\w.\[\]]+\(.*\)\s*[;{]?\s*$',
   '^\s*([\w<>\[\],.]+\s+)?[\w.\[\]]+\s*[+\-*/]?=\s*[^=\s].*;\s*$',
   '^\s*[{}]\s*$',
 ]

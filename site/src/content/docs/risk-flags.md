@@ -37,7 +37,7 @@ Cargo.toml	dependency
 | `large_deletion` | large deletion | medium | a hunk removes at least 30 lines and adds fewer than a third as many |
 | `todo` | TODO left | low | an added comment has a `TODO`, `FIXME`, `XXX` or `HACK` marker |
 | `debug` | debug output | low | an added line prints debug output (`dbg!`, `console.log`, `var_dump`, ...) |
-| `commented_out` | commented-out code | low | an added comment reads as code |
+| `commented_out` | commented-out code | low | an added comment reads as code, such as `// foo(bar);` or `// let x = 1;`. A call needs its `(` right after the name, so `// Deprecated (use bar instead)` reads as prose. |
 
 Debug output and escape hatches in test files don't raise flags.
 

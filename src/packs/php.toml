@@ -34,7 +34,7 @@ common_names = ["__construct", "__destruct", "__get", "__set", "__call", "__invo
 # After a comment marker: what reads as code rather than prose.
 code_like = [
   '^\s*(function|if|else|elseif|foreach|for|while|switch|return|echo|use|namespace|class|public|private|protected|static|throw|try|catch|new)\b.*[;{:)]\s*$',
-  '^\s*[\w$\\]+((->|::)\w+)*\s*\(.*\)\s*;?\s*$',
+  '^\s*[\w$\\]+((->|::)\w+)*\(.*\)\s*;?\s*$',
   '''^\s*\$[\w\[\]'"$]+((->|::)\w+)*\s*([.+\-*/]|\?\?)?=\s*[^=\s].*;\s*$''',
   '^\s*return\s+[\w$()\[\]>:-]+\s*;\s*$',
   '^\s*[{}]\s*$',

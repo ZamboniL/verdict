@@ -421,3 +421,19 @@ failed = true
 [[output]]
 text = '''test result: ok. 3 passed; 0 failed'''
 failed = false
+
+[[case]]
+name = "prose comment ending in a parenthesis"
+path = "src/a.rs"
+new = '''
+// Deprecated (use bar instead)
+'''
+flags = []
+
+[[case]]
+name = "commented-out macro call"
+path = "src/a.rs"
+new = '''
+// println!("x");
+'''
+flags = ["commented_out"]

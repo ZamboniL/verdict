@@ -558,3 +558,11 @@ new = '''
 API_KEY = "sk_live_51HxQe2LkT9vYwq8ZpR3mN7bVcX4dF6gH"
 '''
 flags = []
+
+[[case]]
+name = "prose comment ending in a parenthesis"
+path = "app/a.py"
+new = '''
+# Deprecated (use bar instead)
+'''
+flags = []
