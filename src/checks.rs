@@ -5,7 +5,8 @@
 //! in the review and added to the feedback.
 
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 /// Where a check is: still running, or done with its result and output.
@@ -29,11 +30,35 @@ impl Check {
     }
 }
 
-/// The checks of one review and where their results come in.
+/// The checks of one review and where their results come in. Dropping it, when
+/// the review ends, stops the check still running and skips the rest.
 #[derive(Default)]
 pub struct Checks {
     pub list: Vec<Check>,
     rx: Option<mpsc::Receiver<(usize, bool, String, f32)>>,
+    current: Option<Arc<Current>>,
+}
+
+/// The process of the check running now, shared with the thread that runs them so
+/// the review can stop it.
+#[derive(Default)]
+struct Current {
+    /// Set once the review ended: no further check starts.
+    stopped: AtomicBool,
+    /// The id of the running check's process, while it runs.
+    pid: Mutex<Option<u32>>,
+}
+
+impl Drop for Checks {
+    fn drop(&mut self) {
+        let Some(cur) = &self.current else { return };
+        cur.stopped.store(true, Ordering::SeqCst);
+        // Held while killing, so the thread can't start the next check meanwhile.
+        let pid = cur.pid.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pid) = *pid {
+            kill(pid);
+        }
+    }
 }
 
 impl Checks {
@@ -46,10 +71,14 @@ impl Checks {
         let (tx, rx) = mpsc::channel();
         let repo = repo.to_path_buf();
         let cmds = commands.to_vec();
+        let current = Arc::new(Current::default());
+        let cur = current.clone();
         std::thread::spawn(move || {
             for (i, c) in cmds.iter().enumerate() {
                 let t = Instant::now();
-                let (ok, out) = run(&repo, c);
+                let Some((ok, out)) = run(&repo, c, &cur) else {
+                    return;
+                };
                 if tx.send((i, ok, out, t.elapsed().as_secs_f32())).is_err() {
                     return;
                 }
@@ -65,6 +94,7 @@ impl Checks {
                 })
                 .collect(),
             rx: Some(rx),
+            current: Some(current),
         }
     }
 
@@ -93,8 +123,8 @@ impl Checks {
 }
 
 /// Run `command` in a shell at `repo`; whether it passed, and the end of what it
-/// printed.
-fn run(repo: &Path, command: &str) -> (bool, String) {
+/// printed. `None` when the review ended before or while it ran.
+fn run(repo: &Path, command: &str, cur: &Current) -> Option<(bool, String)> {
     let mut cmd = if cfg!(windows) {
         let mut c = std::process::Command::new("cmd");
         c.args(["/C", command]);
@@ -106,8 +136,30 @@ fn run(repo: &Path, command: &str) -> (bool, String) {
     };
     cmd.current_dir(repo)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .env("VERDICT_DISABLE", "1");
-    match cmd.output() {
+    // The check stays in verdict's process group, so a Ctrl-C or hangup that
+    // ends verdict without dropping `Checks` ends the check too.
+    let child = {
+        let mut pid = cur.pid.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.stopped.load(Ordering::SeqCst) {
+            return None;
+        }
+        match cmd.spawn() {
+            Ok(c) => {
+                *pid = Some(c.id());
+                c
+            }
+            Err(e) => return Some((false, format!("could not run it: {e}"))),
+        }
+    };
+    let res = child.wait_with_output();
+    *cur.pid.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if cur.stopped.load(Ordering::SeqCst) {
+        return None;
+    }
+    Some(match res {
         Ok(o) => {
             let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
             let err = String::from_utf8_lossy(&o.stderr);
@@ -122,7 +174,45 @@ fn run(repo: &Path, command: &str) -> (bool, String) {
             (o.status.success(), tail)
         }
         Err(e) => (false, format!("could not run it: {e}")),
+    })
+}
+
+/// Stop the check running as process `pid` and every process it started. On Unix
+/// each process is paused before its children are listed, so none can start
+/// another one in between, and then they're all sent `SIGTERM`. verdict's own
+/// process group is left alone: under the hook it can hold Claude Code too.
+fn kill(pid: u32) {
+    if cfg!(windows) {
+        quiet("taskkill", &["/T", "/F", "/PID", &pid.to_string()]);
+        return;
     }
+    let mut all = Vec::new();
+    let mut todo = vec![pid.to_string()];
+    while let Some(p) = todo.pop() {
+        quiet("kill", &["-STOP", &p]);
+        let kids = std::process::Command::new("pgrep")
+            .args(["-P", &p])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        todo.extend(kids.split_whitespace().map(str::to_owned));
+        all.push(p);
+    }
+    let pids: Vec<&str> = all.iter().map(String::as_str).collect();
+    quiet("kill", &[&["-TERM", "--"], &pids[..]].concat());
+    quiet("kill", &[&["-CONT", "--"], &pids[..]].concat());
+}
+
+/// Run `program` with `args` and wait for it, ignoring its output and result.
+fn quiet(program: &str, args: &[&str]) {
+    let _ = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 // The test runs shell commands, so it's Unix only.
@@ -147,6 +237,71 @@ mod tests {
         assert!(matches!(&c.list[0].state, State::Done { ok: true, output, .. } if output == "hi"));
         assert!(c.list[1].failed());
         assert_eq!(c.failed().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When the review ends (its `Checks` dropped), a check still running is
+    /// stopped: it doesn't go on working in the repository after verdict closes.
+    #[test]
+    fn checks_stop_when_the_review_ends() {
+        let dir = crate::testutil::temp_dir("checks-stop");
+        let c = Checks::start(&dir, &["sleep 1; touch late".into()], || {});
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(c);
+        std::thread::sleep(std::time::Duration::from_millis(1800));
+        assert!(
+            !dir.join("late").exists(),
+            "the check ran on after the review"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Run by `checks_die_with_verdict_on_ctrl_c` in a child process: start a
+    /// check in the folder it's given and wait to be killed.
+    #[test]
+    #[ignore = "a helper process for checks_die_with_verdict_on_ctrl_c"]
+    fn hold_a_running_check() {
+        let Some(dir) = std::env::var_os("VERDICT_TEST_CHECK_DIR") else {
+            return;
+        };
+        let _c = Checks::start(
+            Path::new(&dir),
+            &["touch started; sleep 1; touch late".into()],
+            || {},
+        );
+        std::thread::sleep(std::time::Duration::from_secs(10));
+    }
+
+    /// A Ctrl-C in the terminal (SIGINT to verdict's process group) ends verdict
+    /// without dropping `Checks`, so it has to reach the check too.
+    #[test]
+    fn checks_die_with_verdict_on_ctrl_c() {
+        use std::os::unix::process::CommandExt;
+        let dir = crate::testutil::temp_dir("checks-sigint");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "checks::tests::hold_a_running_check",
+                "--exact",
+                "--ignored",
+            ])
+            .env("VERDICT_TEST_CHECK_DIR", &dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while !dir.join("started").exists() && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(dir.join("started").exists(), "the check didn't start");
+        let group = format!("-{}", child.id());
+        quiet("kill", &["-INT", "--", &group]);
+        let _ = child.wait();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let late = dir.join("late").exists();
+        quiet("kill", &["-KILL", "--", &group]);
+        assert!(!late, "the check ran on after verdict was interrupted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

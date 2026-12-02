@@ -178,17 +178,16 @@ fn stored_forms(repo: &Path, paths: &[&str]) -> git::Result<HashMap<String, Vec<
     }
     let raw = git::hash_files(repo, paths, git::Hash::Raw)?;
     let stored = git::hash_files(repo, paths, git::Hash::Stored)?;
-    let converted: Vec<&str> = paths
+    // `Hash::Stored` has written the stored form of each file it converts.
+    let (converted, oids): (Vec<&str>, Vec<&str>) = paths
         .iter()
         .zip(raw.iter().zip(&stored))
         .filter(|(_, (r, s))| r != s)
-        .map(|(p, _)| *p)
-        .collect();
+        .map(|(p, (_, s))| (*p, s.as_str()))
+        .unzip();
     if converted.is_empty() {
         return Ok(HashMap::new());
     }
-    let oids = git::hash_files(repo, &converted, git::Hash::StoreObject)?;
-    let oids: Vec<&str> = oids.iter().map(String::as_str).collect();
     let blobs = git::blobs(repo, &oids)?;
     Ok(converted.into_iter().map(String::from).zip(blobs).collect())
 }
@@ -332,21 +331,25 @@ pub(super) fn build(v: Versions) -> Option<FileDiff> {
     };
     f.hunks.extend(mode_hunk);
     if binary {
-        f.hunks.push(Hunk::placeholder(
-            BINARY,
-            format!(
-                "binary content: {} bytes -> {} bytes",
-                f.old_bytes.len(),
-                f.new_bytes.len()
-            ),
-        ));
-        return Some(f);
+        // Only a content change gets the placeholder: a binary file that was just
+        // moved or chmodded is handled below like an unchanged text file.
+        if f.old_bytes != f.new_bytes {
+            f.hunks.push(Hunk::placeholder(
+                BINARY,
+                format!(
+                    "binary content: {} bytes -> {} bytes",
+                    f.old_bytes.len(),
+                    f.new_bytes.len()
+                ),
+            ));
+        }
+    } else {
+        // Not binary, so both sides are UTF-8.
+        let text = |b: &[u8]| split_lines(std::str::from_utf8(b).unwrap_or_default());
+        f.old = text(&f.old_bytes);
+        f.new = text(&f.new_bytes);
+        f.hunks.extend(compute_hunks(&f.old, &f.new));
     }
-    // Not binary, so both sides are UTF-8.
-    let text = |b: &[u8]| split_lines(std::str::from_utf8(b).unwrap_or_default());
-    f.old = text(&f.old_bytes);
-    f.new = text(&f.new_bytes);
-    f.hunks.extend(compute_hunks(&f.old, &f.new));
     if f.hunks.is_empty() {
         // One hunk stands for a change with no lines to show, to approve or reject.
         let (header, text) = match (&f.old_path, f.status, f.new_exists) {
@@ -462,6 +465,70 @@ mod tests {
             blob(&dir, "sub/new.txt").unwrap(),
             BODY.replace("four", "FOUR")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unchanged_binary_gets_no_content_hunk() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = testutil::repo("binary-unchanged");
+        std::fs::write(dir.join("img.bin"), b"a\0b").unwrap();
+        std::fs::write(dir.join("b.bin"), b"x\0y").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        // Made executable, content untouched; and moved, content untouched.
+        let p = dir.join("img.bin");
+        let mut perm = std::fs::metadata(&p).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&p, perm).unwrap();
+        std::fs::rename(dir.join("b.bin"), dir.join("c.bin")).unwrap();
+
+        let files = load(&dir, &git::Source::Worktree, None).unwrap();
+        let headers = |path: &str| -> Vec<String> {
+            let f = files.iter().find(|f| f.path == path).unwrap();
+            f.hunks.iter().map(|h| h.header.clone()).collect()
+        };
+        assert_eq!(headers("img.bin"), [MODE_CHANGED]);
+        assert_eq!(headers("c.bin"), ["renamed, content unchanged"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Linux file systems allow file names that aren't UTF-8; others don't.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_utf8_file_names_dont_break_the_review() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = testutil::repo("non-utf8-names");
+        let bad = dir.join(OsStr::from_bytes(b"bad\xff.txt"));
+        std::fs::write(&bad, "one\n").unwrap();
+        std::fs::write(dir.join("ok.txt"), "ok\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        // A tracked file with such a name, edited, plus a normal edit.
+        std::fs::write(&bad, "two\n").unwrap();
+        std::fs::write(dir.join("ok.txt"), "OK\n").unwrap();
+        let files = load(&dir, &git::Source::Worktree, None);
+        let files = files.expect("the review still opens");
+        assert!(files.iter().any(|f| f.path == "ok.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A new file with such a name isn't shown as a deleted empty file.
+        let dir = testutil::repo("non-utf8-new");
+        std::fs::write(dir.join("ok.txt"), "ok\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join(OsStr::from_bytes(b"new\xfe.txt")), "hello\n").unwrap();
+        let files = load(&dir, &git::Source::Worktree, None).unwrap();
+        for f in &files {
+            let headers: Vec<&str> = f.hunks.iter().map(|h| h.header.as_str()).collect();
+            assert!(
+                !headers.contains(&"deleted empty file"),
+                "{}: {headers:?}",
+                f.path
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

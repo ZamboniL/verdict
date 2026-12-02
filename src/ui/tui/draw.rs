@@ -13,6 +13,7 @@ use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 impl App {
     pub(super) fn draw(&mut self, f: &mut Frame) {
@@ -256,16 +257,30 @@ impl App {
     /// The text box being typed in, after its prompt, with the cursor in it.
     fn text_box(&self, f: &mut Frame, area: Rect, inp: &Input) {
         let prompt = self.prompt(inp.target);
-        let pw = cells(prompt.chars().count()).saturating_add(1);
-        // Newlines show as ↵; scroll sideways to keep the cursor in view.
+        let pw = cells(prompt.width()).saturating_add(1);
+        // Newlines show as ↵; scroll sideways to keep the cursor in view. All of
+        // it is measured in terminal cells, as wide characters take two.
         let shown: Vec<char> = inp
             .buf
             .iter()
             .map(|&c| if c == '\n' { '↵' } else { c })
             .collect();
+        let cw = |c: &char| c.width().unwrap_or(0);
         let room = area.width.saturating_sub(pw + 1).max(1) as usize;
-        let start = inp.cur.saturating_sub(room);
-        let text: String = shown[start..].iter().take(room).collect();
+        let mut start = inp.cur;
+        let mut before = 0;
+        while start > 0 && before + cw(&shown[start - 1]) <= room {
+            start -= 1;
+            before += cw(&shown[start]);
+        }
+        let mut used = 0;
+        let text: String = shown[start..]
+            .iter()
+            .take_while(|c| {
+                used += cw(c);
+                used <= room
+            })
+            .collect();
         f.render_widget(
             Line::from(vec![
                 Span::styled(
@@ -277,10 +292,7 @@ impl App {
             area,
         );
         f.set_cursor_position(Position {
-            x: area
-                .x
-                .saturating_add(pw)
-                .saturating_add(cells(inp.cur - start)),
+            x: area.x.saturating_add(pw).saturating_add(cells(before)),
             y: area.y,
         });
     }
@@ -517,5 +529,50 @@ mod tests {
     fn truncate_keeps_the_tail() {
         assert_eq!(truncate_left("src/deep/file.rs", 8), "…file.rs");
         assert_eq!(truncate_left("a.rs", 8), "a.rs");
+    }
+
+    /// Wide characters: the end of the text, where you type, stays in view and the
+    /// cursor sits right after the last character.
+    #[test]
+    fn text_box_keeps_wide_text_in_view() {
+        use crate::git::Source;
+        use crate::review::Review;
+        use ratatui::Terminal;
+        use ratatui::backend::{Backend, TestBackend};
+        let dir = crate::testutil::temp_dir("tui-textbox");
+        let mut r = Review::new(Vec::new(), false, Source::Worktree);
+        let (drafts, _) = crate::draft::Drafts::open(&dir, &mut r);
+        let buf: Vec<char> = format!("{}終", "あ".repeat(61)).chars().collect();
+        let inp = Input {
+            target: Target::General,
+            cur: buf.len(),
+            buf,
+            reason: None,
+        };
+        let app = App {
+            repo: dir,
+            r,
+            mode: Mode::Manual,
+            state: State::Normal,
+            scroll: 0,
+            hscroll: 0,
+            flash: None,
+            hl_rx: std::sync::mpsc::channel().1,
+            result: None,
+            quit: false,
+            main_area: Rect::default(),
+            list_area: Rect::default(),
+            visible: Vec::new(),
+            list_top: 0,
+            drafts,
+        };
+        let mut term = Terminal::new(TestBackend::new(60, 1)).unwrap();
+        term.draw(|f| app.text_box(f, Rect::new(0, 0, 60, 1), &inp))
+            .unwrap();
+        let shown = term.backend().buffer().clone();
+        let end = (0..60u16).find(|&x| shown[(x, 0)].symbol() == "終");
+        let cursor = term.backend_mut().get_cursor_position().unwrap();
+        assert!(end.is_some(), "last character not shown: {shown:?}");
+        assert_eq!(cursor.x, end.unwrap() + 2);
     }
 }

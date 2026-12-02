@@ -24,6 +24,8 @@ similar = "3.2.1"
 toml = "1.2.3"
 # Already built by eframe; edits config.toml in place for `verdict configure`.
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
+# Already built by ratatui; measures text in terminal cells for the terminal interface.
+unicode-width = { version = "0.2", optional = true }
 winit = { version = "0.30", default-features = false, features = ["x11"], optional = true }
 
 [features]
@@ -31,7 +33,7 @@ default = ["gui", "tui"]
 # The native egui window.
 gui = ["dep:eframe", "dep:winit", "dep:png"]
 # The terminal interface.
-tui = ["dep:ratatui", "dep:crossterm"]
+tui = ["dep:ratatui", "dep:crossterm", "dep:unicode-width"]
 
 [profile.release]
 opt-level = 3

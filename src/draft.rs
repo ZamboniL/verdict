@@ -13,7 +13,7 @@ use crate::git::Source;
 use crate::review::Review;
 use crate::store;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Entries older than this are dropped the next time a draft is saved.
@@ -217,6 +217,7 @@ pub fn peek(repo: &Path) -> Vec<Peek> {
         keys: Vec::new(),
         review: String::new(),
         last: None,
+        superseded: Vec::new(),
     };
     let store = d.load();
     let mut files: Vec<&FileDraft> = store.files.values().collect();
@@ -267,7 +268,14 @@ pub fn peek(repo: &Path) -> Vec<Peek> {
             }
         }
     }
-    out
+    // A reload saves what it carried under the new keys too: list it once.
+    let mut unique: Vec<Peek> = Vec::with_capacity(out.len());
+    for p in out {
+        if !unique.contains(&p) {
+            unique.push(p);
+        }
+    }
+    unique
 }
 
 /// The draft of one open review.
@@ -280,23 +288,22 @@ pub struct Drafts {
     review: String,
     /// What was last written for this review, to skip saves that change nothing.
     last: Option<String>,
+    /// File and general-message keys this review had before a reload, forgotten
+    /// with the current ones when it's discarded.
+    superseded: Vec<String>,
 }
 
 impl Drafts {
     /// Find the draft for `r` and put it back. Returns the drafts and how many files
     /// got something back.
     pub fn open(repo: &Path, r: &mut Review) -> (Drafts, usize) {
-        let source = source_key(&r.source);
-        let keys: Vec<String> = r.files.iter().map(|f| file_key(&source, f)).collect();
-        let mut all = Fnv::new();
-        for k in &keys {
-            all.feed(k.as_bytes());
-        }
+        let (keys, review) = keys(r);
         let mut d = Drafts {
             path: store::dir(repo).map(|d| d.join("draft.json")),
             keys,
-            review: all.hex(),
+            review,
             last: None,
+            superseded: Vec::new(),
         };
         let store = d.load();
         let mut restored = 0;
@@ -316,6 +323,40 @@ impl Drafts {
         (d, restored)
     }
 
+    /// Follow `r`, the review just reloaded from this one: save under its files'
+    /// keys from now on. `r` already carries the decisions and general message, so
+    /// only files new to the review (not in `before`) get their drafts back; an
+    /// entry for a changed file or file set holds older state from this same review.
+    pub fn reloaded(&mut self, r: &mut Review, before: &HashSet<String>) {
+        if self.path.is_none() {
+            return;
+        }
+        let (keys, review) = keys(r);
+        let old_keys = std::mem::replace(&mut self.keys, keys);
+        let old_review = std::mem::replace(&mut self.review, review);
+        self.superseded.extend(old_keys);
+        self.superseded.push(old_review);
+        let store = self.load();
+        for (f, k) in r.files.iter_mut().zip(&self.keys) {
+            if !before.contains(&f.path) && store.files.get(k).is_some_and(|fd| restore(f, fd)) {
+                r.dirty = true;
+            }
+        }
+        // A general message saved for this file set by an earlier session, unless
+        // this one already wrote under it or has its own text to carry.
+        if r.general.trim().is_empty()
+            && r.rules.is_empty()
+            && !self.superseded.contains(&self.review)
+            && let Some(g) = store.general.get(&self.review)
+        {
+            r.general.clone_from(&g.text);
+            r.rules.clone_from(&g.rules);
+            r.dirty = true;
+        }
+        // The next save writes the reloaded review under its new keys.
+        self.last = None;
+    }
+
     /// Drafts that neither restore nor save, e.g. for scripted screenshots, which must
     /// look the same every run and leave nothing behind.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -325,6 +366,7 @@ impl Drafts {
             keys: Vec::new(),
             review: String::new(),
             last: None,
+            superseded: Vec::new(),
         }
     }
 
@@ -394,14 +436,28 @@ impl Drafts {
             return;
         }
         let mut store = self.load();
-        for k in &self.keys {
+        for k in self.keys.iter().chain(&self.superseded) {
             store.files.remove(k);
         }
-        store.general.remove(&self.review);
+        for k in std::iter::once(&self.review).chain(&self.superseded) {
+            store.general.remove(k);
+        }
         self.write(&store);
         // Nothing more is saved for it, even if a frame is drawn after this.
         self.path = None;
     }
+}
+
+/// One key per file of `r`, in review order, and the key for its general message:
+/// the whole set of files.
+fn keys(r: &Review) -> (Vec<String>, String) {
+    let source = source_key(&r.source);
+    let keys: Vec<String> = r.files.iter().map(|f| file_key(&source, f)).collect();
+    let mut all = Fnv::new();
+    for k in &keys {
+        all.feed(k.as_bytes());
+    }
+    (keys, all.hex())
 }
 
 /// This review's part of the store, as text, to compare with the last save.

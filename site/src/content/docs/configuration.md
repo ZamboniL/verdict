@@ -159,6 +159,9 @@ result shows in the [Turn overview](turn.md#the-turn-overview). A failed check's
 lines of output go in the feedback, if the review sends any. Other reviews, like
 `--staged` or a commit range, don't run checks.
 
+When the review ends, verdict stops any check that's still running and skips
+the ones that haven't started. A stopped check isn't in the feedback.
+
 ### `rules_file`
 
 The file the agent is asked to add rules made with `!` to, relative to the
@@ -203,6 +206,9 @@ each value is a language. A glob without `/` matches the file name. A glob with
 "Justfile" = "make"
 "docker/**/*.env" = "shellscript"
 ```
+
+When more than one glob matches a file, the longest one wins, as in VS Code.
+Globs of the same length are tried in alphabetical order.
 
 See [Syntax highlighting](highlighting.md#choose-a-files-language) for the values
 you can use.

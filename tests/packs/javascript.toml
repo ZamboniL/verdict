@@ -517,3 +517,19 @@ failed = true
 [[output]]
 text = '''Tests:       5 passed, 5 total'''
 failed = false
+
+[[case]]
+name = "prose comment ending in a parenthesis"
+path = "src/a.ts"
+new = '''
+// Workaround (see issue #42)
+'''
+flags = []
+
+[[case]]
+name = "commented-out method call"
+path = "src/a.ts"
+new = '''
+// console.log(x)
+'''
+flags = ["commented_out"]

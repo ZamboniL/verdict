@@ -165,12 +165,37 @@ pub enum Activity {
     NoEdits,
     /// Only file-editing tools with known targets: these repo-relative paths.
     Paths(HashSet<String>),
-    /// Shell commands or sub-agents ran: anything may have changed.
+    /// Shell commands, sub-agents or other tools ran: anything may have changed.
     Any,
 }
 
 const PATH_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
-const OPAQUE_TOOLS: &[&str] = &["Bash", "Agent", "Task"];
+/// Claude Code's tools that can't change files. Any tool not listed here or in
+/// [`PATH_TOOLS`] (Bash, PowerShell, sub-agents, MCP tools...) may change anything.
+const READ_ONLY_TOOLS: &[&str] = &[
+    "Read",
+    "Glob",
+    "Grep",
+    "LS",
+    "NotebookRead",
+    "WebFetch",
+    "WebSearch",
+    "TodoWrite",
+    "TodoRead",
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
+    "TaskOutput",
+    "BashOutput",
+    "AskUserQuestion",
+    "EnterPlanMode",
+    "ExitPlanMode",
+    "Skill",
+    "ToolSearch",
+    "ListMcpResourcesTool",
+    "ReadMcpResourceTool",
+];
 
 /// `from` is where the turn starts in the transcript, in bytes (see
 /// [`Turn::transcript_at`]). Without it, the turn starts at the last prompt.
@@ -204,9 +229,10 @@ pub fn turn_activity(transcript: &Path, repo: &Path, from: Option<u64>) -> Activ
                         continue;
                     }
                     let name = b["name"].as_str().unwrap_or("");
-                    if OPAQUE_TOOLS.contains(&name) {
-                        opaque = true;
-                    } else if PATH_TOOLS.contains(&name) {
+                    if READ_ONLY_TOOLS.contains(&name) {
+                        continue;
+                    }
+                    if PATH_TOOLS.contains(&name) {
                         let input = &b["input"];
                         let p = input["file_path"]
                             .as_str()
@@ -218,6 +244,8 @@ pub fn turn_activity(transcript: &Path, repo: &Path, from: Option<u64>) -> Activ
                             Some(None) => {}
                             None => opaque = true,
                         }
+                    } else {
+                        opaque = true;
                     }
                 }
             }
@@ -255,10 +283,17 @@ pub fn repo_path(repo: &Path, path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// The agent's final reply this turn: its text after the last tool call. `None` if
-/// the transcript can't be read or the turn has no text.
-pub fn last_reply(transcript: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(transcript).ok()?;
+/// The agent's final reply this turn: its text after the last tool call, reading
+/// the transcript up to byte `to` (or the end). `None` if the transcript can't be
+/// read or the turn has no text.
+pub fn last_reply(transcript: &Path, to: Option<u64>) -> Option<String> {
+    let mut text = std::fs::read_to_string(transcript).ok()?;
+    if let Some(n) = to.and_then(|n| usize::try_from(n).ok())
+        && n <= text.len()
+        && text.is_char_boundary(n)
+    {
+        text.truncate(n);
+    }
     let mut reply: Vec<String> = Vec::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
@@ -382,8 +417,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            last_reply(&f).as_deref(),
+            last_reply(&f, None).as_deref(),
             Some("Fixed the refill.\n\nLeft a println for now.")
+        );
+        // Read up to a byte offset: the reply of the turn that ends there, not a
+        // later one.
+        let first = user(r#""first""#).len() + 1 + text("old turn").len() + 1;
+        assert_eq!(
+            last_reply(&f, Some(first as u64)).as_deref(),
+            Some("old turn")
         );
         // A turn that ends on a tool call has no reply yet.
         std::fs::write(
@@ -391,7 +433,33 @@ mod tests {
             [user(r#""go""#), text("On it."), tool.to_owned()].join("\n"),
         )
         .unwrap();
-        assert_eq!(last_reply(&f), None);
+        assert_eq!(last_reply(&f, None), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Claude Code's PowerShell tool and MCP tools can change files just as Bash
+    /// can: a turn that used one is not a turn that only chatted.
+    #[test]
+    fn unknown_file_changing_tools_are_opaque() {
+        let dir = testutil::temp_dir("activity-opaque");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+        let f = repo.join("t.jsonl");
+        let user = |c: &str| format!(r#"{{"type":"user","message":{{"content":{c}}}}}"#);
+        let tool = |name: &str, input: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{name}","input":{input}}}]}}}}"#
+            )
+        };
+        for (name, input) in [
+            ("PowerShell", r#"{"command":"Set-Content a.txt x"}"#),
+            (
+                "mcp__serena__replace_symbol_body",
+                r#"{"relative_path":"a.txt","body":"x"}"#,
+            ),
+        ] {
+            std::fs::write(&f, [user(r#""go""#), tool(name, input)].join("\n")).unwrap();
+            assert_eq!(turn_activity(&f, &repo, None), Activity::Any, "{name}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

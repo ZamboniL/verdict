@@ -22,7 +22,7 @@ common_names = ["String", "Error", "Len", "Less", "Swap", "ServeHTTP", "Close", 
 code_like = [
   '^\s*(func|if|else|for|switch|case|return|var|const|type|go|defer|select)\b.*[{:);]\s*$',
   '^\s*return(\s+[\w.()\[\]]+(,\s*[\w.()\[\]]+)*)?\s*$',
-  '^\s*[\w.\[\]]+\s*\(.*\)\s*\{?\s*$',
+  '^\s*[\w.\[\]]+\(.*\)\s*\{?\s*$',
   '^\s*[\w.\[\]]+(\s*,\s*[\w.\[\]]+)*\s*(:=|[+\-*/]?=)\s*([^=\s]\S*|[^=\s].*[)\]}])\s*$',
   '^\s*[{}]\s*$',
 ]

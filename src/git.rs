@@ -170,11 +170,6 @@ impl Mode {
         }
     }
 
-    /// A file verdict can review: not a symlink or a submodule.
-    pub fn is_file(self) -> bool {
-        matches!(self, Mode::Regular | Mode::Executable)
-    }
-
     /// Stored as a blob: a file, or a symlink, whose blob is its target.
     pub fn is_blob(self) -> bool {
         self != Mode::Gitlink
@@ -493,6 +488,27 @@ pub fn parse_range(repo: &Path, spec: &str) -> Result<Source> {
     })
 }
 
+/// A path git listed, as a string; `None`, with a warning on stderr (once per
+/// name), when it isn't valid UTF-8. verdict keeps paths as strings, and a lossy
+/// one would name neither the file on disk nor its entry in git.
+pub fn utf8_path(raw: &[u8]) -> Option<String> {
+    if let Ok(p) = std::str::from_utf8(raw) {
+        return Some(p.to_owned());
+    }
+    static WARNED: std::sync::Mutex<Option<std::collections::HashSet<Vec<u8>>>> =
+        std::sync::Mutex::new(None);
+    let mut warned = WARNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if warned.get_or_insert_default().insert(raw.to_owned()) {
+        eprintln!(
+            "verdict: skipping {}: file name isn't valid UTF-8",
+            String::from_utf8_lossy(raw)
+        );
+    }
+    None
+}
+
 /// Files that differ between the two sides of `source`, other than the working
 /// tree (see [`changed`]).
 pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
@@ -529,10 +545,10 @@ pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
             Some(b'M' | b'T') => Status::Modified,
             _ => continue,
         };
-        entries.push(Entry {
-            path: String::from_utf8_lossy(path).into_owned(),
-            status,
-        });
+        let Some(path) = utf8_path(path) else {
+            continue;
+        };
+        entries.push(Entry { path, status });
     }
     Ok(entries)
 }
@@ -631,20 +647,97 @@ pub enum Hash {
     /// The bytes on disk, as they are.
     Raw,
     /// As `git add` would store it: line endings converted and clean filters (Git
-    /// LFS, ...) run, as the file's attributes and config say.
+    /// LFS, ...) run, as the file's attributes, config and index say. When that
+    /// differs from the bytes on disk, the stored form is written to the object
+    /// database, so it can be read back. Nothing refers to it yet, so this changes
+    /// nothing anyone can see.
     Stored,
-    /// Like `Stored`, and write the result to the object database, so it can be
-    /// read back. Nothing refers to it yet, so this changes nothing anyone can see.
-    StoreObject,
 }
 
 /// The object id of each working-tree file in `paths` (repo-relative), in order.
 pub fn hash_files(repo: &Path, paths: &[&str], how: Hash) -> Result<Vec<String>> {
-    let flag = match how {
-        Hash::Raw => Some("--no-filters"),
-        Hash::Stored => None,
-        Hash::StoreObject => Some("-w"),
+    let raw = hash_object_files(repo, paths, Some("--no-filters"))?;
+    if let Hash::Raw = how {
+        return Ok(raw);
+    }
+    let mut oids = hash_object_files(repo, paths, None)?;
+    // `hash-object` doesn't read the index, and `git add` leaves a file's line
+    // endings alone when its index version already has a CR (`core.autocrlf`,
+    // `text=auto`). So the files `hash-object` converts go through `git add` in a
+    // copy of the index, which gives the form git really stores.
+    let converted: Vec<usize> = (0..paths.len()).filter(|&i| oids[i] != raw[i]).collect();
+    if converted.is_empty() {
+        return Ok(oids);
+    }
+    let list: Vec<&str> = converted.iter().map(|&i| paths[i]).collect();
+    for (i, oid) in converted.into_iter().zip(add_to_index_copy(repo, &list)?) {
+        oids[i] = oid;
+    }
+    Ok(oids)
+}
+
+/// The blob `git add` stores for each working-tree file in `paths`, in order. The
+/// files are added to a temporary copy of git's index, removed afterwards: git's
+/// own index isn't touched. The blobs are written to the object database.
+fn add_to_index_copy(repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let Some(git) = git_dir(repo) else {
+        return Err(Error::Invalid("no git directory".into()));
     };
+    let dir = git.join("verdict");
+    std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
+    let copy = dir.join(format!(
+        "index-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(self.0.with_extension("lock"));
+        }
+    }
+    let _cleanup = Cleanup(copy.clone());
+    let out = run(repo, &["rev-parse", "--git-path", "index"])?;
+    let index = repo.join(String::from_utf8_lossy(&out).trim());
+    // Without an index yet, `git add` starts an empty one.
+    if index.is_file() {
+        std::fs::copy(&index, &copy)
+            .map_err(|e| Error::Invalid(format!("{}: {e}", index.display())))?;
+        // git re-reads an entry whose file changed in the same second as the index
+        // was written ("racily clean"), judging by the index file's mtime. The copy
+        // must keep that mtime, or git trusts the stale entry and stores old content.
+        if let Ok(m) = std::fs::metadata(&index).and_then(|m| m.modified()) {
+            let _ = std::fs::File::options()
+                .write(true)
+                .open(&copy)
+                .and_then(|f| f.set_modified(m));
+        }
+    }
+    for chunk in arg_chunks(paths) {
+        // A split index would have git write a new shared index beside git's own.
+        let mut args = vec!["-c", "core.splitIndex=false", "--literal-pathspecs"];
+        args.extend(["add", "-f", "--"]);
+        args.extend_from_slice(chunk);
+        run_in(repo, Index::File(&copy), &args)?;
+    }
+    let found = items(repo, Rev::Index(Index::File(&copy)), paths)?;
+    paths
+        .iter()
+        .map(|p| {
+            found
+                .get(*p)
+                .map(|i| i.oid.clone())
+                .ok_or_else(|| Error::Invalid(format!("{p}: not added by git add")))
+        })
+        .collect()
+}
+
+/// The object id `git hash-object` gives each working-tree file in `paths`, with
+/// `flag` passed to it.
+fn hash_object_files(repo: &Path, paths: &[&str], flag: Option<&str>) -> Result<Vec<String>> {
     let args = |tail: &[&'static str]| -> Vec<&str> {
         std::iter::once("hash-object")
             .chain(flag)

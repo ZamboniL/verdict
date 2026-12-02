@@ -104,6 +104,9 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
     if post && !matches!(input, Input::Pr(_)) {
         return Err("--post only works with verdict pr".into());
     }
+    if base.is_some() && !matches!(input, Input::Pr(_)) {
+        return Err("--base only works with verdict pr".into());
+    }
     let extra_notes = match agent_context.as_deref() {
         None => crate::notes::NoteFile::default(),
         Some(p) => {

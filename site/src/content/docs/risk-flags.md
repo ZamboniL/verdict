@@ -26,7 +26,7 @@ Cargo.toml	dependency
 | Name | Shown as | Severity | Raised when |
 |---|---|---|---|
 | `secret` | possible secret | high | an added line looks like a key or token: AWS and GitHub tokens, `sk-` and Slack tokens, private key headers, or a long quoted value assigned to a name like `api_key`, `secret`, `password` or `auth_token` |
-| `test_removed` | test removed | high | a test definition is removed, or a test file is deleted |
+| `test_removed` | test removed | high | a test definition is removed, or a file that holds tests is deleted ([Deleted files](#deleted-files)) |
 | `test_skipped` | test skipped | high | a test is marked as skipped (`#[ignore]`, `.skip(`, and the like) |
 | `assert_weakened` | assertions removed | high | a hunk removes more assertions than it adds, or adds an assertion that can't fail |
 | `error_swallowed` | error swallowed | high | an error handler that does nothing is added (`except: pass`, an empty `catch`) |
@@ -71,4 +71,4 @@ signature that a formatter only spread over more lines.
 A file deleted as a whole gets no flags for what it removes. Deleting a file
 removes its tests, its assertions and all of its lines, and its diff already shows
 that the whole file is gone. The one exception is a deleted test file, which gets
-`test_removed`.
+`test_removed`. Fixtures and other data in a test directory don't count.

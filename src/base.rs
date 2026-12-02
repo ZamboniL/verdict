@@ -82,9 +82,11 @@ fn file(repo: &Path, name: &str) -> git::Result<PathBuf> {
         .ok_or_else(|| git::Error::Invalid("not a git repository".into()))
 }
 
-fn read<T: for<'de> Deserialize<'de> + Default>(repo: &Path, name: &str) -> Option<T> {
+/// The file's contents, or `None` when it's missing or doesn't parse, so a corrupt
+/// file is handled like a missing one rather than read as the default.
+fn read<T: for<'de> Deserialize<'de>>(repo: &Path, name: &str) -> Option<T> {
     let text = std::fs::read_to_string(file(repo, name).ok()?).ok()?;
-    Some(serde_json::from_str(&text).unwrap_or_default())
+    serde_json::from_str(&text).ok()
 }
 
 fn write<T: Serialize>(repo: &Path, name: &str, value: &T) -> git::Result<()> {
@@ -130,7 +132,11 @@ fn oid_at<'a>(at: &'a HashMap<String, Item>, path: &str) -> &'a str {
 /// still hold.
 pub fn load(repo: &Path) -> git::Result<Base> {
     let (head, branch) = (head(repo), branch(repo));
-    let mut st = match read::<State>(repo, "base.json") {
+    // verdict never writes an empty commit with no branch (an unborn HEAD has one),
+    // so such a file is corrupt, like the one 0.4.1 wrote for an unparseable file.
+    let stored = read::<State>(repo, "base.json")
+        .filter(|st| !(st.commit.is_empty() && st.branch.is_empty() && !head.is_empty()));
+    let mut st = match stored {
         Some(st) => st,
         None => {
             let st = State {
@@ -367,6 +373,9 @@ fn migrate(repo: &Path, head: &str) {
         let mut approved = BTreeMap::new();
         let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
         while let (Some(meta), Some(p)) = (fields.next(), fields.next()) {
+            let Some(p) = git::utf8_path(p) else {
+                continue;
+            };
             let meta = String::from_utf8_lossy(meta);
             let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
             let [_, new_mode, old_oid, new_oid, _] = f.as_slice() else {
@@ -374,7 +383,7 @@ fn migrate(repo: &Path, head: &str) {
             };
             let zero = |o: &str| o.bytes().all(|b| b == b'0');
             approved.insert(
-                String::from_utf8_lossy(p).into_owned(),
+                p,
                 Approval {
                     base: if zero(old_oid) {
                         String::new()
@@ -431,7 +440,9 @@ impl Base {
             let [old_mode, new_mode, old_oid, _, st] = f.as_slice() else {
                 continue;
             };
-            let path = String::from_utf8_lossy(path).into_owned();
+            let Some(path) = git::utf8_path(path) else {
+                continue;
+            };
             let status = match st.as_bytes().first() {
                 Some(b'A') => Status::Untracked,
                 Some(b'D') => Status::Deleted,
@@ -462,7 +473,9 @@ impl Base {
             &["ls-files", "-z", "--others", "--exclude-standard", "--"],
         )?;
         for p in out.split(|b| *b == 0).filter(|f| !f.is_empty()) {
-            let p = String::from_utf8_lossy(p).into_owned();
+            let Some(p) = git::utf8_path(p) else {
+                continue;
+            };
             // Taken out of git's index but still on disk: not deleted.
             let status = match found.get(&p) {
                 Some(Status::Deleted) => Status::Modified,
@@ -589,6 +602,39 @@ pub(crate) mod tests {
     fn commit(dir: &Path, msg: &str) {
         git(dir, &["add", "-A"]);
         git(dir, &["commit", "-qm", msg]);
+    }
+
+    #[test]
+    fn unreadable_base_json_is_treated_as_missing() {
+        let dir = testutil::repo("base-unreadable");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        assert!(changed(&dir).is_empty());
+        git(&dir, &["checkout", "-q", "--detach"]);
+        std::fs::write(store::dir(&dir).unwrap().join("base.json"), "").unwrap();
+        // Nothing changed since HEAD: an unreadable base.json mustn't make the empty
+        // tree the base and show every file as added.
+        assert!(changed(&dir).is_empty(), "{:?}", changed(&dir));
+        assert_eq!(load(&dir).unwrap().commit, head(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_base_json_with_no_commit_and_no_branch_is_treated_as_missing() {
+        let dir = testutil::repo("base-poisoned");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        assert!(changed(&dir).is_empty());
+        git(&dir, &["checkout", "-q", "--detach"]);
+        // What 0.4.1 wrote after reading an unparseable base.json while detached.
+        std::fs::write(
+            store::dir(&dir).unwrap().join("base.json"),
+            r#"{"commit":"","branch":"","pending":true}"#,
+        )
+        .unwrap();
+        assert!(changed(&dir).is_empty(), "{:?}", changed(&dir));
+        assert_eq!(load(&dir).unwrap().commit, head(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

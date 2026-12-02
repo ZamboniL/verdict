@@ -151,6 +151,8 @@ pub fn parse_pr(spec: &str) -> Result<PrRef, String> {
         .strip_prefix("https://")
         .or_else(|| spec.strip_prefix("http://"))
     {
+        // A link copied from the page can carry `?w=1` or `#issuecomment-…`.
+        let rest = rest.split(['?', '#']).next().unwrap_or(rest);
         let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
         // host/owner/repo/pull/N[/files...]
         if parts.len() >= 5 && (parts[3] == "pull" || parts[3] == "merge_requests") {
@@ -722,5 +724,24 @@ mod tests {
         assert_eq!(s.describe(), "pull request #1");
         let _ = std::fs::remove_dir_all(&up);
         let _ = std::fs::remove_dir_all(&me);
+    }
+
+    #[test]
+    fn pr_urls_with_a_fragment_or_query() {
+        let r = parse_pr("https://github.com/o/r/pull/9#issuecomment-123").unwrap();
+        assert_eq!(r.number, 9);
+        assert_eq!(r.slug.as_deref(), Some("o/r"));
+        assert_eq!(
+            parse_pr("https://github.com/o/r/pull/9?w=1")
+                .unwrap()
+                .number,
+            9
+        );
+        assert_eq!(
+            parse_pr("https://github.com/o/r/pull/9/files#diff-abc")
+                .unwrap()
+                .number,
+            9
+        );
     }
 }
