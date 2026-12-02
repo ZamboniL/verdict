@@ -7,6 +7,7 @@ use super::theme::{decision_color, fg, pal, severity_color};
 use crate::diff::{self, Decision, FileDiff, Hunk};
 use crate::risk::Flag;
 use ratatui::style::{Color, Style};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub(super) enum RowKind {
     FileHeader,
@@ -72,6 +73,14 @@ impl Rows<'_> {
         );
     }
 
+    /// `text` wrapped to the room left after `indent`, one row per line.
+    fn wrapped(&mut self, hi: Option<usize>, indent: u16, text: &str, style: Style) {
+        let width = self.text_w.saturating_sub(indent as usize).max(10);
+        for line in wrap(text, width) {
+            self.text(hi, indent, line, style);
+        }
+    }
+
     /// `label` then `note`, wrapped, or a reminder to write it when it's empty.
     fn note(&mut self, hi: Option<usize>, indent: u16, label: &str, note: &str, col: Color) {
         let note = note.trim();
@@ -80,7 +89,7 @@ impl Rows<'_> {
             self.text(hi, indent, text, fg(pal::DIM));
             return;
         }
-        let pad = label.chars().count();
+        let pad = label.width();
         let width = self.text_w.saturating_sub(pad + indent as usize).max(10);
         for (i, line) in wrap(note, width).into_iter().enumerate() {
             let lead = if i == 0 {
@@ -233,7 +242,7 @@ fn note_rows(rows: &mut Rows, hi: Option<usize>, n: &crate::notes::Note, reply: 
     let label = format!("{}✎ {who}: ", if reply { "↳ " } else { "" });
     rows.note(hi, indent, &label, what, pal::TEAL);
     for l in n.rationale.lines().filter(|l| !l.trim().is_empty()).take(6) {
-        rows.text(hi, indent + 4, l.to_owned(), fg(pal::DIM));
+        rows.wrapped(hi, indent + 4, l, fg(pal::DIM));
     }
 }
 
@@ -243,7 +252,7 @@ fn flag_rows(rows: &mut Rows, hi: Option<usize>, flag: &Flag) {
     let indent = if hi.is_some() { 4 } else { 2 };
     rows.text(hi, indent, format!("⚠ {}", flag.head()), fg(col));
     for l in flag.detail.lines().skip(1).take(4) {
-        rows.text(hi, indent + 4, l.to_owned(), fg(pal::DIM));
+        rows.wrapped(hi, indent + 4, l, fg(pal::DIM));
     }
 }
 
@@ -263,14 +272,17 @@ fn decision_rows(rows: &mut Rows, hi: usize, h: &Hunk, file_reason: bool) {
     }
 }
 
-/// Greedy word wrap, keeping explicit line breaks.
+/// Greedy word wrap to `width` terminal cells, keeping explicit line breaks. A
+/// word wider than a whole line (a URL, text without spaces) breaks between
+/// characters.
 fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
     let mut out = Vec::new();
     for para in text.lines() {
         let mut line = String::new();
         let mut len = 0;
         for word in para.split(' ') {
-            let w = word.chars().count();
+            let w = word.width();
             if len > 0 && len + 1 + w > width {
                 out.push(std::mem::take(&mut line));
                 len = 0;
@@ -279,8 +291,20 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
                 line.push(' ');
                 len += 1;
             }
-            line.push_str(word);
-            len += w;
+            if len + w <= width {
+                line.push_str(word);
+                len += w;
+                continue;
+            }
+            for c in word.chars() {
+                let cw = c.width().unwrap_or(0);
+                if len > 0 && len + cw > width {
+                    out.push(std::mem::take(&mut line));
+                    len = 0;
+                }
+                line.push(c);
+                len += cw;
+            }
         }
         out.push(line);
     }
@@ -303,5 +327,41 @@ mod tests {
     fn wrap_breaks_on_words() {
         assert_eq!(wrap("aaa bbb ccc", 7), ["aaa bbb", "ccc"]);
         assert_eq!(wrap("one\ntwo", 80), ["one", "two"]);
+    }
+
+    /// Text without spaces (Japanese, a long URL) still fits the width, in cells.
+    #[test]
+    fn wrap_fits_text_without_spaces() {
+        let width = |s: &str| ratatui::text::Line::raw(s).width();
+        let cjk = format!("{}終", "あ".repeat(61));
+        let lines = wrap(&cjk, 30);
+        assert!(lines.iter().all(|l| width(l) <= 30), "{lines:?}");
+        assert_eq!(lines.concat(), cjk);
+        let url = format!("https://example.com/{}", "x".repeat(130));
+        let lines = wrap(&url, 40);
+        assert!(lines.iter().all(|l| width(l) <= 40), "{lines:?}");
+    }
+
+    /// A long rationale under an agent note wraps like the headline does.
+    #[test]
+    fn note_rationale_wraps() {
+        let mut out = Vec::new();
+        let mut rows = Rows {
+            out: &mut out,
+            fi: 0,
+            text_w: 72,
+        };
+        let note = crate::notes::Note {
+            summary: "Moved the check".into(),
+            rationale: "word ".repeat(26),
+            ..Default::default()
+        };
+        note_rows(&mut rows, Some(0), &note, false);
+        for r in &out {
+            if let RowKind::Text { indent, text, .. } = &r.kind {
+                let w = *indent as usize + text.chars().count();
+                assert!(w <= 72, "row {w} cells wide: {text:?}");
+            }
+        }
     }
 }
