@@ -268,7 +268,14 @@ pub fn peek(repo: &Path) -> Vec<Peek> {
             }
         }
     }
-    out
+    // A reload saves what it carried under the new keys too: list it once.
+    let mut unique: Vec<Peek> = Vec::with_capacity(out.len());
+    for p in out {
+        if !unique.contains(&p) {
+            unique.push(p);
+        }
+    }
+    unique
 }
 
 /// The draft of one open review.
@@ -334,6 +341,17 @@ impl Drafts {
             if !before.contains(&f.path) && store.files.get(k).is_some_and(|fd| restore(f, fd)) {
                 r.dirty = true;
             }
+        }
+        // A general message saved for this file set by an earlier session, unless
+        // this one already wrote under it or has its own text to carry.
+        if r.general.trim().is_empty()
+            && r.rules.is_empty()
+            && !self.superseded.contains(&self.review)
+            && let Some(g) = store.general.get(&self.review)
+        {
+            r.general.clone_from(&g.text);
+            r.rules.clone_from(&g.rules);
+            r.dirty = true;
         }
         // The next save writes the reloaded review under its new keys.
         self.last = None;

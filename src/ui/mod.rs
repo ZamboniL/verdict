@@ -306,4 +306,45 @@ mod tests {
         assert_eq!(crate::draft::peek(&dir), []);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_reload_back_to_a_file_set_restores_its_general_message_from_an_earlier_session() {
+        let b = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n";
+        let (dir, mut r, mut d) = watched(&[
+            ("a.txt", "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n"),
+            ("b.txt", b),
+        ]);
+        r.general = "written in session 1".into();
+        d.save(&r);
+        // Quit unsubmitted; b.txt is reverted and the next session sees only a.txt.
+        std::fs::write(dir.join("b.txt"), OLD).unwrap();
+        let mut r = open(&dir);
+        let (mut d, _) = Drafts::open(&dir, &mut r);
+        assert_eq!(r.general, "");
+        // b.txt comes back as it was: the file set of session 1 again.
+        std::fs::write(dir.join("b.txt"), b).unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        assert_eq!(r.general, "written in session 1");
+        d.save(&r);
+        let mut again = open(&dir);
+        Drafts::open(&dir, &mut again);
+        assert_eq!(again.general, "written in session 1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_general_message_carried_by_a_reload_is_listed_once() {
+        let (dir, mut r, mut d) = watched(&[("a.txt", "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n")]);
+        r.general = "general".into();
+        d.save(&r);
+        std::fs::write(dir.join("a.txt"), "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nM\n").unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        d.save(&r);
+        let general = crate::draft::peek(&dir)
+            .into_iter()
+            .filter(|p| p.decision == "general")
+            .count();
+        assert_eq!(general, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
