@@ -16,8 +16,12 @@ curl -sL https://github.com/owner/repo/pull/123.diff | verdict patch -
 
 `verdict patch` reads a file, or stdin when you give `-` or nothing. It reads
 git-style and plain unified diffs, colored or not, including quoted paths,
-renames, mode changes, and new, deleted and binary files. The feedback is printed
-when you submit.
+renames, copies, mode changes, symlinks, and new, deleted and binary files. The
+feedback is printed when you submit.
+
+A copy (`git diff -C`) shows as a new file, the same as in a review read from
+git. When the patch only names the file it was copied from and holds none of its
+content, the copy shows as one hunk naming that file.
 
 When the repository you're in has the patch's old blobs (from the
 `index abc123..def456` lines), verdict reads each whole old file and applies the

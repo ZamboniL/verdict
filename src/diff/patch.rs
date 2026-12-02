@@ -21,7 +21,14 @@ struct PFile {
     new_path: Option<String>,
     old_oid: Option<String>,
     mode: Option<Mode>,
+    /// The mode before the change, from `old mode`, `deleted file mode` or the
+    /// `index` line.
+    old_mode: Option<Mode>,
     created: bool,
+    /// A copy (`copy from`/`copy to`): `old_path` is the source, which stays.
+    copied: bool,
+    /// Which commit of a `git log -p` or patch series it's in, counted from 0.
+    section: usize,
     deleted: bool,
     binary: bool,
     hunks: Vec<PHunk>,
@@ -166,6 +173,7 @@ fn parse(text: &str) -> Vec<PFile> {
     // ends when both are used up, so whatever follows it (the next file, a blank
     // line and the next commit in `git log -p`) is never taken for its lines.
     let mut left: Option<(usize, usize)> = None;
+    let mut section = 0;
     let flush = |cur: &mut Option<PFile>, files: &mut Vec<PFile>| {
         if let Some(f) = cur.take()
             && (f.old_path.is_some() || f.new_path.is_some())
@@ -222,18 +230,26 @@ fn parse(text: &str) -> Vec<PFile> {
             }
             continue;
         }
+        if line.starts_with("commit ") || line.starts_with("From ") {
+            // The next commit of `git log -p`, or the next mail of a patch series.
+            section += 1;
+        }
         if let Some(rest) = line.strip_prefix("diff --git ") {
             flush(&mut cur, &mut files);
             let (a, b) = git_header_paths(rest);
             cur = Some(PFile {
                 old_path: a,
                 new_path: b,
+                section,
                 ..PFile::default()
             });
         } else if let Some(rest) = line.strip_prefix("--- ") {
             if cur.as_ref().is_none_or(|f| !f.hunks.is_empty()) {
                 flush(&mut cur, &mut files);
-                cur = Some(PFile::default());
+                cur = Some(PFile {
+                    section,
+                    ..PFile::default()
+                });
             }
             let f = cur.as_mut().expect("just set");
             match clean_path(rest) {
@@ -263,8 +279,17 @@ fn parse(text: &str) -> Vec<PFile> {
             {
                 f.mode = Mode::parse(m.trim());
                 f.created |= line.starts_with("new file");
-            } else if line.starts_with("deleted file mode ") {
+            } else if let Some(m) = line.strip_prefix("old mode ") {
+                f.old_mode = Mode::parse(m.trim());
+            } else if let Some(m) = line.strip_prefix("deleted file mode ") {
                 f.deleted = true;
+                f.mode = Mode::parse(m.trim());
+                f.old_mode = f.mode;
+            } else if let Some(p) = line.strip_prefix("copy from ") {
+                f.old_path = Some(unquote(p));
+                f.copied = true;
+            } else if let Some(p) = line.strip_prefix("copy to ") {
+                f.new_path = Some(unquote(p));
             } else if let Some(p) = line.strip_prefix("rename from ") {
                 f.old_path = Some(unquote(p));
             } else if let Some(p) = line.strip_prefix("rename to ") {
@@ -279,6 +304,9 @@ fn parse(text: &str) -> Vec<PFile> {
                 }
                 if let Some(m) = parts.next() {
                     f.mode = f.mode.or(Mode::parse(m));
+                    // The same mode on both sides: the line only has one when the
+                    // mode didn't change.
+                    f.old_mode = f.old_mode.or(Mode::parse(m));
                 }
             } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
                 f.binary = true;
@@ -380,10 +408,13 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
             (None, None) => continue,
         };
         let renamed = match (&p.old_path, &p.new_path) {
-            (Some(o), Some(n)) if o != n && !p.created && !p.deleted => Some(o.clone()),
+            (Some(o), Some(n)) if o != n && !p.created && !p.deleted && !p.copied => {
+                Some(o.clone())
+            }
             _ => None,
         };
-        let status = if p.created {
+        // A copy is a new file, as a review read from git shows it.
+        let status = if p.created || p.copied {
             Status::Untracked
         } else if p.deleted {
             Status::Deleted
@@ -393,24 +424,46 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
             Status::Modified
         };
         let mode = p.mode.unwrap_or(Mode::Regular);
-        if !mode.is_file() {
+        // A symlink is reviewed as a file holding its target; a submodule isn't.
+        if !mode.is_blob() {
             continue;
         }
+        let old_mode = if p.created || p.copied {
+            None
+        } else {
+            p.old_mode.or(p.mode)
+        };
         if p.binary {
             let mut f = build(Versions {
                 path: path.clone(),
                 old_path: renamed,
                 status,
                 mode,
-                old_mode: None,
+                old_mode,
                 old: Vec::new(),
                 new: (!p.deleted).then(Vec::new),
             })
             .unwrap_or_else(|| empty_file(&path, status, mode));
             f.binary = true;
-            f.hunks = vec![Hunk::placeholder(
+            // Keep the mode change, if there is one.
+            f.hunks.retain(|h| h.header == super::MODE_CHANGED);
+            f.hunks.push(Hunk::placeholder(
                 super::BINARY,
                 "binary content changed (not shown in the patch)".into(),
+            ));
+            out.push(f);
+            continue;
+        }
+        if p.copied && p.hunks.is_empty() && p.old_oid.is_none() {
+            // An exact copy: the patch names the source but holds none of it.
+            let mut f = empty_file(&path, status, mode);
+            f.binary = false;
+            f.hunks = vec![Hunk::placeholder(
+                "copied, content unchanged",
+                format!(
+                    "copy of {} (not shown in the patch)",
+                    p.old_path.as_deref().unwrap_or_default()
+                ),
             )];
             out.push(f);
             continue;
@@ -434,13 +487,15 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
         let join = |v: &[String]| v.concat().into_bytes();
         texts.push(Text {
             whole,
+            section: p.section,
             v: Versions {
                 path,
                 old_path: renamed,
                 status,
                 mode,
-                old_mode: None,
-                old: join(&old),
+                old_mode,
+                // A copy's old side is its source, which isn't part of the change.
+                old: if p.copied { Vec::new() } else { join(&old) },
                 new: (!p.deleted).then(|| join(&new)),
             },
         });
@@ -457,6 +512,8 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
 /// (the patch applied to the old blob) rather than rebuilt from the hunks.
 struct Text {
     whole: bool,
+    /// The commit it's in (see `PFile::section`).
+    section: usize,
     v: Versions,
 }
 
@@ -480,7 +537,18 @@ fn merge_repeats(texts: Vec<Text>) -> Vec<Versions> {
             out.extend(g.pop().map(|t| t.v));
             continue;
         }
-        let follows = |a: &Text, b: &Text| a.v.new.as_deref() == Some(b.v.old.as_slice());
+        // `b` carries on from `a`: it starts from `a`'s content and mode. A file that
+        // still exists isn't created again. A deleted one is only when both are in
+        // the same commit: that's how git writes a file turned into a symlink. In
+        // different commits the ones in between may have been left out.
+        let follows = |a: &Text, b: &Text| match &a.v.new {
+            Some(new) => {
+                b.v.status != Status::Untracked
+                    && *new == b.v.old
+                    && b.v.old_mode.is_none_or(|m| m == a.v.mode)
+            }
+            None => b.v.status == Status::Untracked && a.section == b.section,
+        };
         let mergeable = g.iter().all(|t| t.whole && t.v.old_path.is_none());
         // `git log -p` lists the newest commit first; a patch series, the oldest.
         if mergeable && g.windows(2).all(|w| follows(&w[1], &w[0])) {
@@ -489,6 +557,10 @@ fn merge_repeats(texts: Vec<Text>) -> Vec<Versions> {
         if mergeable && g.windows(2).all(|w| follows(&w[0], &w[1])) {
             let last = g.pop().expect("two or more");
             let first = g.swap_remove(0);
+            if first.v.status == Status::Untracked && last.v.new.is_none() {
+                // Created, then deleted again: no change at all.
+                continue;
+            }
             let status = match (first.v.status, last.v.new.is_some()) {
                 (_, false) => Status::Deleted,
                 (Status::Untracked, true) => Status::Untracked,
@@ -748,5 +820,250 @@ Binary files a/img.png and b/img.png differ
         let added = files_from_pair(Path::new("/dev/null"), &dir.join("r"), "y").unwrap();
         assert_eq!(added[0].status, Status::Untracked);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_patch_keeps_mode_changes() {
+        // `git diff` after `chmod +x s.sh` and an edit to u.sh.
+        let p = "\
+diff --git a/s.sh b/s.sh
+old mode 100644
+new mode 100755
+diff --git a/u.sh b/u.sh
+old mode 100644
+new mode 100755
+index 1111111..2222222
+--- a/u.sh
++++ b/u.sh
+@@ -1 +1 @@
+-a
++b
+";
+        let files = files_from_patch(p, None).unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["s.sh", "u.sh"]);
+        for f in &files {
+            assert_eq!(f.old_mode, Some(Mode::Regular), "{}", f.path);
+            assert_eq!(f.hunks[0].header, crate::diff::MODE_CHANGED, "{}", f.path);
+        }
+    }
+
+    #[test]
+    fn a_patch_reviews_symlinks_as_files_holding_their_target() {
+        // `git diff` of a commit that adds a symlink `link` -> `t.txt`.
+        let p = "\
+diff --git a/link b/link
+new file mode 120000
+index 0000000..3333333
+--- /dev/null
++++ b/link
+@@ -0,0 +1 @@
++t.txt
+\\ No newline at end of file
+";
+        let files = files_from_patch(p, None).unwrap();
+        assert_eq!(files.len(), 1, "the new symlink is left out");
+        assert_eq!(files[0].path, "link");
+        assert_eq!(files[0].mode, Mode::Symlink);
+        assert_eq!(files[0].new_bytes, b"t.txt");
+    }
+
+    #[test]
+    fn a_file_created_and_deleted_in_one_log_nets_to_nothing() {
+        let dir = testutil::repo("patch-create-delete");
+        std::fs::write(dir.join("keep.txt"), "k\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        std::fs::write(dir.join("tmp.txt"), "temp\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "add tmp"]);
+        git(&dir, &["rm", "-q", "tmp.txt"]);
+        git(&dir, &["commit", "-qm", "drop tmp"]);
+        let log = git(&dir, &["log", "-p", "-2"]);
+        let r = files_from_patch(&log, Some(&dir));
+        let paths: Vec<String> = r
+            .iter()
+            .flatten()
+            .map(|f| format!("{} {:?}", f.path, f.status))
+            .collect();
+        assert!(paths.is_empty(), "net change is nothing, got {paths:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_patch_copy_is_not_a_rename() {
+        // `git show -C -C` of a commit that copies a.txt to b.txt.
+        let p = "\
+diff --git a/a.txt b/b.txt
+similarity index 100%
+copy from a.txt
+copy to b.txt
+";
+        let files = files_from_patch(p, None).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "b.txt");
+        assert_ne!(
+            files[0].status,
+            Status::Renamed,
+            "a copy leaves a.txt in place"
+        );
+    }
+
+    #[test]
+    fn a_patch_copy_with_edits_is_a_new_file_with_the_whole_content() {
+        let dir = testutil::repo("patch-copy");
+        std::fs::write(dir.join("a.txt"), "a\nb\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        std::fs::write(dir.join("b.txt"), "a\nb\nc\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "copy"]);
+        let show = git(&dir, &["show", "-C", "-C", "--format=", "HEAD"]);
+        assert!(show.contains("copy from a.txt"), "{show}");
+        let files = files_from_patch(&show, Some(&dir)).unwrap();
+        assert_eq!(files.len(), 1);
+        let f = &files[0];
+        assert_eq!(
+            (f.path.as_str(), f.status, &f.old_path),
+            ("b.txt", Status::Untracked, &None)
+        );
+        assert!(f.old_bytes.is_empty());
+        assert_eq!(f.new_bytes, b"a\nb\nc\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_turned_into_a_symlink_is_one_mode_change() {
+        let dir = testutil::repo("patch-typechange");
+        std::fs::write(dir.join("f"), "x\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        // git writes a type change as a deletion and a new file of the same path.
+        let p = format!(
+            "\
+diff --git a/f b/f
+deleted file mode 100644
+index {}..0000000
+--- a/f
++++ /dev/null
+@@ -1 +0,0 @@
+-x
+diff --git a/f b/f
+new file mode 120000
+index 0000000..8d14cbf
+--- /dev/null
++++ b/f
+@@ -0,0 +1 @@
++a.txt
+\\ No newline at end of file
+",
+            git(&dir, &["rev-parse", "HEAD:f"]).trim()
+        );
+        let files = files_from_patch(&p, Some(&dir)).unwrap();
+        assert_eq!(files.len(), 1);
+        let f = &files[0];
+        assert_eq!(
+            (f.status, f.old_mode, f.mode),
+            (Status::Modified, Some(Mode::Regular), Mode::Symlink)
+        );
+        assert_eq!(f.hunks[0].header, crate::diff::MODE_CHANGED);
+        assert_eq!(f.new_bytes, b"a.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each file a patch review shows, as "path status".
+    fn rows(files: &[FileDiff]) -> Vec<String> {
+        files
+            .iter()
+            .map(|f| format!("{} {:?}", f.path, f.status))
+            .collect()
+    }
+
+    #[test]
+    fn a_log_with_a_commit_left_out_keeps_each_change() {
+        let dir = testutil::repo("patch-filtered-log");
+        std::fs::write(dir.join("keep.txt"), "k\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        std::fs::write(dir.join("f"), "v1\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "add f"]);
+        std::fs::write(dir.join("f"), "v2\n").unwrap();
+        git(&dir, &["commit", "-qam", "edit f"]);
+        git(&dir, &["rm", "-q", "f"]);
+        git(&dir, &["commit", "-qm", "del f"]);
+        // "edit f" is left out, so the deletion doesn't follow on from the add.
+        let log = git(&dir, &["log", "-p", "--grep=add f", "--grep=del f"]);
+        let files = files_from_patch(&log, Some(&dir)).unwrap();
+        assert_eq!(rows(&files), ["f Deleted", "f Untracked"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_turned_into_a_symlink_to_its_own_content_is_a_mode_change() {
+        let dir = testutil::repo("patch-typechange-same");
+        std::fs::write(dir.join("f"), "t.txt").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        let oid = git(&dir, &["rev-parse", "HEAD:f"]);
+        let oid = oid.trim();
+        let p = format!(
+            "\
+diff --git a/f b/f
+deleted file mode 100644
+index {oid}..0000000
+--- a/f
++++ /dev/null
+@@ -1 +0,0 @@
+-t.txt
+\\ No newline at end of file
+diff --git a/f b/f
+new file mode 120000
+index 0000000..{oid}
+--- /dev/null
++++ b/f
+@@ -0,0 +1 @@
++t.txt
+\\ No newline at end of file
+"
+        );
+        let files = files_from_patch(&p, Some(&dir)).unwrap();
+        assert_eq!(rows(&files), ["f Modified"]);
+        assert_eq!(files[0].mode, Mode::Symlink);
+        assert_eq!(files[0].hunks.len(), 1);
+        assert_eq!(files[0].hunks[0].header, crate::diff::MODE_CHANGED);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_deleted_and_added_back_in_a_series_keeps_both_changes() {
+        let dir = testutil::repo("patch-readd");
+        std::fs::write(dir.join("g.sh"), "echo\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        git(&dir, &["rm", "-q", "g.sh"]);
+        git(&dir, &["commit", "-qm", "del g"]);
+        std::fs::write(dir.join("g.sh"), "echo\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["update-index", "--chmod=+x", "g.sh"]);
+        git(&dir, &["commit", "-qm", "add g back"]);
+        let log = git(&dir, &["log", "-p", "-2", "--reverse"]);
+        let files = files_from_patch(&log, Some(&dir)).unwrap();
+        assert_eq!(rows(&files), ["g.sh Deleted", "g.sh Untracked"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_binary_file_keeps_its_mode_change() {
+        let p = "\
+diff --git a/x.bin b/x.bin
+old mode 100644
+new mode 100755
+index 1111111..2222222
+Binary files a/x.bin and b/x.bin differ
+";
+        let files = files_from_patch(p, None).unwrap();
+        let headers: Vec<&str> = files[0].hunks.iter().map(|h| h.header.as_str()).collect();
+        assert_eq!(headers, [crate::diff::MODE_CHANGED, crate::diff::BINARY]);
     }
 }
