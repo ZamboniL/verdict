@@ -50,6 +50,21 @@ Go through these in order:
 - If the title bar misbehaves under your window manager,
   `VERDICT_TITLE_BAR=system` uses the system's.
 
+## Chinese, Japanese or Korean text shows as boxes in the window
+
+The window doesn't bundle a font for these scripts, because one would add 15 to
+20 MB to verdict. It uses a font you have installed instead, and looks for it in
+these places when it opens:
+
+| System | Fonts |
+|---|---|
+| Linux | Noto Sans CJK (`fonts-noto-cjk` on Debian and Ubuntu), WenQuanYi Micro Hei or Zen Hei, Droid Sans Fallback, under `/usr/share/fonts` |
+| macOS | PingFang, Hiragino Sans, Apple SD Gothic Neo for Korean |
+| Windows | Microsoft YaHei (`msyh.ttc`), Yu Gothic (`YuGothM.ttc`), Malgun Gothic (`malgun.ttf`) for Korean |
+
+If none of them is there, install one and open verdict again. The terminal
+interface draws whatever your terminal's font can draw.
+
 ## The terminal interface doesn't open from the hook
 
 Claude Code is using its terminal while the hook runs, so verdict needs somewhere
