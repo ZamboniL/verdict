@@ -37,7 +37,7 @@ Cargo.toml	dependency
 | `large_deletion` | large deletion | medium | a hunk removes at least 30 lines and adds fewer than a third as many |
 | `todo` | TODO left | low | an added comment has a `TODO`, `FIXME`, `XXX` or `HACK` marker |
 | `debug` | debug output | low | an added line prints debug output (`dbg!`, `console.log`, `var_dump`, ...) |
-| `commented_out` | commented-out code | low | an added comment reads as code, such as `// foo(bar);` or `// let x = 1;`. A call needs its `(` right after the name, so `// Deprecated (use bar instead)` reads as prose. |
+| `commented_out` | commented-out code | low | an added comment reads as code |
 
 Debug output and escape hatches in test files don't raise flags.
 
@@ -70,9 +70,5 @@ signature that a formatter only spread over more lines.
 
 A file deleted as a whole gets no flags for what it removes. Deleting a file
 removes its tests, its assertions and all of its lines, and its diff already shows
-that the whole file is gone. The one exception is a deleted file that holds tests,
-which gets `test_removed`. That's a file matched by a test file pattern that names
-the file itself (`*_test.go`, `test_*.py`, `*.spec.*`), or a source file of a
-language pack inside a test directory (`tests/cli.rs`, `src/__tests__/a.ts`). A
-fixture, a README or other data in a test directory (`tests/fixtures/a.json`,
-`testdata/in.txt`) doesn't count.
+that the whole file is gone. The one exception is a deleted test file, which gets
+`test_removed`. Fixtures and other data in a test directory don't count.

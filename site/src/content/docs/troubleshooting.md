@@ -52,9 +52,8 @@ Go through these in order:
 
 ## Chinese, Japanese or Korean text shows as boxes in the window
 
-The window doesn't bundle a font for these scripts, because one would add 15 to
-20 MB to verdict. It uses a font you have installed instead, and looks for it in
-these places when it opens:
+The window uses a font you have installed for these scripts. It looks for one of
+these when it opens:
 
 | System | Fonts |
 |---|---|

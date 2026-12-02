@@ -159,16 +159,8 @@ result shows in the [Turn overview](turn.md#the-turn-overview). A failed check's
 lines of output go in the feedback, if the review sends any. Other reviews, like
 `--staged` or a commit range, don't run checks.
 
-When the review ends, verdict stops the check that's still running, along with
-anything it started, and skips the checks that haven't started yet. On Unix it
-sends `SIGTERM` to the check's shell and every process under it. On Windows it
-ends the check's process tree with `taskkill /T /F`. The feedback only reports
-checks that finished, so one stopped this way doesn't show up in it.
-
-Checks run in verdict's process group. If you press Ctrl-C in the terminal that
-started verdict, or close that terminal, the checks end along with verdict. If
-something kills verdict on its own (`kill <pid>`, for example), a check that's
-running finishes anyway.
+When the review ends, verdict stops any check that's still running and skips
+the ones that haven't started. A stopped check isn't in the feedback.
 
 ### `rules_file`
 
@@ -215,10 +207,8 @@ each value is a language. A glob without `/` matches the file name. A glob with
 "docker/**/*.env" = "shellscript"
 ```
 
-When more than one glob matches a file, the longest glob wins, as in VS Code. So
-in the example above, `docker/web/prod.env` gets `shellscript` even if you also
-map `"*.env"` to something else. Globs of the same length are tried in
-alphabetical order, because a TOML table doesn't keep the order you wrote it in.
+When more than one glob matches a file, the longest one wins, as in VS Code.
+Globs of the same length are tried in alphabetical order.
 
 See [Syntax highlighting](highlighting.md#choose-a-files-language) for the values
 you can use.

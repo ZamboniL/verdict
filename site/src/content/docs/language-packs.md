@@ -61,9 +61,7 @@ cargo test 2>&1 | verdict pack output
 ```
 
 `verdict pack output` reads a check's output on stdin and prints `failed` or
-`passed`, from the packs' failure patterns. It skips lines that start with a
-pass mark (`✓`, `✔` or `√`), because jest and mocha print those before a passing
-test's name, and a name like "returns 2 errors" says nothing about the run.
+`passed`, from the packs' failure patterns.
 
 ## Add a language pack
 
@@ -147,7 +145,7 @@ pattern = '!important\b'
 | `raw_strings` | bool | Rust's `r"..."` and `r#"..."#` strings. Default `false`. |
 | `test_region` | string | where test code sits inside other files. The one value is `"cfg_test_mod"`: from a `#[cfg(test)]` module to the end of the file. |
 | `noise` | globs | lockfiles, generated and vendored files to fold and sort last |
-| `test_paths` | globs | test files (`**/*_test.go`) and test directories (`**/tests/**`). Debug output and escape hatches in any file they match don't raise flags. Deleting a file raises `test_removed` when a glob that names files (one that doesn't end in `/**`) matches it, or when it's a source file of a pack in a matched directory: `tests/cli.rs` counts, `tests/fixtures/a.json` doesn't. |
+| `test_paths` | globs | test files (`**/*_test.go`) and test directories (`**/tests/**`). Debug output and escape hatches in them don't raise flags, and deleting a test file raises `test_removed`. |
 | `config` | globs | the config files of its tools (`**/tsconfig*.json`), which raise `ci_config` when they change |
 | `common_names` | strings | function names too common to search for callers by name (`new`, `__construct`) |
 
