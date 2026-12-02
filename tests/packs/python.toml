@@ -469,3 +469,74 @@ failed = true
 [[output]]
 text = '''===== 5 passed, 1 warning in 0.4s ====='''
 failed = false
+
+[[case]]
+name = "pyproject version after a closed dependency array"
+path = "pyproject.toml"
+old = '''
+[project]
+name = "x"
+dependencies = [
+  "requests>=2",
+]
+version = "0.1.0"
+'''
+new = '''
+[project]
+name = "x"
+dependencies = [
+  "requests>=2",
+]
+version = "0.2.0"
+'''
+flags = []
+
+[[case]]
+name = "pyproject dependency after a closed classifiers array"
+path = "pyproject.toml"
+old = '''
+[project]
+name = "x"
+classifiers = [
+  "Programming Language :: Python",
+]
+dependencies = [
+  "requests>=2",
+]
+'''
+new = '''
+[project]
+name = "x"
+classifiers = [
+  "Programming Language :: Python",
+]
+dependencies = [
+  "requests>=2",
+  "httpx>=0.27",
+]
+'''
+flags = ["dependency"]
+
+[[case]]
+name = "pyproject classifier in an array after a closed dependency array"
+path = "pyproject.toml"
+old = '''
+[project]
+dependencies = [
+  "requests[security]>=2",
+]
+classifiers = [
+  "Programming Language :: Python",
+]
+'''
+new = '''
+[project]
+dependencies = [
+  "requests[security]>=2",
+]
+classifiers = [
+  "Programming Language :: Python",
+  "License :: OSI Approved :: MIT License",
+]
+'''
+flags = []

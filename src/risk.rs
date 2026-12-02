@@ -659,6 +659,27 @@ fn hunk_flags(
     }
 }
 
+/// The `]`s less the `[`s of a TOML line, outside its strings and comment.
+fn toml_bracket_balance(line: &str) -> i32 {
+    let mut balance = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    for c in line.chars() {
+        match (quote, c) {
+            (Some('"'), _) if escaped => escaped = false,
+            (Some('"'), '\\') => escaped = true,
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '#') => break,
+            (None, ']') => balance += 1,
+            (None, '[') => balance -= 1,
+            _ => {}
+        }
+    }
+    balance
+}
+
 /// Whether line `i` (0-based) of a manifest is about dependencies, not the
 /// package's own version, name or settings, read the way its format says.
 fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
@@ -681,18 +702,25 @@ fn declares_dependency(m: &Manifest, lines: &[String], i: usize) -> bool {
             if t.starts_with('[') {
                 return table(t);
             }
+            // Brackets closed between a line and this one, read backwards: an
+            // array that closed before this line doesn't hold it.
+            let mut depth = 0i32;
             for l in lines[..i].iter().rev().map(|l| l.trim()) {
                 if l.starts_with('[') {
                     return table(l);
                 }
-                // An array that holds this line: `dependencies = [`.
-                if let Some((key, rest)) = l.split_once('=')
-                    && rest.trim_start().starts_with('[')
-                    && !rest.contains(']')
+                depth += toml_bracket_balance(l);
+                if depth >= 0 {
+                    continue;
+                }
+                // An array that holds this line: `dependencies = [`. One under
+                // another key (`classifiers = [`) holds it instead.
+                if let Some((key, _)) = l.split_once('=')
                     && is_dep(key)
                 {
                     return true;
                 }
+                depth = 0;
             }
             false
         }
