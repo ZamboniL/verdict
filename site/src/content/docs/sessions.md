@@ -22,9 +22,9 @@ session's transcript to check what that session could have touched:
 
 | The session... | The review shows |
 |---|---|
-| only replied, without using tools that change files | nothing, and verdict stays closed |
+| only replied, or only used tools that can't change files (`Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`, `TodoWrite` and the like) | nothing, and verdict stays closed |
 | only used file-editing tools (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) | the files it edited that changed during the turn |
-| ran shell commands or started sub-agents | every file that changed during the turn |
+| used any other tool, such as a shell command (`Bash`, `PowerShell`), a sub-agent or an MCP tool | every file that changed during the turn |
 
 Prompts you send while the agent is still working belong to the same turn. If the
 `Stop` hook finds no snapshot for the session, for example because the hooks were
