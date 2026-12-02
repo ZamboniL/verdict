@@ -37,6 +37,12 @@ the full-file view shows between hunks. Binary files can be approved or rejected
 as a whole, but not commented on line by line. Submodules aren't reviewed
 at all.
 
+## File names that aren't UTF-8
+
+verdict skips a file whose name isn't valid UTF-8, which Linux allows. It prints
+`verdict: skipping <name>: file name isn't valid UTF-8` and reviews the other
+files. The skipped file stays as it is, and approving the rest doesn't touch it.
+
 ## Pull requests
 
 `verdict pr` fetches the head once, when it starts. Run it again to see new

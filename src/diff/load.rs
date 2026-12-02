@@ -465,6 +465,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Linux file systems allow file names that aren't UTF-8; others don't.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_utf8_file_names_dont_break_the_review() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = testutil::repo("non-utf8-names");
+        let bad = dir.join(OsStr::from_bytes(b"bad\xff.txt"));
+        std::fs::write(&bad, "one\n").unwrap();
+        std::fs::write(dir.join("ok.txt"), "ok\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        // A tracked file with such a name, edited, plus a normal edit.
+        std::fs::write(&bad, "two\n").unwrap();
+        std::fs::write(dir.join("ok.txt"), "OK\n").unwrap();
+        let files = load(&dir, &git::Source::Worktree, None);
+        let files = files.expect("the review still opens");
+        assert!(files.iter().any(|f| f.path == "ok.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // A new file with such a name isn't shown as a deleted empty file.
+        let dir = testutil::repo("non-utf8-new");
+        std::fs::write(dir.join("ok.txt"), "ok\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join(OsStr::from_bytes(b"new\xfe.txt")), "hello\n").unwrap();
+        let files = load(&dir, &git::Source::Worktree, None).unwrap();
+        for f in &files {
+            let headers: Vec<&str> = f.hunks.iter().map(|h| h.header.as_str()).collect();
+            assert!(
+                !headers.contains(&"deleted empty file"),
+                "{}: {headers:?}",
+                f.path
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn renames_in_commit_ranges() {
         let dir = testutil::repo("rename-range");
