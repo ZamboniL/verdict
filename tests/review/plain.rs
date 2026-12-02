@@ -969,3 +969,14 @@ fn a_hunk_index_out_of_range_is_an_error_not_a_crash() {
     r.quit();
     r.finish();
 }
+
+#[test]
+fn base_outside_pr_is_an_error() {
+    let w = World::with("base-not-pr", &[("a.txt", "a\n")]);
+    w.write("a.txt", "b\n");
+    let mut r = w.review(&["--base", "main"]);
+    assert!(r.open().is_none(), "--base was ignored: a review opened");
+    let out = r.out.take().expect("verdict exited");
+    assert!(!out.status.success(), "--base was ignored");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--base"));
+}
