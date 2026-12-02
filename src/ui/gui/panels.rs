@@ -26,11 +26,10 @@ use eframe::egui::{
 const SWITCH_W: f32 = 196.0;
 
 impl App {
-    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, pal: &Palette, has_turn: bool) {
         let c = self.r.counts();
         let decided = c.total - c.pending;
         let will_send = self.r.will_send();
-        let has_turn = !brief::sections(&self.r).is_empty();
         let headline = brief::headline(&self.r);
         let unaddressed = self.r.linked.unaddressed.len();
 
@@ -667,6 +666,9 @@ impl App {
                     if resp.clicked() {
                         jump = Some(fi);
                     }
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
                     let hover = match &f.old_path {
                         Some(from) => format!("{}\nrenamed from {from}", f.path),
                         None => f.path.clone(),
@@ -674,9 +676,6 @@ impl App {
                     let resp = resp
                         .on_hover_text(hover)
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if !ui.is_rect_visible(rect) {
-                        continue;
-                    }
                     let ins = self.r.insight.get(fi);
                     file_row(
                         ui.painter(),

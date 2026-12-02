@@ -15,6 +15,11 @@ use crate::store;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Wait this long after the last edit before writing `draft.json`, so typing
+/// doesn't hit disk on every keystroke.
+const DEBOUNCE: Duration = Duration::from_millis(400);
 
 /// Entries older than this are dropped the next time a draft is saved.
 const MAX_AGE_SECS: u64 = 14 * 24 * 3600;
@@ -217,6 +222,8 @@ pub fn peek(repo: &Path) -> Vec<Peek> {
         keys: Vec::new(),
         review: String::new(),
         last: None,
+        last_rev: None,
+        pending_since: None,
         superseded: Vec::new(),
     };
     let store = d.load();
@@ -288,6 +295,10 @@ pub struct Drafts {
     review: String,
     /// What was last written for this review, to skip saves that change nothing.
     last: Option<String>,
+    /// `Review::rev` at the last save or debounce check, so idle frames are O(1).
+    last_rev: Option<u64>,
+    /// When the latest unsaved edit happened; flushed after `DEBOUNCE`.
+    pending_since: Option<Instant>,
     /// File and general-message keys this review had before a reload, forgotten
     /// with the current ones when it's discarded.
     superseded: Vec<String>,
@@ -303,6 +314,8 @@ impl Drafts {
             keys,
             review,
             last: None,
+            last_rev: None,
+            pending_since: None,
             superseded: Vec::new(),
         };
         let store = d.load();
@@ -318,8 +331,10 @@ impl Drafts {
         }
         if restored > 0 || !r.general.is_empty() || !r.rules.is_empty() {
             r.dirty = true;
+            r.touch();
         }
         d.last = Some(snapshot(r, 0));
+        d.last_rev = Some(r.rev);
         (d, restored)
     }
 
@@ -355,6 +370,8 @@ impl Drafts {
         }
         // The next save writes the reloaded review under its new keys.
         self.last = None;
+        self.last_rev = None;
+        self.pending_since = Some(Instant::now());
     }
 
     /// Drafts that neither restore nor save, e.g. for scripted screenshots, which must
@@ -366,6 +383,8 @@ impl Drafts {
             keys: Vec::new(),
             review: String::new(),
             last: None,
+            last_rev: None,
+            pending_since: None,
             superseded: Vec::new(),
         }
     }
@@ -390,12 +409,35 @@ impl Drafts {
         let _ = store::write_atomic(path, text);
     }
 
-    /// Save the review if anything changed since the last save. Cheap when nothing
-    /// did, so it can run after every frame or key.
+    /// Check whether `r` has edits to save, debouncing rapid edits (typing) so
+    /// frames stay O(1) and keystrokes don't block on disk I/O. Returns how long
+    /// until the next flush when a debounced save is pending.
+    pub fn tick(&mut self, r: &Review) -> Option<Duration> {
+        self.path.as_ref()?;
+        let now = Instant::now();
+        if self.last_rev != Some(r.rev) {
+            self.last_rev = Some(r.rev);
+            self.pending_since = Some(now);
+            return Some(DEBOUNCE);
+        }
+        if let Some(at) = self.pending_since {
+            let elapsed = now.saturating_duration_since(at);
+            if elapsed >= DEBOUNCE {
+                self.save(r);
+                return None;
+            }
+            return Some(DEBOUNCE - elapsed);
+        }
+        None
+    }
+
+    /// Save the review immediately if anything changed since the last save.
     pub fn save(&mut self, r: &Review) {
         if self.path.is_none() {
             return;
         }
+        self.last_rev = Some(r.rev);
+        self.pending_since = None;
         let snap = snapshot(r, 0);
         if self.last.as_ref() == Some(&snap) {
             return;
@@ -445,6 +487,7 @@ impl Drafts {
         self.write(&store);
         // Nothing more is saved for it, even if a frame is drawn after this.
         self.path = None;
+        self.pending_since = None;
     }
 }
 

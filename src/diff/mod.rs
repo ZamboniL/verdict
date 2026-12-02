@@ -19,7 +19,7 @@ pub use apply::apply;
 pub use feedback::feedback;
 pub use feedback::{Extra, feedback_with};
 pub use hunks::{Pair, compute_hunks, cut_emph, split_pairs};
-pub use load::load;
+pub use load::{load, load_worktree};
 pub use patch::{files_from_pair, files_from_patch, looks_like_diff, strip_ansi};
 
 use crate::git::{Mode, Status};
@@ -38,6 +38,7 @@ pub enum Kind {
 }
 
 /// One line of a hunk, with its line numbers in the old and new versions.
+#[derive(Clone)]
 pub struct DLine {
     pub kind: Kind,
     pub old_no: Option<usize>,
@@ -91,6 +92,7 @@ pub struct LineComment {
 
 /// One hunk: a changed span, its lines with context, and the reviewer's decision
 /// and notes on it.
+#[derive(Clone)]
 pub struct Hunk {
     /// Changed span in old/new line indices (context excluded).
     pub old: Range<usize>,
@@ -170,6 +172,30 @@ pub struct FileDiff {
     pub file_mode: Option<Decision>,
     /// The reason / comment for the whole file.
     pub note: String,
+}
+
+impl FileDiff {
+    /// Clone only the fields [`crate::risk::analyze`] reads, skipping raw byte
+    /// buffers, highlighting, and notes.
+    pub fn clone_for_risk(&self) -> FileDiff {
+        FileDiff {
+            path: self.path.clone(),
+            old_path: self.old_path.clone(),
+            status: self.status,
+            mode: self.mode,
+            old_mode: self.old_mode,
+            binary: self.binary,
+            new_exists: self.new_exists,
+            old_bytes: Vec::new(),
+            new_bytes: Vec::new(),
+            old: self.old.clone(),
+            new: self.new.clone(),
+            hunks: self.hunks.clone(),
+            hl: None,
+            file_mode: None,
+            note: String::new(),
+        }
+    }
 }
 
 /// The header of the hunk that stands for a file's mode change.

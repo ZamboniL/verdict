@@ -177,13 +177,12 @@ impl<'a> Hook<'a> {
         review.prior = prior;
         review.cfg = config::load();
         // Ctrl+R reads this session's files again, e.g. after you fixed one by hand.
-        review.watch = Some(crate::watch::Watch::new(
+        review.watch = Some(crate::watch::Watch::lazy(
             repo,
-            &git::Source::Worktree,
             Some(touched.clone()),
             Vec::new(),
         ));
-        review.prepare(repo);
+        review.prepare_fast(repo);
         let outcome = ui::run(repo.clone(), review, ui::Mode::Hook, choice, &cfg);
         // Whatever happened, the reviewed state is where the next Stop starts from.
         // Feedback sends the agent back to work in the same turn, and the next Stop

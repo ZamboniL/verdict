@@ -89,6 +89,8 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
             if capture.is_none() {
                 review.start_checks(&repo, move || wake.request_repaint());
             }
+            let wake_risk = cc.egui_ctx.clone();
+            review.start_risk(&repo, move || wake_risk.request_repaint());
             let ctx = cc.egui_ctx.clone();
             let jobs = hl_jobs(&review.files);
             let hl_left = jobs.len();
@@ -196,6 +198,7 @@ impl App {
             self.theme.save();
         }
         setup_style(ctx, self.theme.palette());
+        code::clear_galley_cache(ctx);
         for f in &mut self.r.files {
             f.hl = None;
         }
@@ -219,7 +222,11 @@ impl App {
                 spawn_highlighter_with_theme(jobs, self.theme.syntax_theme(), tx, move || {
                     wake.request_repaint();
                 });
+                let wake_risk = ctx.clone();
+                self.r
+                    .start_risk(&self.repo, move || wake_risk.request_repaint());
                 self.hl_rx = rx;
+                code::clear_galley_cache(ctx);
                 self.focus = Focus::default();
                 self.expanded_notes.clear();
                 self.hidden_hunk_notes.clear();
@@ -394,6 +401,7 @@ impl App {
                 Some(fi) => {
                     let e = self.r.toggle_full(fi);
                     self.effect(e);
+                    code::clear_galley_cache(ctx);
                 }
                 None => return false,
             },
@@ -503,11 +511,14 @@ impl eframe::App for App {
         while let Ok((i, hl)) = self.hl_rx.try_recv() {
             if let Some(f) = self.r.files.get_mut(i) {
                 f.hl = Some(hl);
+                code::clear_galley_cache(&ctx);
             }
             self.hl_left = self.hl_left.saturating_sub(1);
         }
         self.r.poll();
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        if self.r.auto_reload || self.r.live_active() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         if self.capture.is_none() && !ctx.text_edit_focused() {
             self.reload(&ctx, false);
         }
@@ -515,6 +526,9 @@ impl eframe::App for App {
         if self.r.take_moved() {
             self.focus.scroll_to_sel = true;
         }
+
+        let sections = crate::brief::sections(&self.r);
+        let has_turn = !sections.is_empty();
 
         // Top bar with 1px bottom hairline + 2px progress line
         let top_resp = egui::Panel::top("top")
@@ -532,7 +546,7 @@ impl eframe::App for App {
                 if self.frame.is_drawn() {
                     chrome::drag_area(ui, ui.max_rect().expand2(egui::vec2(18.0, 8.0)));
                 }
-                self.top_bar(ui, &pal);
+                self.top_bar(ui, &pal, has_turn);
             });
         let top_rect = top_resp.response.rect;
         ui.painter().hline(
@@ -552,8 +566,7 @@ impl eframe::App for App {
 
         // Recompute palette in case theme toggle clicked in top bar
         let pal = self.theme.palette();
-        let sections = crate::brief::sections(&self.r);
-        if self.tab == Tab::Turn && sections.is_empty() {
+        if self.tab == Tab::Turn && !has_turn {
             self.tab = Tab::Review;
         }
 
@@ -587,17 +600,31 @@ impl eframe::App for App {
         if self.frame == chrome::Frame::Own {
             chrome::edges(&ctx, &pal);
         }
+        if widgets::take_text_edited(&ctx) {
+            self.r.dirty = true;
+            self.r.touch();
+        }
+        if !self.done
+            && let Some(wait) = self.drafts.tick(&self.r)
+        {
+            ctx.request_repaint_after(wait);
+        }
+        let ready = self.hl_left == 0 && !self.r.risk_pending();
+        if let Some(c) = &mut self.capture {
+            c.after_frame(&ctx, ready);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if !self.done {
             self.drafts.save(&self.r);
-        }
-        if let Some(c) = &mut self.capture {
-            c.after_frame(&ctx, self.hl_left == 0);
         }
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let ready = self.hl_left == 0 && !self.r.risk_pending();
         if let Some(c) = &mut self.capture {
-            c.feed(ctx, raw, self.hl_left == 0);
+            c.feed(ctx, raw, ready);
         }
     }
 }

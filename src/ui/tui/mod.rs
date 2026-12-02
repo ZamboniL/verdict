@@ -90,6 +90,9 @@ struct App {
     visible: Vec<(usize, Option<usize>, diff::Pair)>,
     list_top: usize,
     drafts: Drafts,
+    /// Cached flattened rows for the diff view, keyed by `(r.view_rev, width)`.
+    rows_cache: Vec<rows::Row>,
+    rows_key: Option<(u64, usize)>,
 }
 
 /// Show `review` in the terminal until it's submitted (`Some`) or quit (`None`).
@@ -98,6 +101,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
     let jobs = hl_jobs(&review.files);
     let (drafts, restored) = Drafts::open(&repo, &mut review);
     review.start_checks(&repo, || {});
+    review.start_risk(&repo, || {});
     spawn_highlighter(jobs, tx, || {});
     let mut app = App {
         repo,
@@ -115,6 +119,8 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         visible: Vec::new(),
         list_top: 0,
         drafts,
+        rows_cache: Vec::new(),
+        rows_key: None,
     };
     if restored > 0 {
         app.info(format!(
@@ -124,26 +130,35 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
     install_panic_hook();
     let mut tty = Tty::open()?;
     let io = |e: std::io::Error| e.to_string();
+    let mut needs_draw = true;
     while !app.quit {
         while let Ok((i, hl)) = app.hl_rx.try_recv() {
             if let Some(f) = app.r.files.get_mut(i) {
                 f.hl = Some(hl);
+                needs_draw = true;
             }
         }
-        app.r.poll();
-        if matches!(app.state, State::Normal) {
-            app.reload(false);
+        if app.r.poll() {
+            needs_draw = true;
         }
-        app.drafts.save(&app.r);
-        tty.term.draw(|f| app.draw(f)).map_err(io)?;
+        if matches!(app.state, State::Normal) && app.reload(false) {
+            needs_draw = true;
+        }
+        app.drafts.tick(&app.r);
+        if needs_draw {
+            tty.term.draw(|f| app.draw(f)).map_err(io)?;
+            needs_draw = false;
+        }
         if !event::poll(Duration::from_millis(100)).map_err(io)? {
             continue;
         }
+        needs_draw = true;
         match app.handle(event::read().map_err(io)?) {
             Action::None => {}
             Action::EditInput => app.edit_input(&mut tty),
         }
     }
+    app.drafts.save(&app.r);
     drop(tty);
     Ok(app.result)
 }
@@ -169,16 +184,23 @@ impl App {
     }
 
     /// Read the diff again if it changed (watch mode), or now when asked.
-    fn reload(&mut self, now: bool) {
+    /// Returns whether the screen needs redrawing.
+    fn reload(&mut self, now: bool) -> bool {
         match crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now) {
             Ok(Some((jobs, msg))) => {
                 let (tx, rx) = mpsc::channel();
                 spawn_highlighter(jobs, tx, || {});
+                self.r.start_risk(&self.repo, || {});
                 self.hl_rx = rx;
+                self.rows_key = None;
                 self.info(msg);
+                true
             }
-            Ok(None) => {}
-            Err(e) => self.error(e),
+            Ok(None) => false,
+            Err(e) => {
+                self.error(e);
+                true
+            }
         }
     }
 
@@ -198,6 +220,7 @@ impl App {
 
     fn set_text(&mut self, t: Target, s: String) {
         self.r.dirty = true;
+        self.r.touch();
         match t {
             Target::Hunk(fi, hi) => self.r.files[fi].hunks[hi].note = s,
             Target::Line(fi, hi, ci) => {

@@ -127,7 +127,9 @@ impl App {
                 return self.effect(e);
             }
             Command::LeaveLines => self.r.lines = None,
-            Command::Reload => self.reload(true),
+            Command::Reload => {
+                self.reload(true);
+            }
             Command::AgentMessage => {
                 if crate::brief::sections(&self.r).is_empty() {
                     self.info("nothing is known about the turn behind this review");

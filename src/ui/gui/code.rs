@@ -9,6 +9,48 @@ use crate::highlight::Span;
 use eframe::egui::{
     self, Color32, FontId, Rect, Sense, Stroke, TextFormat, pos2, text::LayoutJob, vec2,
 };
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// Bounded cache of shaped diff-line galleys, stored in `egui::Context` temp data
+/// and cleared on reload, theme toggle, full-file toggle, or highlight arrival.
+#[derive(Clone, Default)]
+struct GalleyCache(Arc<Mutex<HashMap<GalleyKey, Arc<egui::Galley>>>>);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GalleyKey {
+    /// Address of the `DLine` in the active `Review` (invalidated whenever `files`
+    /// or `full` gaps are replaced).
+    line_ptr: usize,
+    kind: u8,
+    has_hl: bool,
+    theme_tag: u8,
+    font_bits: u32,
+}
+
+const GALLEY_CACHE_MAX: usize = 4096;
+
+fn galley_cache_id() -> egui::Id {
+    egui::Id::unique("verdict_galley_cache")
+}
+
+/// Clear all cached diff-line galleys (call when files, highlights, gaps, or theme change).
+pub(super) fn clear_galley_cache(ctx: &egui::Context) {
+    let cache = ctx.data_mut(|d| d.get_temp::<GalleyCache>(galley_cache_id()));
+    if let Some(GalleyCache(m)) = cache
+        && let Ok(mut map) = m.lock()
+    {
+        map.clear();
+    }
+}
+
+fn galley_cache(ctx: &egui::Context) -> GalleyCache {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<GalleyCache>(galley_cache_id())
+            .clone()
+    })
+}
 
 /// What a block of rows reports back.
 #[derive(Default)]
@@ -100,6 +142,7 @@ fn gutter_hover(resp: egui::Response, gutters: &[egui::Rangef], gap: bool) -> eg
 }
 
 /// The background, line numbers, sign, code and markers of one line in `cell`.
+#[allow(clippy::too_many_arguments)]
 fn paint_line(
     p: &mut egui::Painter,
     cell: Rect,
@@ -108,6 +151,7 @@ fn paint_line(
     li: usize,
     c: &HunkCtx,
     commented: &[bool],
+    cache: &GalleyCache,
 ) {
     let pal = c.pal;
     let num_w = nums.last().map_or(0.0, |n| n.0);
@@ -124,14 +168,17 @@ fn paint_line(
             bg,
         );
     }
+    let num_font = mono_light(c.mono.size - 1.5);
     for &(x, no) in nums {
-        p.text(
-            pos2(cell.left() + x - 10.0, cell.center().y),
-            egui::Align2::RIGHT_CENTER,
-            no.map(|n| n.to_string()).unwrap_or_default(),
-            mono_light(c.mono.size - 1.5),
-            num_col,
-        );
+        if let Some(n) = no {
+            p.text(
+                pos2(cell.left() + x - 10.0, cell.center().y),
+                egui::Align2::RIGHT_CENTER,
+                n.to_string(),
+                num_font.clone(),
+                num_col,
+            );
+        }
     }
     if c.gap {
         p.set_opacity(0.55);
@@ -143,6 +190,7 @@ fn paint_line(
         c.char_w * 2.2,
         l,
         c,
+        cache,
     );
     p.set_opacity(1.0);
     if commented.get(li).copied().unwrap_or(false) {
@@ -172,19 +220,24 @@ fn diff_lines(
     }
     let mut painter = ui.painter().clone();
     let clip = ui.clip_rect();
-    for (i, &(li, _)) in rows.iter().enumerate() {
+    if c.scroll_to_cursor
+        && let Some(cur) = c.cursor
+        && let Some(i) = rows.iter().position(|&(li, _)| li == Some(cur))
+    {
+        let top = rect.top() + i as f32 * c.row_h;
+        let row = Rect::from_min_size(pos2(rect.left(), top), vec2(width, c.row_h));
+        ui.scroll_to_rect(row.with_min_y(row.top() - c.pinned_h), None);
+    }
+    let first = ((clip.top() - rect.top()) / c.row_h).floor().max(0.0) as usize;
+    let last = (((clip.bottom() - rect.top()) / c.row_h).ceil().max(0.0) as usize).min(rows.len());
+    let cache = galley_cache(ui.ctx());
+    for (i, &(li, _)) in rows.iter().enumerate().take(last).skip(first) {
         let Some(li) = li else { continue };
         let l = &lines[li];
         let top = rect.top() + i as f32 * c.row_h;
         let row = Rect::from_min_size(pos2(rect.left(), top), vec2(width, c.row_h));
-        if c.scroll_to_cursor && c.cursor == Some(li) {
-            ui.scroll_to_rect(row.with_min_y(row.top() - c.pinned_h), None);
-        }
-        if !clip.intersects(row) {
-            continue;
-        }
         let nums = [(num_w, l.old_no), (gutter, l.new_no)];
-        paint_line(&mut painter, row, &nums, l, li, c, commented);
+        paint_line(&mut painter, row, &nums, l, li, c, commented, &cache);
     }
     (resp, rect, gutters)
 }
@@ -215,12 +268,21 @@ fn split_lines(
     }
     let clip = ui.clip_rect();
     let painter = ui.painter().clone();
-    for (i, &(left, right)) in pairs.iter().enumerate() {
+    if c.scroll_to_cursor
+        && let Some(cur) = c.cursor
+        && let Some(i) = pairs
+            .iter()
+            .position(|&(left, right)| left == Some(cur) || right == Some(cur))
+    {
         let top = rect.top() + i as f32 * c.row_h;
-        if c.scroll_to_cursor && c.cursor.is_some() && [left, right].contains(&c.cursor) {
-            let row = Rect::from_min_size(pos2(rect.left(), top), vec2(half * 2.0, c.row_h));
-            ui.scroll_to_rect(row.with_min_y(top - c.pinned_h), None);
-        }
+        let row = Rect::from_min_size(pos2(rect.left(), top), vec2(half * 2.0, c.row_h));
+        ui.scroll_to_rect(row.with_min_y(top - c.pinned_h), None);
+    }
+    let first = ((clip.top() - rect.top()) / c.row_h).floor().max(0.0) as usize;
+    let last = (((clip.bottom() - rect.top()) / c.row_h).ceil().max(0.0) as usize).min(pairs.len());
+    let cache = galley_cache(ui.ctx());
+    for (i, &(left, right)) in pairs.iter().enumerate().take(last).skip(first) {
+        let top = rect.top() + i as f32 * c.row_h;
         for (side, idx) in [(0.0, left), (1.0, right)] {
             let x0 = rect.left() + side * half;
             let cell = Rect::from_min_size(pos2(x0, top), vec2(half, c.row_h));
@@ -234,7 +296,7 @@ fn split_lines(
             let l = &lines[li];
             let no = if side == 0.0 { l.old_no } else { l.new_no };
             let mut p = painter.with_clip_rect(cell.intersect(clip));
-            paint_line(&mut p, cell, &[(num_w, no)], l, li, c, commented);
+            paint_line(&mut p, cell, &[(num_w, no)], l, li, c, commented, &cache);
         }
     }
     let mid = rect.left() + half;
@@ -299,7 +361,14 @@ fn span_format(sp: &Span, font: &FontId, background: Color32) -> TextFormat {
 }
 
 /// The +/- sign at `at`, then the highlighted code `code_dx` further right.
-fn paint_code(painter: &egui::Painter, at: egui::Pos2, code_dx: f32, l: &DLine, c: &HunkCtx) {
+fn paint_code(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    code_dx: f32,
+    l: &DLine,
+    c: &HunkCtx,
+    cache: &GalleyCache,
+) {
     let pal = c.pal;
     let (sign, sign_col) = match l.kind {
         Kind::Ctx => (" ", pal.muted),
@@ -307,20 +376,36 @@ fn paint_code(painter: &egui::Painter, at: egui::Pos2, code_dx: f32, l: &DLine, 
         Kind::Del => ("−", pal.red),
     };
     painter.text(at, egui::Align2::LEFT_TOP, sign, c.mono.clone(), sign_col);
+    let key = GalleyKey {
+        line_ptr: std::ptr::from_ref(l) as usize,
+        kind: l.kind as u8,
+        has_hl: c.hl.is_some(),
+        theme_tag: pal.canvas.r(),
+        font_bits: c.mono.size.to_bits(),
+    };
+    if let Ok(map) = cache.0.lock()
+        && let Some(galley) = map.get(&key)
+    {
+        painter.galley(at + vec2(code_dx, 0.0), galley.clone(), pal.text);
+        return;
+    }
     let spans = c.hl.and_then(|hl| match l.kind {
         Kind::Del => hl.old.get(l.old_no? - 1),
         _ => hl.new.get(l.new_no? - 1),
     });
     let [r, g, b, _] = pal.text.to_array();
-    let plain = Span {
-        rgb: [r, g, b],
-        italic: false,
-        underline: false,
-        text: l.text.clone(),
-    };
+    let plain;
     let segs: Vec<(&str, &Span)> = match spans {
         Some(spans) if !spans.is_empty() => spans.iter().map(|s| (s.text.as_str(), s)).collect(),
-        _ => vec![(plain.text.as_str(), &plain)],
+        _ => {
+            plain = Span {
+                rgb: [r, g, b],
+                italic: false,
+                underline: false,
+                text: String::new(),
+            };
+            vec![(l.text.as_str(), &plain)]
+        }
     };
     let emph = match l.kind {
         Kind::Add => pal.add_emph,
@@ -329,12 +414,19 @@ fn paint_code(painter: &egui::Painter, at: egui::Pos2, code_dx: f32, l: &DLine, 
     let mut job = LayoutJob::default();
     for (text, sp, inside) in diff::cut_emph(segs, &l.emph) {
         let bg = if inside { emph } else { Color32::TRANSPARENT };
-        job.append(
-            &text.replace('\t', "    "),
-            0.0,
-            span_format(sp, c.mono, bg),
-        );
+        let expanded: Cow<'_, str> = if text.as_bytes().contains(&b'\t') {
+            Cow::Owned(text.replace('\t', "    "))
+        } else {
+            Cow::Borrowed(text)
+        };
+        job.append(&expanded, 0.0, span_format(sp, c.mono, bg));
     }
     let galley = painter.layout_job(job);
+    if let Ok(mut map) = cache.0.lock() {
+        if map.len() >= GALLEY_CACHE_MAX {
+            map.clear();
+        }
+        map.insert(key, galley.clone());
+    }
     painter.galley(at + vec2(code_dx, 0.0), galley, pal.text);
 }

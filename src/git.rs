@@ -187,11 +187,25 @@ impl Mode {
 }
 
 /// Whether git records the executable bit in this repository (`core.fileMode`).
-/// Never where files have no such bit.
+/// Never where files have no such bit. Cached per repository.
 pub fn tracks_exec_bit(repo: &Path) -> bool {
-    cfg!(unix)
-        && run(repo, &["config", "--bool", "core.fileMode"])
-            .map_or(true, |o| String::from_utf8_lossy(&o).trim() != "false")
+    if !cfg!(unix) {
+        return false;
+    }
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, bool>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock()
+        && let Some(&v) = map.get(repo)
+    {
+        return v;
+    }
+    let v = run(repo, &["config", "--bool", "core.fileMode"])
+        .map_or(true, |o| String::from_utf8_lossy(&o).trim() != "false");
+    if let Ok(mut map) = cache.lock() {
+        map.insert(repo.to_path_buf(), v);
+    }
+    v
 }
 
 /// The mode git would record for a working-tree file with metadata `meta` (from
@@ -366,6 +380,43 @@ pub fn blobs(repo: &Path, oids: &[&str]) -> Result<Vec<Vec<u8>>> {
             return Err(bad());
         }
         blobs.push(rest[..size].to_vec());
+        rest = &rest[size + 1..];
+    }
+    Ok(blobs)
+}
+
+/// Like [`blobs`], but missing or non-blob objects become `None` instead of an error.
+pub fn blobs_opt(repo: &Path, oids: &[&str]) -> Result<Vec<Option<Vec<u8>>>> {
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let input = oids.join("\n") + "\n";
+    let out = run_stdin(repo, &["cat-file", "--batch"], input.as_bytes())?;
+    let bad = || Error::Invalid("git cat-file --batch: unexpected output".into());
+    let mut rest = out.as_slice();
+    let mut blobs = Vec::with_capacity(oids.len());
+    for _ in oids {
+        let nl = rest.iter().position(|b| *b == b'\n').ok_or_else(bad)?;
+        let header = String::from_utf8_lossy(&rest[..nl]).into_owned();
+        rest = &rest[nl + 1..];
+        let mut parts = header.split(' ');
+        let (_, kind, size) = (parts.next(), parts.next(), parts.next());
+        let Some(Ok(size)) = size
+            .filter(|_| parts.next().is_none())
+            .map(str::parse::<usize>)
+        else {
+            // "<oid> missing" or ambiguous: no body follows.
+            blobs.push(None);
+            continue;
+        };
+        if rest.len() < size + 1 {
+            return Err(bad());
+        }
+        if kind == Some("blob") {
+            blobs.push(Some(rest[..size].to_vec()));
+        } else {
+            blobs.push(None);
+        }
         rest = &rest[size + 1..];
     }
     Ok(blobs)
@@ -656,10 +707,16 @@ pub enum Hash {
 
 /// The object id of each working-tree file in `paths` (repo-relative), in order.
 pub fn hash_files(repo: &Path, paths: &[&str], how: Hash) -> Result<Vec<String>> {
-    let raw = hash_object_files(repo, paths, Some("--no-filters"))?;
-    if let Hash::Raw = how {
-        return Ok(raw);
+    match how {
+        Hash::Raw => hash_object_files(repo, paths, Some("--no-filters")),
+        Hash::Stored => hash_files_both(repo, paths).map(|(_, stored)| stored),
     }
+}
+
+/// Both the raw (`--no-filters`) and stored (`git add`) object ids for `paths`,
+/// avoiding a redundant `hash-object --no-filters` pass when callers need both.
+pub fn hash_files_both(repo: &Path, paths: &[&str]) -> Result<(Vec<String>, Vec<String>)> {
+    let raw = hash_object_files(repo, paths, Some("--no-filters"))?;
     let mut oids = hash_object_files(repo, paths, None)?;
     // `hash-object` doesn't read the index, and `git add` leaves a file's line
     // endings alone when its index version already has a CR (`core.autocrlf`,
@@ -667,13 +724,13 @@ pub fn hash_files(repo: &Path, paths: &[&str], how: Hash) -> Result<Vec<String>>
     // copy of the index, which gives the form git really stores.
     let converted: Vec<usize> = (0..paths.len()).filter(|&i| oids[i] != raw[i]).collect();
     if converted.is_empty() {
-        return Ok(oids);
+        return Ok((raw, oids));
     }
     let list: Vec<&str> = converted.iter().map(|&i| paths[i]).collect();
     for (i, oid) in converted.into_iter().zip(add_to_index_copy(repo, &list)?) {
         oids[i] = oid;
     }
-    Ok(oids)
+    Ok((raw, oids))
 }
 
 /// The blob `git add` stores for each working-tree file in `paths`, in order. The

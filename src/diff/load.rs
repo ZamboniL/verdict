@@ -23,6 +23,32 @@ pub fn load(
     } else {
         None
     };
+    let changed = match &base {
+        Some(b) => b.changed(repo)?,
+        None => git::changed_in(repo, source)?,
+    };
+    load_inner(repo, source, base, changed, only)
+}
+
+/// Like [`load`] for [`git::Source::Worktree`], reusing an already-loaded `base`
+/// and `changed` entry list.
+pub fn load_worktree(
+    repo: &Path,
+    base: crate::base::Base,
+    changed: Vec<git::Entry>,
+    only: Option<&std::collections::HashSet<String>>,
+) -> git::Result<Vec<FileDiff>> {
+    load_inner(repo, &git::Source::Worktree, Some(base), changed, only)
+}
+
+fn load_inner(
+    repo: &Path,
+    source: &git::Source,
+    base: Option<crate::base::Base>,
+    changed: Vec<git::Entry>,
+    only: Option<&std::collections::HashSet<String>>,
+) -> git::Result<Vec<FileDiff>> {
+    let worktree = *source == git::Source::Worktree;
     let (old_rev, new_rev) = match (&base, source.revs()) {
         (Some(_), _) => (Rev::Tree("HEAD"), Rev::Tree("HEAD")),
         (None, Some(r)) => r,
@@ -32,10 +58,6 @@ pub fn load(
                 source.describe()
             )));
         }
-    };
-    let changed = match &base {
-        Some(b) => b.changed(repo)?,
-        None => git::changed_in(repo, source)?,
     };
     let entries: Vec<git::Entry> = changed
         .into_iter()
@@ -176,9 +198,8 @@ fn stored_forms(repo: &Path, paths: &[&str]) -> git::Result<HashMap<String, Vec<
     if paths.is_empty() {
         return Ok(HashMap::new());
     }
-    let raw = git::hash_files(repo, paths, git::Hash::Raw)?;
-    let stored = git::hash_files(repo, paths, git::Hash::Stored)?;
-    // `Hash::Stored` has written the stored form of each file it converts.
+    let (raw, stored) = git::hash_files_both(repo, paths)?;
+    // `hash_files_both` has written the stored form of each file it converts.
     let (converted, oids): (Vec<&str>, Vec<&str>) = paths
         .iter()
         .zip(raw.iter().zip(&stored))

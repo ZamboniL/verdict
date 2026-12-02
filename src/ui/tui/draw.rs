@@ -565,6 +565,8 @@ mod tests {
             visible: Vec::new(),
             list_top: 0,
             drafts,
+            rows_cache: Vec::new(),
+            rows_key: None,
         };
         let mut term = Terminal::new(TestBackend::new(60, 1)).unwrap();
         term.draw(|f| app.text_box(f, Rect::new(0, 0, 60, 1), &inp))

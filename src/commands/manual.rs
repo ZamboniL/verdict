@@ -46,11 +46,12 @@ pub enum SessionArg {
 fn pick_session(
     repo: &Path,
     arg: SessionArg,
+    entries: &[git::Entry],
 ) -> Result<Option<(String, handoff::Owner, HashSet<String>)>, String> {
     if matches!(arg, SessionArg::Off) {
         return Ok(None);
     }
-    let now = session::snapshot(repo)?;
+    let now = session::snapshot_from_entries(repo, entries)?;
     let mut found = handoff::attribute(repo, &now);
     if let SessionArg::Id(id) = arg {
         let Some((id, _)) = handoff::find(repo, &id) else {
@@ -153,20 +154,28 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
                 None if staged => git::Source::Staged,
                 None => git::Source::Worktree,
             };
-            let picked = if source == git::Source::Worktree {
-                pick_session(&repo, sess)?
+            let (files, picked) = if source == git::Source::Worktree {
+                let base = crate::base::load(&repo)?;
+                let entries = base.changed(&repo)?;
+                let picked = pick_session(&repo, sess, &entries)?;
+                let only = picked.as_ref().map(|(_, _, files)| files);
+                let files = diff::load_worktree(&repo, base, entries, only)?;
+                (files, picked)
             } else if let SessionArg::Id(_) = sess {
                 return Err("--session only works for the working tree's changes".into());
             } else {
-                None
+                let files = diff::load(&repo, &source, None)?;
+                (files, None)
             };
-            let only = picked.as_ref().map(|(_, _, files)| files);
-            let files = diff::load(&repo, &source, only)?;
             (repo, source, files, picked)
         }
     };
     let only = picked.as_ref().map(|(_, _, files)| files.clone());
-    let follow = Watch::new(&repo, &source, only, repo_paths(&pathspec, &repo));
+    let follow = if watch {
+        Watch::new(&repo, &source, only, repo_paths(&pathspec, &repo))
+    } else {
+        Watch::lazy(&repo, only, repo_paths(&pathspec, &repo))
+    };
     let files: Vec<FileDiff> = files
         .into_iter()
         .filter(|f| follow.wants(&f.path, f.old_path.as_deref()))
@@ -220,7 +229,7 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         }
         None => ui::Mode::Manual,
     };
-    review.prepare(&repo);
+    review.prepare_fast(&repo);
     let review_target = review.github.clone();
     let outcome = ui::run(repo.clone(), review, mode, choice, &cfg)?;
     // The review changed files: keep what's left of them as the session's.

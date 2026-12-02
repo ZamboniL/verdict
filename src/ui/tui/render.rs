@@ -33,7 +33,13 @@ impl App {
             );
             return;
         }
-        let rows = self.rows(area.width as usize);
+        let width = area.width as usize;
+        let key = (self.r.view_rev, width);
+        if self.rows_key != Some(key) {
+            self.rows_cache = self.rows(width);
+            self.rows_key = Some(key);
+        }
+        let rows = std::mem::take(&mut self.rows_cache);
         let h = area.height as usize;
         if self.r.take_moved() {
             self.scroll_into_view(&rows, h);
@@ -70,6 +76,7 @@ impl App {
             let x = area.right().saturating_sub(label.len() as u16);
             buf.set_string(x, area.bottom() - 1, label, fg(pal::DIM).bg(pal::PANEL));
         }
+        self.rows_cache = rows;
     }
 
     /// Scroll so the selected hunk is in view (with its file header, if it's the

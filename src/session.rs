@@ -26,25 +26,37 @@ pub type Snapshot = BTreeMap<String, String>;
 
 /// The content hash of every changed file in `repo`, as the hooks record it.
 pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
-    let entries = crate::base::load(repo)?.changed(repo)?;
+    snapshot_and_base(repo).map(|(snap, _)| snap)
+}
+
+/// Like [`snapshot`], also returning the loaded [`crate::base::Base`] so callers
+/// that need both don't load `Base` twice.
+pub fn snapshot_and_base(repo: &Path) -> git::Result<(Snapshot, crate::base::Base)> {
+    let base = crate::base::load(repo)?;
+    let entries = base.changed(repo)?;
+    let snap = snapshot_from_entries(repo, &entries)?;
+    Ok((snap, base))
+}
+
+/// Build a [`Snapshot`] from already-computed [`crate::base::Base::changed`] entries.
+pub fn snapshot_from_entries(repo: &Path, entries: &[git::Entry]) -> git::Result<Snapshot> {
     let mut snap = Snapshot::new();
     let mut present = Vec::new();
     for e in entries {
         if e.status == Status::Deleted || !git::on_disk(repo, &e.path) {
-            snap.insert(e.path, "-".into());
+            snap.insert(e.path.clone(), "-".into());
         } else {
-            present.push(e.path);
+            present.push(e.path.as_str());
         }
     }
-    let paths: Vec<&str> = present.iter().map(String::as_str).collect();
-    let shas = git::hash_files(repo, &paths, git::Hash::Raw)?;
+    let shas = git::hash_files(repo, &present, git::Hash::Raw)?;
     let exec_bit = git::tracks_exec_bit(repo);
     snap.extend(present.into_iter().zip(shas).map(|(p, sha)| {
         let exec = exec_bit
-            && std::fs::symlink_metadata(repo.join(&p))
+            && std::fs::symlink_metadata(repo.join(p))
                 .is_ok_and(|m| git::worktree_mode(&m, None, exec_bit) == git::Mode::Executable);
         let sha = if exec { sha + " x" } else { sha };
-        (p, sha)
+        (p.to_owned(), sha)
     }));
     Ok(snap)
 }

@@ -351,15 +351,19 @@ fn grammar_of(f: &FileDiff) -> Option<String> {
         .filter(|l| l != giallo::PLAIN_GRAMMAR_NAME)
 }
 
+/// Cap grammar-based classification at the same line limit as syntax highlighting,
+/// so huge files fall back to the fast line lexer instead of stalling `giallo`.
+const MAX_LEX_LINES: usize = 50_000;
+
 impl<'p> Lexed<'p> {
     fn of(f: &FileDiff, lang: Option<&str>, pack: Option<&'p Pack>) -> Lexed<'p> {
-        let reg = crate::highlight::registry();
         let Some(lang) = lang else {
             return Lexed {
                 pack,
                 ..Lexed::default()
             };
         };
+        let reg = crate::highlight::registry();
         // Highlighting runs from the top: stop at the last line that changed.
         let last = |k: Kind| {
             f.hunks
@@ -371,6 +375,7 @@ impl<'p> Lexed<'p> {
                 .unwrap_or(0)
         };
         let split = |lines: &[String], upto: usize| -> Vec<(String, String)> {
+            let upto = upto.min(MAX_LEX_LINES);
             if upto == 0 {
                 return Vec::new();
             }
@@ -1083,6 +1088,56 @@ fn caller_flags(
             detail: detail.trim_end().to_owned(),
         });
     }
+}
+
+/// Fast synchronous pass for startup: computes noise, file flags, and hunk flags
+/// using the lightweight line lexer (no `giallo` grammar loading and no `git grep`
+/// caller searches). Used so the UI opens immediately while full [`analyze`] runs
+/// on a background thread.
+pub fn analyze_fast(files: &[FileDiff], cfg: &ReviewConfig) -> Vec<Insight> {
+    let noise: Vec<bool> = files.iter().map(|f| is_noise(f, cfg)).collect();
+    let mut flags: Vec<Vec<Flag>> = vec![Vec::new(); files.len()];
+    for (fi, f) in files.iter().enumerate() {
+        if noise[fi] {
+            continue;
+        }
+        file_flags(f, &mut flags[fi]);
+        if !f.binary && f.status != Status::Deleted {
+            let pack = if is_prose(&f.ext().to_ascii_lowercase()) {
+                None
+            } else {
+                crate::packs::for_file(&f.path, None)
+            };
+            let tests = TestRegion::of(f, pack);
+            let lexed = Lexed {
+                pack,
+                ..Lexed::default()
+            };
+            let mut moved: HashMap<String, usize> = HashMap::new();
+            if let Some(p) = pack {
+                for l in f.hunks.iter().flat_map(|h| &h.lines) {
+                    if l.kind == Kind::Add && p.test_def.hit(&l.text) {
+                        *moved.entry(squash(&l.text)).or_default() += 1;
+                    }
+                }
+            }
+            for (hi, h) in f.hunks.iter().enumerate() {
+                hunk_flags(f, hi, h, &tests, &lexed, &mut moved, &mut flags[fi]);
+            }
+        }
+    }
+    flags
+        .into_iter()
+        .zip(noise)
+        .map(|(mut flags, noise)| {
+            flags.sort_by_key(|f| (std::cmp::Reverse(f.severity()), f.hunk, f.line));
+            Insight {
+                flags,
+                noise,
+                author: None,
+            }
+        })
+        .collect()
 }
 
 /// Everything the review knows about each file. `repo` is given for a review of

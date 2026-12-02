@@ -264,8 +264,13 @@ pub fn start_turn(repo: &Path) {
 /// A review of the working tree is opening. Until one approves everything, new
 /// turns keep the base where it is.
 pub fn mark_pending(repo: &Path) {
-    if load(repo).is_ok()
-        && let Some(mut st) = read::<State>(repo, "base.json")
+    let st = read::<State>(repo, "base.json").or_else(|| {
+        load(repo)
+            .ok()
+            .and_then(|_| read::<State>(repo, "base.json"))
+    });
+    if let Some(mut st) = st
+        && !st.pending
     {
         st.pending = true;
         let _ = write(repo, "base.json", &st);

@@ -608,10 +608,13 @@ impl Registry {
                         let ThemeVariant::Single(st) = t.style else {
                             return None;
                         };
-                        let kind = match st.foreground.as_hex().to_ascii_lowercase().as_str() {
-                            h if h.starts_with("#020202") => TokKind::Comment,
-                            h if h.starts_with("#030303") => TokKind::Str,
-                            _ => TokKind::Code,
+                        let hex = st.foreground.as_hex();
+                        let kind = if hex.starts_with("#020202") {
+                            TokKind::Comment
+                        } else if hex.starts_with("#030303") {
+                            TokKind::Str
+                        } else {
+                            TokKind::Code
                         };
                         Some((kind, t.text.trim_end_matches('\n').to_owned()))
                     })
@@ -706,9 +709,15 @@ fn source_text(lines: &[String], upto: usize) -> Option<(String, usize)> {
         return None;
     }
     // giallo breaks lines at a lone '\r' too; blank those to keep our numbering.
-    let mut text = String::new();
+    let cap: usize = lines[..n].iter().map(|l| l.len() + 1).sum();
+    let mut text = String::with_capacity(cap);
     for l in &lines[..n] {
-        text.push_str(&l.trim_end_matches(['\n', '\r']).replace('\r', " "));
+        let trimmed = l.trim_end_matches(['\n', '\r']);
+        if trimmed.as_bytes().contains(&b'\r') {
+            text.push_str(&trimmed.replace('\r', " "));
+        } else {
+            text.push_str(trimmed);
+        }
         text.push('\n');
     }
     Some((text, n))

@@ -321,6 +321,17 @@ pub(super) fn note_box_id(
     note_box_inner(ui, Some(id), buf, hint, fill, border, pal, rows)
 }
 
+/// Temp flag set on `egui::Context` when any note box or reason chip mutates a
+/// review buffer in this frame, so `App` can bump `Review::rev` in one place.
+pub(super) fn mark_text_edited(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("verdict_text_edited"), true));
+}
+
+pub(super) fn take_text_edited(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("verdict_text_edited")))
+        .unwrap_or(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn note_box_inner(
     ui: &mut egui::Ui,
@@ -345,11 +356,15 @@ fn note_box_inner(
     if let Some(id) = id {
         edit = edit.id(id);
     }
-    ui.add(
+    let resp = ui.add(
         edit.hint_text(RichText::new(hint).color(pal.faint))
             .desired_width(f32::INFINITY)
             .frame(frame),
-    )
+    );
+    if resp.changed() {
+        mark_text_edited(ui.ctx());
+    }
+    resp
 }
 
 /// Saved reasons as quiet pill chips under an empty note box.
@@ -398,6 +413,7 @@ pub(super) fn reason_chips(ui: &mut egui::Ui, reasons: &[String], buf: &mut Stri
                 .clicked()
             {
                 buf.clone_from(r);
+                mark_text_edited(ui.ctx());
             }
         }
     });

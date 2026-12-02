@@ -50,12 +50,10 @@ pub(crate) fn reload(
             Ok(None)
         };
     };
-    let changed = w.changed(&r.source);
-    if !now && !(changed && r.auto_reload) {
-        return Ok(None);
-    }
     if now {
         w.seen(&r.source);
+    } else if !r.auto_reload || !w.changed(&r.source) {
+        return Ok(None);
     }
     let files: Vec<_> = crate::diff::load(repo, &r.source, None)?
         .into_iter()
@@ -64,7 +62,7 @@ pub(crate) fn reload(
     drafts.save(r);
     let old: std::collections::HashSet<String> = r.files.iter().map(|f| f.path.clone()).collect();
     let fresh = files.iter().filter(|f| !old.contains(&f.path)).count();
-    let mut new = r.reloaded(repo, files);
+    let mut new = r.reloaded_fast(repo, files);
     drafts.reloaded(&mut new, &old);
     *r = new;
     let n = r.files.len();

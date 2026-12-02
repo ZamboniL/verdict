@@ -23,8 +23,7 @@ enum Print {
 fn print(repo: &Path, source: &Source) -> Option<Print> {
     match source {
         Source::Worktree => {
-            let snap = crate::session::snapshot(repo).ok()?;
-            let base = crate::base::load(repo).ok()?;
+            let (snap, base) = crate::session::snapshot_and_base(repo).ok()?;
             Some(Print::Worktree(snap, format!("{base:?}")))
         }
         Source::Staged => git::run(repo, &["diff", "--cached", "--raw", "-z", "--no-renames"])
@@ -67,6 +66,18 @@ impl Watch {
         };
         w.last = w.print(source);
         w
+    }
+
+    /// Like [`Watch::new`], without taking an initial snapshot. Use when
+    /// `auto_reload` is off and `Watch` only serves manual `Ctrl+R` reloads.
+    pub fn lazy(repo: &Path, only: Option<HashSet<String>>, pathspec: Vec<String>) -> Watch {
+        Watch {
+            repo: repo.to_path_buf(),
+            last: None,
+            next: Instant::now() + Duration::from_secs(1),
+            only,
+            pathspec,
+        }
     }
 
     /// What the diff under review is now, limited to the files this review shows.

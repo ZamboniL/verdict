@@ -317,10 +317,30 @@ fn parse(text: &str) -> Vec<PFile> {
     files
 }
 
-/// The old file's content from the repository, if it has the blob.
-fn old_blob(repo: Option<&Path>, oid: &str) -> Option<Vec<u8>> {
-    let repo = repo?;
-    git::run(repo, &["cat-file", "blob", oid]).ok()
+/// Batch-fetch all unique `old_oid`s referenced by `parsed` in a single `git cat-file --batch`.
+fn old_blobs(repo: Option<&Path>, parsed: &[PFile]) -> std::collections::HashMap<String, Vec<u8>> {
+    let mut map = std::collections::HashMap::new();
+    let Some(repo) = repo else {
+        return map;
+    };
+    let mut seen = std::collections::HashSet::new();
+    let oids: Vec<&str> = parsed
+        .iter()
+        .filter(|p| !p.created && !p.binary)
+        .filter_map(|p| p.old_oid.as_deref())
+        .filter(|oid| seen.insert(*oid))
+        .collect();
+    if oids.is_empty() {
+        return map;
+    }
+    if let Ok(blobs) = git::blobs_opt(repo, &oids) {
+        for (oid, blob) in oids.into_iter().zip(blobs) {
+            if let Some(b) = blob {
+                map.insert(oid.to_owned(), b);
+            }
+        }
+    }
+    map
 }
 
 /// Apply `hunks` to `old`. `None` if they don't fit (the context doesn't match).
@@ -398,6 +418,7 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
     if parsed.is_empty() {
         return Err("no diff found in the input".into());
     }
+    let old_map = old_blobs(repo, &parsed);
     let mut out = Vec::new();
     let mut texts = Vec::new();
     for p in parsed {
@@ -473,9 +494,9 @@ pub fn files_from_patch(text: &str, repo: Option<&Path>) -> Result<Vec<FileDiff>
         } else {
             p.old_oid
                 .as_deref()
-                .and_then(|oid| old_blob(repo, oid))
+                .and_then(|oid| old_map.get(oid))
                 .filter(|b| !super::is_binary(b))
-                .map(|b| super::split_lines(&String::from_utf8_lossy(&b)))
+                .map(|b| super::split_lines(&String::from_utf8_lossy(b)))
         };
         let (old, new, whole) = match whole_old.and_then(|o| apply(&o, &p.hunks).map(|n| (o, n))) {
             Some((o, n)) => (o, n, true),

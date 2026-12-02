@@ -266,34 +266,44 @@ pub(super) fn tint(base: Color32, c: Color32, t: f32) -> Color32 {
     base.lerp_to_gamma(c, t)
 }
 
+use std::sync::LazyLock;
+
+static SERIF: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("serif".into()));
+static SANS_LIGHT: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("sans_light".into()));
+static SANS_MEDIUM: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("sans_medium".into()));
+static SANS_SEMIBOLD: LazyLock<FontFamily> =
+    LazyLock::new(|| FontFamily::Name("sans_semibold".into()));
+static MONO_LIGHT: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("mono_light".into()));
+static MONO_MEDIUM: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("mono_medium".into()));
+
 /// Font family name for the editorial serif wordmark (`Verdict`).
 pub(super) fn serif_family() -> FontFamily {
-    FontFamily::Name("serif".into())
+    SERIF.clone()
 }
 
 /// Geist Light (300) for quiet helper copy, subtle subtitles, and receding labels.
 pub(super) fn sans_light(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("sans_light".into()))
+    FontId::new(size, SANS_LIGHT.clone())
 }
 
 /// Geist Medium (500) for primary buttons, active tabs/decisions, and selected filenames.
 pub(super) fn sans_medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("sans_medium".into()))
+    FontId::new(size, SANS_MEDIUM.clone())
 }
 
 /// Geist SemiBold (600) for page titles, uppercase micro-headings, and composer titles.
 pub(super) fn sans_semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("sans_semibold".into()))
+    FontId::new(size, SANS_SEMIBOLD.clone())
 }
 
 /// Geist Mono Light (300) for receding gutter line numbers, path prefixes, and key hints.
 pub(super) fn mono_light(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("mono_light".into()))
+    FontId::new(size, MONO_LIGHT.clone())
 }
 
 /// Geist Mono Medium (500) for file heading basenames, hunk counters, stats, and shortcuts.
 pub(super) fn mono_medium(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("mono_medium".into()))
+    FontId::new(size, MONO_MEDIUM.clone())
 }
 
 /// Register the bundled Geist + Geist Mono weights as the default UI and code

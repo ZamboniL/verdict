@@ -14,6 +14,7 @@ use crate::risk::{self, Insight};
 use crate::turn::TurnInfo;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::mpsc;
 
 /// What submitting produced.
 pub struct Submitted {
@@ -66,6 +67,8 @@ impl LineSel {
         (fi, hi) == (self.fi, self.hi) && (a..=b).contains(&li)
     }
 }
+
+type RiskResult = Vec<(String, Vec<risk::Flag>)>;
 
 /// The state of one review, shared by both interfaces: the files and decisions,
 /// the selection, folds, views and line mode.
@@ -122,6 +125,14 @@ pub struct Review {
     pub github: Option<crate::github::Target>,
     /// Pick split or unified by the view's width (`layout = "auto"`).
     pub auto_split: bool,
+    /// Monotonic counter bumped when draftable state (decisions, notes, comments,
+    /// general message, rules) changes.
+    pub rev: u64,
+    /// Monotonic counter bumped when anything affecting row layout changes (folds,
+    /// full-file mode, split toggle, notes, risk insights, or `rev`).
+    pub view_rev: u64,
+    /// Background full risk analysis (grammar lexing + `git grep` caller checks).
+    risk_rx: Option<mpsc::Receiver<RiskResult>>,
 }
 
 impl Review {
@@ -149,6 +160,9 @@ impl Review {
             auto_reload: false,
             github: None,
             auto_split: false,
+            rev: 0,
+            view_rev: 0,
+            risk_rx: None,
             files,
             source,
             flat,
@@ -173,7 +187,20 @@ impl Review {
     /// Set `turn`, `prior` and `cfg` first.
     pub fn prepare(&mut self, repo: &Path) {
         let search = (self.source == Source::Worktree).then_some(repo);
-        self.insight = risk::analyze(search, &self.files, &self.cfg);
+        let insight = risk::analyze(search, &self.files, &self.cfg);
+        self.finish_prepare(repo, insight);
+    }
+
+    /// Fast startup variant of [`Review::prepare`]: skips `giallo` grammar loading
+    /// and `git grep` caller searches so the UI can open immediately, then pair with
+    /// [`Review::start_risk`] to refine flags in the background.
+    pub fn prepare_fast(&mut self, repo: &Path) {
+        let insight = risk::analyze_fast(&self.files, &self.cfg);
+        self.finish_prepare(repo, insight);
+    }
+
+    fn finish_prepare(&mut self, repo: &Path, insight: Vec<Insight>) {
+        self.insight = insight;
         if let Some(t) = &self.turn {
             for (f, ins) in self.files.iter().zip(&mut self.insight) {
                 ins.author = t.subagent_authors(&f.path);
@@ -216,6 +243,39 @@ impl Review {
         };
         self.notes = notes::place(&live.read(), &self.files);
         self.live = Some(live);
+        self.touch_view();
+    }
+
+    /// Run full grammar-backed risk analysis and `git grep` caller checks on a
+    /// background thread, waking the UI when refined flags arrive.
+    pub fn start_risk(&mut self, repo: &Path, wake: impl Fn() + Send + 'static) {
+        if self.files.is_empty() {
+            return;
+        }
+        let search = (self.source == Source::Worktree).then(|| repo.to_path_buf());
+        let files: Vec<FileDiff> = self.files.iter().map(FileDiff::clone_for_risk).collect();
+        let cfg = self.cfg.clone();
+        let (tx, rx) = mpsc::channel();
+        self.risk_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("verdict-risk".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let insights = risk::analyze(search.as_deref(), &files, &cfg);
+                let out: Vec<(String, Vec<risk::Flag>)> = files
+                    .into_iter()
+                    .zip(insights)
+                    .map(|(f, ins)| (f.path, ins.flags))
+                    .collect();
+                let _ = tx.send(out);
+                wake();
+            });
+    }
+
+    /// Whether background risk refinement is still running.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn risk_pending(&self) -> bool {
+        self.risk_rx.is_some()
     }
 
     /// Run the configured checks in the background, for a review of the working tree.
@@ -225,11 +285,52 @@ impl Review {
         }
     }
 
-    /// Take in check results that arrived. Returns whether any did.
+    /// Record a change to draftable state (decisions, notes, comments, general, rules).
+    pub fn touch(&mut self) {
+        self.rev = self.rev.wrapping_add(1);
+        self.view_rev = self.view_rev.wrapping_add(1);
+    }
+
+    /// Record a change to view layout only (folds, full-file, split, notes, insights).
+    pub fn touch_view(&mut self) {
+        self.view_rev = self.view_rev.wrapping_add(1);
+    }
+
+    /// Whether live notes polling is active (working-tree reviews).
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn live_active(&self) -> bool {
+        self.source == Source::Worktree && self.live.is_some()
+    }
+
+    /// Take in check results, live notes, and background risk analysis that arrived.
+    /// Returns whether any did.
     pub fn poll(&mut self) -> bool {
         let mut any = self.checks.poll();
-        if let Some(n) = self.live.as_mut().and_then(notes::Live::changed) {
+        if let Some(rx) = &self.risk_rx {
+            match rx.try_recv() {
+                Ok(refined) => {
+                    self.risk_rx = None;
+                    let mut by_path: HashMap<String, Vec<risk::Flag>> =
+                        refined.into_iter().collect();
+                    for (f, ins) in self.files.iter().zip(&mut self.insight) {
+                        if let Some(flags) = by_path.remove(&f.path) {
+                            ins.flags = flags;
+                        }
+                    }
+                    self.touch_view();
+                    any = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.risk_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.source == Source::Worktree
+            && let Some(n) = self.live.as_mut().and_then(notes::Live::changed)
+        {
             self.notes = notes::place(&n, &self.files);
+            self.touch_view();
             any = true;
         }
         any
@@ -279,6 +380,7 @@ impl Review {
         }
         if n > 0 {
             self.dirty = true;
+            self.touch();
             if self
                 .sel_pair()
                 .is_some_and(|(fi, hi)| self.files[fi].hunks[hi].decision != Decision::Pending)
@@ -311,6 +413,7 @@ impl Review {
             .unwrap_or_default();
         self.rules.push(text);
         self.dirty = true;
+        self.touch();
         self.rules.len() - 1
     }
 
@@ -320,13 +423,18 @@ impl Review {
         if i < self.rules.len() {
             self.rules.remove(i);
             self.dirty = true;
+            self.touch();
         }
     }
 
     /// Drop rules left empty.
     #[cfg_attr(not(feature = "tui"), allow(dead_code))]
     pub fn tidy_rules(&mut self) {
+        let before = self.rules.len();
         self.rules.retain(|r| !r.trim().is_empty());
+        if self.rules.len() != before {
+            self.touch();
+        }
     }
 
     // ---- watch mode -------------------------------------------------------
@@ -335,7 +443,18 @@ impl Review {
     /// one that still applies: the turn, settings, general message and rules, and
     /// each decision, note and comment on a hunk that's still exactly the same.
     /// The selection stays on the same file. Notes are re-placed.
+    #[cfg(test)]
     pub fn reloaded(&mut self, repo: &Path, files: Vec<FileDiff>) -> Review {
+        self.reloaded_inner(repo, files, false)
+    }
+
+    /// Like [`Review::reloaded`], using [`Review::prepare_fast`] so interactive
+    /// reloads don't block the UI thread on grammar loading or `git grep`.
+    pub fn reloaded_fast(&mut self, repo: &Path, files: Vec<FileDiff>) -> Review {
+        self.reloaded_inner(repo, files, true)
+    }
+
+    fn reloaded_inner(&mut self, repo: &Path, files: Vec<FileDiff>, fast: bool) -> Review {
         let mut new = Review::new(files, self.split, self.source.clone());
         new.cfg = self.cfg.clone();
         new.turn = self.turn.take();
@@ -344,7 +463,11 @@ impl Review {
         new.agent_message = self.agent_message.take();
         new.checks = std::mem::take(&mut self.checks);
         new.live = self.live.take();
-        new.prepare(repo);
+        if fast {
+            new.prepare_fast(repo);
+        } else {
+            new.prepare(repo);
+        }
         new.carry_from(self);
         new.general = std::mem::take(&mut self.general);
         new.rules = std::mem::take(&mut self.rules);
@@ -445,8 +568,10 @@ impl Review {
         }
         self.sel = i.min(self.flat.len() - 1);
         self.moved = true;
-        if let Some(fi) = self.cur_file() {
-            self.collapsed.remove(&fi);
+        if let Some(fi) = self.cur_file()
+            && self.collapsed.remove(&fi)
+        {
+            self.touch_view();
         }
         self.keep_lines();
     }
@@ -537,8 +662,10 @@ impl Review {
         } else {
             d
         };
+        let dec = h.decision;
         self.dirty = true;
-        match h.decision {
+        self.touch();
+        match dec {
             Decision::Reject | Decision::Comment | Decision::Ask => Effect::HunkNote(fi, hi),
             Decision::Approve => {
                 self.next_pending();
@@ -553,17 +680,22 @@ impl Review {
         let Some((fi, hi)) = self.sel_pair() else {
             return;
         };
-        self.files[fi].hunks[hi].decision = Decision::Pending;
+        if self.files[fi].hunks[hi].decision != Decision::Pending {
+            self.files[fi].hunks[hi].decision = Decision::Pending;
+            self.touch();
+        }
     }
 
     /// Whole-file actions. Approve/Reject set every hunk (doing it again clears them);
     /// Comment toggles a note about the file without touching hunk decisions.
     /// Approving a file folds it and moves on to the next undecided hunk.
     pub fn file_action(&mut self, fi: usize, d: Decision) -> Effect {
-        let Some(f) = self.files.get_mut(fi) else {
+        if fi >= self.files.len() {
             return Effect::None;
-        };
+        }
         self.dirty = true;
+        self.touch();
+        let f = &mut self.files[fi];
         match d {
             Decision::Approve | Decision::Reject => {
                 let undo = f.all(d);
@@ -606,11 +738,16 @@ impl Review {
 
     /// Approve every hunk that has no decision yet (`Ctrl+A`).
     pub fn approve_all_pending(&mut self) {
+        let mut any = false;
         for h in self.files.iter_mut().flat_map(|f| &mut f.hunks) {
             if h.decision == Decision::Pending {
                 h.decision = Decision::Approve;
-                self.dirty = true;
+                any = true;
             }
+        }
+        if any {
+            self.dirty = true;
+            self.touch();
         }
     }
 
@@ -762,6 +899,7 @@ impl Review {
             h.decision = Decision::Comment;
         }
         self.dirty = true;
+        self.touch();
         Effect::LineNote(l.fi, l.hi, ci)
     }
 
@@ -779,6 +917,7 @@ impl Review {
             h.decision = Decision::Pending;
         }
         self.dirty = true;
+        self.touch();
     }
 
     /// Drop a line comment left empty, e.g. when its text box is cancelled.
@@ -802,6 +941,7 @@ impl Review {
             self.collapsed.insert(fi);
         }
         self.moved = true;
+        self.touch_view();
     }
 
     /// Show or hide the whole of file `fi` around its hunks (`f`).
@@ -817,6 +957,7 @@ impl Review {
         }
         self.collapsed.remove(&fi);
         self.moved = true;
+        self.touch_view();
         Effect::None
     }
 
@@ -825,6 +966,7 @@ impl Review {
         self.split = !self.split;
         self.auto_split = false;
         self.moved = true;
+        self.touch_view();
     }
 
     /// With `layout = "auto"`, use the split view when the view is `wide` enough,
@@ -833,6 +975,7 @@ impl Review {
         if self.auto_split && self.split != wide {
             self.split = wide;
             self.moved = true;
+            self.touch_view();
         }
     }
 
@@ -856,6 +999,7 @@ impl Review {
         }
         self.commit = Some(!self.wants_commit());
         self.dirty = true;
+        self.touch();
         Effect::None
     }
 

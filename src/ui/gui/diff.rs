@@ -266,13 +266,14 @@ impl App {
                 });
             });
 
-        self.apply(clicks);
+        self.apply(ui.ctx(), clicks);
     }
 
-    fn apply(&mut self, c: Clicks) {
+    fn apply(&mut self, ctx: &egui::Context, c: Clicks) {
         if let Some(fi) = c.full {
             let e = self.r.toggle_full(fi);
             self.effect(e);
+            super::code::clear_galley_cache(ctx);
         }
         if let Some(fi) = c.fold {
             self.r.toggle_fold(fi);
@@ -734,12 +735,26 @@ fn file_hunks(
     let digits = f.old.len().max(f.new.len()).to_string().len().max(3);
     let file_reason = f.file_mode == Some(Decision::Reject);
     let gaps = sec.gaps;
-    let widest = f
-        .hunks
-        .iter()
-        .map(|h| max_chars(h.lines.iter()))
-        .chain(gaps.into_iter().flatten().map(|g| max_chars(g.iter())))
-        .fold(0.0, f32::max);
+    // Cache `widest` per file & full-file mode so we don't scan every character of
+    // every unfolded file on every frame.
+    let widest_id = egui::Id::unique(("verdict_widest", fi));
+    let widest_key = (f.hunks.len(), gaps.is_some(), f.old.len(), f.new.len());
+    let widest = ui
+        .ctx()
+        .data(|d| d.get_temp::<((usize, bool, usize, usize), f32)>(widest_id))
+        .filter(|(k, _)| *k == widest_key)
+        .map(|(_, w)| w)
+        .unwrap_or_else(|| {
+            let w = f
+                .hunks
+                .iter()
+                .map(|h| max_chars(h.lines.iter()))
+                .chain(gaps.into_iter().flatten().map(|g| max_chars(g.iter())))
+                .fold(0.0, f32::max);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(widest_id, (widest_key, w)));
+            w
+        });
     let FileDiff { hunks, hl, .. } = f;
 
     let base_ctx = HunkCtx {
