@@ -649,3 +649,29 @@ fn hook_reviews_a_file_the_agent_made_executable() {
     r.finish();
     w.verdict_quiet(&["--no-session"]);
 }
+
+#[test]
+fn hook_review_by_hand_shows_the_reply_of_the_turn_that_made_the_changes() {
+    let w = World::with("hook-later-reply", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("change a");
+    agent.edit("a.txt", "b\n");
+    agent.says("Changed a to b.");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.quit();
+    r.finish();
+    // A later turn that only chats.
+    agent.prompt("capital of France?");
+    agent.says("Paris.");
+    let mut r = agent.stop();
+    assert!(r.open().is_none());
+    r.finish();
+
+    let mut r = w.review(&[]);
+    let s = r.open().unwrap();
+    assert!(s.0["session"].as_str().is_some());
+    assert_eq!(s.0["agent_message"], "Changed a to b.");
+    r.quit();
+    r.finish();
+}
