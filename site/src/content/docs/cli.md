@@ -479,7 +479,11 @@ verdict lang FILE
 ```
 
 Prints the language `FILE` is highlighted as, or
-`plain text (no language matched)`. `FILE` doesn't have to exist.
+`plain text (no language matched)`. `FILE` doesn't have to exist. A relative
+`FILE` starts from the current directory, and a [`[languages]`](configuration.md#languages)
+glob with `/` in it matches `FILE`'s path from the repository root, so
+`verdict lang ../docker/a/x.env` from a subdirectory and the same file given as an
+absolute path get the same answer.
 
 ### `verdict plugins`
 

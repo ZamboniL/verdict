@@ -3,7 +3,7 @@
 //! `plugins`, `init`.
 
 use crate::{git, highlight, plugins};
-use std::path::Path;
+use std::path::Component;
 use std::process::ExitCode;
 
 fn print_warnings(reg: &highlight::Registry) {
@@ -55,25 +55,38 @@ pub fn lang(file: &str) -> ExitCode {
         .ok()
         .and_then(|t| t.lines().next().map(|l| format!("{l}\n")));
     // Associations with "/" match repo-relative paths.
-    let p = Path::new(file);
-    let rel = git::toplevel(
-        p.parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new(".")),
-    )
-    .and_then(|top| {
-        std::fs::canonicalize(p)
-            .ok()?
-            .strip_prefix(top)
-            .ok()
-            .map(|r| r.to_string_lossy().into_owned())
-    })
-    .unwrap_or_else(|| file.to_owned());
+    let rel = repo_relative(file).unwrap_or_else(|| file.to_owned());
     match reg.lang_for(&rel, first.as_deref()) {
         Some(l) => println!("{l}"),
         None => println!("plain text (no language matched)"),
     }
     ExitCode::SUCCESS
+}
+
+/// `file` relative to the root of the repository it's in, with `/` between its
+/// parts, or `None` outside a repository. `file` doesn't have to exist: the part
+/// of it that does is resolved on disk (symlinks, Windows' `\\?\` prefix) and
+/// the rest is added on lexically, so `./a/new.env`, `../a/new.env` and an
+/// absolute path all give `a/new.env`.
+fn repo_relative(file: &str) -> Option<String> {
+    let raw = std::env::current_dir().ok()?.join(file);
+    let base = raw.ancestors().find(|a| a.exists())?;
+    let rest = raw.strip_prefix(base).ok()?;
+    let dir = if base.is_dir() { base } else { base.parent()? };
+    let top = std::fs::canonicalize(git::toplevel(dir)?).ok()?;
+    let mut abs = std::fs::canonicalize(base).ok()?;
+    for c in rest.components() {
+        match c {
+            Component::ParentDir => {
+                abs.pop();
+            }
+            Component::Normal(part) => abs.push(part),
+            _ => {}
+        }
+    }
+    let rel = abs.strip_prefix(&top).ok()?;
+    let parts: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+    Some(parts.join("/"))
 }
 
 /// `verdict plugins`: the plugins folder, each plugin with what it contributes,
