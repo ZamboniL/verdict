@@ -316,6 +316,7 @@ impl Lock {
     fn take(p: &Path) -> Result<Lock, String> {
         const STALE: std::time::Duration = std::time::Duration::from_secs(10);
         let give_up = std::time::Instant::now() + 2 * STALE;
+        let mut denied = 0u32;
         loop {
             match std::fs::OpenOptions::new()
                 .write(true)
@@ -324,6 +325,7 @@ impl Lock {
             {
                 Ok(_) => return Ok(Lock(p.to_path_buf())),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    denied = 0;
                     let old = std::fs::metadata(p)
                         .and_then(|m| m.modified())
                         .ok()
@@ -339,6 +341,19 @@ impl Lock {
                     } else {
                         std::thread::sleep(std::time::Duration::from_millis(5));
                     }
+                }
+                // On Windows, unlinking a file while another handle is open
+                // (e.g. a contender's `metadata` check) leaves it
+                // delete-pending, and `create_new` returns Access Denied until
+                // that handle closes.
+                Err(e)
+                    if cfg!(windows)
+                        && e.kind() == std::io::ErrorKind::PermissionDenied
+                        && denied < 200
+                        && std::time::Instant::now() <= give_up =>
+                {
+                    denied += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 Err(e) => return Err(format!("{}: {e}", p.display())),
             }

@@ -33,6 +33,8 @@ pub(super) struct HunkCtx<'a> {
     pub focus_note: bool,
     /// Side-by-side: old on the left, new on the right.
     pub split: bool,
+    /// Fraction of the code surface width given to the left pane in split view.
+    pub split_ratio: f32,
     /// Unchanged code between hunks (full-file view): drawn quieter.
     pub gap: bool,
     /// Lines picked for a comment in this hunk (first, last), and the line cursor.
@@ -87,6 +89,8 @@ pub(super) struct HunkOut {
     pub line_click: Option<usize>,
     /// A line comment's Delete button was clicked.
     pub remove_comment: Option<usize>,
+    /// Dragged or double-clicked the split-view divider to a new left-pane ratio.
+    pub split_ratio: Option<f32>,
 }
 
 /// Actions from a pinned sticky hunk header (and its sticky note composer).
@@ -118,6 +122,7 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
         toggle_note_hide: false,
         line_click: None,
         remove_comment: None,
+        split_ratio: None,
     };
 
     let inner = ui.scope(|ui| {
@@ -435,6 +440,7 @@ fn hunk_rows(ui: &mut egui::Ui, h: &mut Hunk, c: &HunkCtx, out: &mut HunkOut) {
         let rows_out = rows_ui(ui, &h.lines, &rows[start..=r], c, &commented);
         out.clicked |= rows_out.clicked;
         out.line_click = out.line_click.or(rows_out.line);
+        out.split_ratio = out.split_ratio.or(rows_out.split_ratio);
         start = r + 1;
         for ci in ends {
             if comment_ui(ui, h, ci, c) {

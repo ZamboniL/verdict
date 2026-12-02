@@ -118,6 +118,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 drafts,
                 notice,
                 frame,
+                split_ratio: code::SPLIT_RATIO_DEFAULT,
             }))
         }),
     )
@@ -157,6 +158,8 @@ struct App {
     notice: Option<String>,
     /// Who draws the window's frame.
     frame: chrome::Frame,
+    /// Fraction of the code surface width given to the left pane in split view.
+    split_ratio: f32,
 }
 
 /// Text boxes to focus and scrolling to do on the next frame, asked for by a key or
@@ -671,6 +674,7 @@ mod tests {
             drafts: Drafts::off(),
             notice: None,
             frame: chrome::Frame::System,
+            split_ratio: code::SPLIT_RATIO_DEFAULT,
         };
         let ctx = egui::Context::default();
         let press = |app: &mut App| {

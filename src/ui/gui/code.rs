@@ -52,6 +52,14 @@ fn galley_cache(ctx: &egui::Context) -> GalleyCache {
     })
 }
 
+/// Default, minimum, and maximum fraction of the code surface width given to the
+/// left pane in split view.
+pub(super) const SPLIT_RATIO_DEFAULT: f32 = 0.5;
+const SPLIT_RATIO_MIN: f32 = 0.15;
+const SPLIT_RATIO_MAX: f32 = 0.85;
+/// Half-width of the pointer hit target centered on the split divider line.
+const DIVIDER_GRAB_HALF: f32 = 4.0;
+
 /// What a block of rows reports back.
 #[derive(Default)]
 pub(super) struct RowsOut {
@@ -59,6 +67,8 @@ pub(super) struct RowsOut {
     pub clicked: bool,
     /// Clicked a line number: that hunk line.
     pub line: Option<usize>,
+    /// Dragged or double-clicked the split-view divider to a new left-pane ratio.
+    pub split_ratio: Option<f32>,
 }
 
 /// Some rows of a hunk: `rows` index into `lines`, the same line twice in the unified
@@ -70,12 +80,16 @@ pub(super) fn rows_ui(
     c: &HunkCtx,
     commented: &[bool],
 ) -> RowsOut {
-    let (resp, rect, gutters) = if c.split {
+    let (resp, rect, gutters, split_ratio) = if c.split {
         split_lines(ui, lines, rows, c, commented)
     } else {
-        diff_lines(ui, lines, rows, c, commented)
+        let (resp, rect, gutters) = diff_lines(ui, lines, rows, c, commented);
+        (resp, rect, gutters, None)
     };
-    let mut out = RowsOut::default();
+    let mut out = RowsOut {
+        split_ratio,
+        ..Default::default()
+    };
     if !resp.clicked() {
         return out;
     }
@@ -95,11 +109,12 @@ pub(super) fn rows_ui(
 }
 
 /// Unchanged lines shown between hunks in the full-file view.
-pub(super) fn gap_ui(ui: &mut egui::Ui, lines: &[DLine], c: &HunkCtx) {
+pub(super) fn gap_ui(ui: &mut egui::Ui, lines: &[DLine], c: &HunkCtx) -> Option<f32> {
     if lines.is_empty() {
-        return;
+        return None;
     }
     let pal = c.pal;
+    let mut split_ratio = None;
     egui::Frame::new()
         .fill(pal.gap)
         .stroke(Stroke::new(1.0, pal.border_soft))
@@ -114,10 +129,11 @@ pub(super) fn gap_ui(ui: &mut egui::Ui, lines: &[DLine], c: &HunkCtx) {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     let rows: Vec<_> = (0..lines.len()).map(|i| (Some(i), Some(i))).collect();
-                    rows_ui(ui, lines, &rows, c, &[]);
+                    split_ratio = rows_ui(ui, lines, &rows, c, &[]).split_ratio;
                 });
             ui.add_space(4.0);
         });
+    split_ratio
 }
 
 /// The widest line, in characters, counting a tab as four.
@@ -242,29 +258,74 @@ fn diff_lines(
     (resp, rect, gutters)
 }
 
-/// Side-by-side rows: each half has its own line number, sign and code.
+/// Compute `(left_w, right_w)` for a split diff block inside a `view_w`-wide
+/// code surface, keeping both gutters visible and letting the right pane grow
+/// to `content_needed` so long lines stay reachable by horizontal scrolling.
+fn split_widths(view_w: f32, num_w: f32, content_needed: f32, ratio: f32) -> (f32, f32) {
+    let view_w = view_w.max(1.0);
+    let min_side = (num_w + 24.0).min(view_w * 0.45);
+    let max_left = (view_w - min_side).max(min_side);
+    let clamped = ratio.clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX);
+    let left_w = (view_w * clamped).clamp(min_side, max_left).round();
+    let right_w = (view_w - left_w).max(content_needed);
+    (left_w, right_w)
+}
+
+/// Side-by-side rows: each half has its own line number, sign and code, with a
+/// draggable divider between them.
 fn split_lines(
     ui: &mut egui::Ui,
     lines: &[DLine],
     pairs: &[diff::Pair],
     c: &HunkCtx,
     commented: &[bool],
-) -> (egui::Response, Rect, Vec<egui::Rangef>) {
+) -> (egui::Response, Rect, Vec<egui::Rangef>, Option<f32>) {
     let pal = c.pal;
     let num_w = c.digits as f32 * c.char_w + 16.0;
-    let half = (num_w + 10.0 + c.char_w * 2.2 + c.widest * c.char_w + 20.0)
-        .max(ui.available_width() / 2.0);
-    let (rect, resp) = ui.allocate_exact_size(
-        vec2(half * 2.0, c.row_h * pairs.len() as f32),
-        Sense::click(),
-    );
+    let content_needed = num_w + 10.0 + c.char_w * 2.2 + c.widest * c.char_w + 20.0;
+    let view_w = (c.content_w - 2.0).max(ui.available_width()).max(1.0);
+    let (left_w, right_w) = split_widths(view_w, num_w, content_needed, c.split_ratio);
+    let total_w = left_w + right_w;
+    let (rect, resp) =
+        ui.allocate_exact_size(vec2(total_w, c.row_h * pairs.len() as f32), Sense::click());
     let gutters = vec![
         egui::Rangef::new(rect.left(), rect.left() + num_w),
-        egui::Rangef::new(rect.left() + half, rect.left() + half + num_w),
+        egui::Rangef::new(rect.left() + left_w, rect.left() + left_w + num_w),
     ];
-    let resp = gutter_hover(resp, &gutters, c.gap);
+    let mid = rect.left() + left_w;
+    let divider_rect = Rect::from_x_y_ranges(
+        (mid - DIVIDER_GRAB_HALF)..=(mid + DIVIDER_GRAB_HALF),
+        rect.y_range(),
+    );
+    let divider_id = ui.make_persistent_id((
+        "split_divider",
+        c.id_salt.0,
+        c.id_salt.1,
+        pairs.first().copied(),
+    ));
+    let divider_resp = ui
+        .interact(divider_rect, divider_id, Sense::click_and_drag())
+        .on_hover_text("Drag to resize · Double-click to reset");
+    let divider_active = divider_resp.hovered() || divider_resp.dragged();
+    if divider_active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let new_ratio = if divider_resp.double_clicked() {
+        Some(SPLIT_RATIO_DEFAULT)
+    } else if divider_resp.dragged() {
+        divider_resp
+            .interact_pointer_pos()
+            .map(|pos| ((pos.x - rect.left()) / view_w).clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX))
+    } else {
+        None
+    };
+    let resp = if divider_active {
+        resp
+    } else {
+        gutter_hover(resp, &gutters, c.gap)
+    };
     if !ui.is_rect_visible(rect) {
-        return (resp, rect, gutters);
+        return (resp, rect, gutters, new_ratio);
     }
     let clip = ui.clip_rect();
     let painter = ui.painter().clone();
@@ -275,7 +336,7 @@ fn split_lines(
             .position(|&(left, right)| left == Some(cur) || right == Some(cur))
     {
         let top = rect.top() + i as f32 * c.row_h;
-        let row = Rect::from_min_size(pos2(rect.left(), top), vec2(half * 2.0, c.row_h));
+        let row = Rect::from_min_size(pos2(rect.left(), top), vec2(total_w, c.row_h));
         ui.scroll_to_rect(row.with_min_y(top - c.pinned_h), None);
     }
     let first = ((clip.top() - rect.top()) / c.row_h).floor().max(0.0) as usize;
@@ -283,9 +344,11 @@ fn split_lines(
     let cache = galley_cache(ui.ctx());
     for (i, &(left, right)) in pairs.iter().enumerate().take(last).skip(first) {
         let top = rect.top() + i as f32 * c.row_h;
-        for (side, idx) in [(0.0, left), (1.0, right)] {
-            let x0 = rect.left() + side * half;
-            let cell = Rect::from_min_size(pos2(x0, top), vec2(half, c.row_h));
+        for (is_right, x0, w, idx) in [
+            (false, rect.left(), left_w, left),
+            (true, rect.left() + left_w, right_w, right),
+        ] {
+            let cell = Rect::from_min_size(pos2(x0, top), vec2(w, c.row_h));
             if !clip.intersects(cell) {
                 continue;
             }
@@ -294,14 +357,20 @@ fn split_lines(
                 continue;
             };
             let l = &lines[li];
-            let no = if side == 0.0 { l.old_no } else { l.new_no };
+            let no = if is_right { l.new_no } else { l.old_no };
             let mut p = painter.with_clip_rect(cell.intersect(clip));
             paint_line(&mut p, cell, &[(num_w, no)], l, li, c, commented, &cache);
         }
     }
-    let mid = rect.left() + half;
-    painter.vline(mid, rect.y_range(), Stroke::new(1.0, pal.border));
-    (resp, rect, gutters)
+    let divider_stroke = if divider_resp.dragged() {
+        Stroke::new(2.0, pal.blue)
+    } else if divider_resp.hovered() {
+        Stroke::new(2.0, pal.muted)
+    } else {
+        Stroke::new(1.0, pal.border)
+    };
+    painter.vline(mid, rect.y_range(), divider_stroke);
+    (resp, rect, gutters, new_ratio)
 }
 
 /// Gutter background, code background and line-number color for a row.
@@ -429,4 +498,38 @@ fn paint_code(
         map.insert(key, galley.clone());
     }
     painter.galley(at + vec2(code_dx, 0.0), galley, pal.text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SPLIT_RATIO_DEFAULT, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, split_widths};
+
+    #[test]
+    fn split_widths_centers_at_default_ratio() {
+        assert_eq!(
+            split_widths(1000.0, 40.0, 400.0, SPLIT_RATIO_DEFAULT),
+            (500.0, 500.0)
+        );
+    }
+
+    #[test]
+    fn split_widths_moves_divider_and_preserves_right_scroll_room() {
+        assert_eq!(split_widths(1000.0, 40.0, 700.0, 0.5), (500.0, 700.0));
+        assert_eq!(split_widths(1000.0, 40.0, 700.0, 0.25), (250.0, 750.0));
+        assert_eq!(split_widths(1000.0, 40.0, 700.0, 0.8), (800.0, 700.0));
+    }
+
+    #[test]
+    fn split_widths_clamps_ratio_and_keeps_gutters_visible() {
+        let (left_lo, right_lo) = split_widths(1000.0, 40.0, 400.0, 0.0);
+        assert_eq!(left_lo, (1000.0 * SPLIT_RATIO_MIN).round());
+        assert_eq!(right_lo, 1000.0 - left_lo);
+
+        let (left_hi, right_hi) = split_widths(1000.0, 40.0, 400.0, 1.0);
+        assert_eq!(left_hi, (1000.0 * SPLIT_RATIO_MAX).round());
+        assert_eq!(right_hi, 400.0);
+
+        let (left_narrow, _) = split_widths(100.0, 40.0, 200.0, 0.0);
+        assert!(left_narrow >= 45.0);
+    }
 }

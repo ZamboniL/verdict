@@ -39,6 +39,7 @@ struct Clicks {
     /// File, hunk, line, and whether Shift was held (extend the pick).
     line: Option<(usize, usize, usize, bool)>,
     remove_comment: Option<(usize, usize, usize)>,
+    split_ratio: Option<f32>,
 }
 
 /// Measurements and review state shared by every file section.
@@ -49,6 +50,7 @@ struct View<'a> {
     char_w: f32,
     content_w: f32,
     split: bool,
+    split_ratio: f32,
     shift: bool,
     sel: Option<(usize, usize)>,
     lines: Option<LineSel>,
@@ -188,6 +190,7 @@ impl App {
         let mut clicks = Clicks::default();
         let sel_pair = self.r.sel_pair();
         let split_on = self.r.split;
+        let split_ratio = self.split_ratio;
         let line_sel = self.r.lines;
 
         egui::ScrollArea::vertical()
@@ -211,6 +214,7 @@ impl App {
                     char_w,
                     content_w: max_col,
                     split: split_on,
+                    split_ratio,
                     shift,
                     sel: sel_pair,
                     lines: line_sel,
@@ -314,6 +318,10 @@ impl App {
         }
         if let Some(d) = c.decision {
             self.set_decision(d);
+        }
+        if let Some(ratio) = c.split_ratio {
+            self.split_ratio = ratio;
+            ctx.request_repaint();
         }
     }
 }
@@ -771,6 +779,7 @@ fn file_hunks(
         file_reason,
         focus_note: false,
         split: view.split,
+        split_ratio: view.split_ratio,
         gap: true,
         picked: None,
         cursor: None,
@@ -794,7 +803,9 @@ fn file_hunks(
                 id_salt: (fi, 10_000 + hi),
                 ..base_ctx.clone()
             };
-            gap_ui(ui, g, &gap_ctx);
+            if let Some(ratio) = gap_ui(ui, g, &gap_ctx) {
+                clicks.split_ratio = Some(ratio);
+            }
             ui.add_space(12.0);
         }
         let selected = view.sel == Some((fi, hi));
@@ -863,6 +874,9 @@ fn file_hunks(
         if let Some(ci) = out.remove_comment {
             clicks.remove_comment = Some((fi, hi, ci));
         }
+        if let Some(ratio) = out.split_ratio {
+            clicks.split_ratio = Some(ratio);
+        }
         if out.clear {
             clicks.clear = Some((fi, hi));
         }
@@ -882,6 +896,8 @@ fn file_hunks(
             id_salt: (fi, 10_000 + total),
             ..base_ctx.clone()
         };
-        gap_ui(ui, g, &gap_ctx);
+        if let Some(ratio) = gap_ui(ui, g, &gap_ctx) {
+            clicks.split_ratio = Some(ratio);
+        }
     }
 }
