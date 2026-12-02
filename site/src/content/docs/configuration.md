@@ -215,6 +215,11 @@ each value is a language. A glob without `/` matches the file name. A glob with
 "docker/**/*.env" = "shellscript"
 ```
 
+When more than one glob matches a file, the longest glob wins, as in VS Code. So
+in the example above, `docker/web/prod.env` gets `shellscript` even if you also
+map `"*.env"` to something else. Globs of the same length are tried in
+alphabetical order, because a TOML table doesn't keep the order you wrote it in.
+
 See [Syntax highlighting](highlighting.md#choose-a-files-language) for the values
 you can use.
 
