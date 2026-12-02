@@ -41,7 +41,9 @@ at all.
 
 verdict skips a file whose name isn't valid UTF-8, which Linux allows. It prints
 `verdict: skipping <name>: file name isn't valid UTF-8` and reviews the other
-files. The skipped file stays as it is, and approving the rest doesn't touch it.
+files. The skipped file stays as it is and never appears in a review. A change
+to it that is committed becomes part of the base once the base moves, so it
+isn't reviewed later either.
 
 ## Pull requests
 
