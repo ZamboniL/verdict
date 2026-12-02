@@ -170,11 +170,6 @@ impl Mode {
         }
     }
 
-    /// A file verdict can review: not a symlink or a submodule.
-    pub fn is_file(self) -> bool {
-        matches!(self, Mode::Regular | Mode::Executable)
-    }
-
     /// Stored as a blob: a file, or a symlink, whose blob is its target.
     pub fn is_blob(self) -> bool {
         self != Mode::Gitlink

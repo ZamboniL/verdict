@@ -393,6 +393,6 @@ mod tests {
         assert_eq!(Mode::parse("120000"), Some(Mode::Symlink));
         assert_eq!(Mode::parse("160000"), Some(Mode::Gitlink));
         assert_eq!(Mode::parse("040000"), None);
-        assert!(Mode::Executable.is_file() && !Mode::Symlink.is_file());
+        assert!(Mode::Symlink.is_blob() && !Mode::Gitlink.is_blob());
     }
 }
