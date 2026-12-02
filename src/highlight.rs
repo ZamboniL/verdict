@@ -208,6 +208,17 @@ fn name_of(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// `s` without `suffix` (an ASCII suffix, matched ignoring case), or `s` as it is.
+fn strip_suffix_ignore_case<'a>(s: &'a str, suffix: &str) -> &'a str {
+    s.len()
+        .checked_sub(suffix.len())
+        .filter(|&cut| {
+            s.get(cut..)
+                .is_some_and(|end| end.eq_ignore_ascii_case(suffix))
+        })
+        .map_or(s, |cut| &s[..cut])
+}
+
 fn discover(dir: &Path, warnings: &mut Vec<String>) -> (Vec<Source>, Vec<ThemeSource>) {
     let mut sources = Vec::new();
     let mut themes = Vec::new();
@@ -237,16 +248,16 @@ fn discover(dir: &Path, warnings: &mut Vec<String>) -> (Vec<Source>, Vec<ThemeSo
     walk(&dir.join("themes"), &mut files);
     for p in files {
         let n = name_of(&p);
-        let stem = n
-            .trim_end_matches(".tmTheme")
-            .trim_end_matches(".json")
-            .trim_end_matches("-color-theme")
-            .to_owned();
         let lower = n.to_ascii_lowercase();
         if lower.ends_with(".tmtheme") || lower.ends_with(".json") {
+            // Match the extension test above: ignore case, so `Mine.JSON` is `Mine`.
+            let mut stem = n.as_str();
+            for suffix in [".json", ".tmtheme", "-color-theme"] {
+                stem = strip_suffix_ignore_case(stem, suffix);
+            }
             themes.push(ThemeSource {
                 path: p,
-                name: stem,
+                name: stem.to_owned(),
             });
         }
     }
@@ -896,6 +907,25 @@ mod tests {
             Some("shellscript")
         );
         assert_eq!(r.lang_for("x.env", None).as_deref(), Some("ini"));
+    }
+
+    #[test]
+    fn an_uppercase_json_theme_is_named_without_its_extension() {
+        let dir = crate::testutil::temp_dir("hl-upper-json");
+        std::fs::create_dir_all(dir.join("themes")).unwrap();
+        std::fs::write(
+            dir.join("themes/Mine.JSON"),
+            r##"{ "colors": {"editor.foreground": "#aaaaaa"}, "tokenColors": [] }"##,
+        )
+        .unwrap();
+        std::fs::write(dir.join("config.toml"), "[highlight]\ntheme = \"Mine\"\n").unwrap();
+        let r = Registry::load_from(&dir);
+        assert!(
+            r.themes.contains(&("Mine".to_owned(), true)),
+            "{:?}",
+            r.themes
+        );
+        assert_eq!(r.theme_name, "Mine");
     }
 
     #[test]
