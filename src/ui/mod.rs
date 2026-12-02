@@ -65,8 +65,7 @@ pub(crate) fn reload(
     let old: std::collections::HashSet<String> = r.files.iter().map(|f| f.path.clone()).collect();
     let fresh = files.iter().filter(|f| !old.contains(&f.path)).count();
     let mut new = r.reloaded(repo, files);
-    let (d, _) = Drafts::open(repo, &mut new);
-    *drafts = d;
+    drafts.reloaded(&mut new, &old);
     *r = new;
     let n = r.files.len();
     let msg = match (n, fresh) {
@@ -175,4 +174,177 @@ fn run_tui(repo: PathBuf, review: Review, mode: Mode) -> Result<Option<Outcome>,
 #[cfg(not(feature = "tui"))]
 fn run_tui(_: PathBuf, _: Review, _: Mode) -> Result<Option<Outcome>, String> {
     Err("verdict was built without the `tui` feature".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::Decision;
+    use crate::git::Source;
+    use crate::testutil::{self, git};
+
+    const OLD: &str = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n";
+
+    /// A repo with `files` committed as OLD and changed in the worktree to `new`,
+    /// and a watched review of it with its draft.
+    fn watched(files: &[(&str, &str)]) -> (PathBuf, Review, Drafts) {
+        let dir = testutil::repo("reload-draft");
+        for (p, _) in files {
+            std::fs::write(dir.join(p), OLD).unwrap();
+        }
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "c"]);
+        for (p, new) in files {
+            std::fs::write(dir.join(p), new).unwrap();
+        }
+        let mut r = open(&dir);
+        let (d, _) = Drafts::open(&dir, &mut r);
+        (dir, r, d)
+    }
+
+    fn open(dir: &Path) -> Review {
+        let files = crate::diff::load(dir, &Source::Worktree, None).unwrap();
+        let mut r = Review::new(files, false, Source::Worktree);
+        r.watch = Some(crate::watch::Watch::new(
+            dir,
+            &Source::Worktree,
+            None,
+            Vec::new(),
+        ));
+        r
+    }
+
+    fn decisions(r: &Review, i: usize) -> Vec<Decision> {
+        r.files[i].hunks.iter().map(|h| h.decision).collect()
+    }
+
+    #[test]
+    fn a_reloaded_review_is_saved_to_its_draft() {
+        let two = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n";
+        let (dir, mut r, mut d) = watched(&[
+            ("f.txt", "a\nb\nC\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n"),
+            ("g.txt", two),
+        ]);
+        r.general = "general".into();
+        r.files[1].hunks[0].decision = Decision::Reject;
+        r.files[1].hunks[0].note = "no".into();
+        d.save(&r);
+        // g.txt's other hunk changes; the reload carries hunk 0's rejection.
+        std::fs::write(dir.join("g.txt"), two.replace('L', "Z")).unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        assert_eq!(decisions(&r, 1), [Decision::Reject, Decision::Pending]);
+        d.save(&r);
+        // Closed without submitting and opened again: the draft holds it.
+        let mut again = open(&dir);
+        Drafts::open(&dir, &mut again);
+        assert_eq!(decisions(&again, 1), [Decision::Reject, Decision::Pending]);
+        assert_eq!(again.general, "general");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reload_back_to_an_older_diff_keeps_the_newer_decisions() {
+        let v1 = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n";
+        let (dir, mut r, mut d) = watched(&[("a.txt", v1)]);
+        r.files[0].hunks[0].decision = Decision::Approve;
+        r.files[0].hunks[1].decision = Decision::Approve;
+        r.general = "first message".into();
+        d.save(&r);
+        std::fs::write(dir.join("a.txt"), v1.replace('L', "Z")).unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        assert_eq!(decisions(&r, 0), [Decision::Approve, Decision::Pending]);
+        r.files[0].hunks[0].decision = Decision::Reject;
+        r.files[0].hunks[0].note = "changed my mind".into();
+        d.save(&r);
+        // The agent puts the second hunk back as it was.
+        std::fs::write(dir.join("a.txt"), v1).unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        assert_eq!(r.files[0].hunks[0].decision, Decision::Reject);
+        assert_eq!(r.files[0].hunks[0].note, "changed my mind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reload_back_to_an_older_diff_keeps_the_newer_general_message() {
+        let v1 = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n";
+        let (dir, mut r, mut d) = watched(&[("a.txt", v1)]);
+        r.files[0].hunks[0].decision = Decision::Approve;
+        r.files[0].hunks[1].decision = Decision::Approve;
+        r.general = "first message".into();
+        d.save(&r);
+        std::fs::write(dir.join("a.txt"), v1.replace('L', "Z")).unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        assert_eq!(decisions(&r, 0), [Decision::Approve, Decision::Pending]);
+        r.general = "second message".into();
+        d.save(&r);
+        // The agent puts the second hunk back as it was.
+        std::fs::write(dir.join("a.txt"), v1).unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        assert_eq!(r.general, "second message");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn submitting_after_a_reload_forgets_the_whole_draft() {
+        let (dir, mut r, mut d) = watched(&[
+            ("a.txt", "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n"),
+            ("b.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n"),
+        ]);
+        r.files[0].hunks[0].decision = Decision::Approve;
+        r.files[1].hunks[0].decision = Decision::Reject;
+        r.files[1].hunks[0].note = "no".into();
+        d.save(&r);
+        std::fs::write(dir.join("a.txt"), "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nM\n").unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        for f in &mut r.files {
+            for h in &mut f.hunks {
+                h.decision = Decision::Approve;
+            }
+        }
+        d.save(&r);
+        d.discard();
+        assert_eq!(crate::draft::peek(&dir), []);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reload_back_to_a_file_set_restores_its_general_message_from_an_earlier_session() {
+        let b = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n";
+        let (dir, mut r, mut d) = watched(&[
+            ("a.txt", "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n"),
+            ("b.txt", b),
+        ]);
+        r.general = "written in session 1".into();
+        d.save(&r);
+        // Quit unsubmitted; b.txt is reverted and the next session sees only a.txt.
+        std::fs::write(dir.join("b.txt"), OLD).unwrap();
+        let mut r = open(&dir);
+        let (mut d, _) = Drafts::open(&dir, &mut r);
+        assert_eq!(r.general, "");
+        // b.txt comes back as it was: the file set of session 1 again.
+        std::fs::write(dir.join("b.txt"), b).unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        assert_eq!(r.general, "written in session 1");
+        d.save(&r);
+        let mut again = open(&dir);
+        Drafts::open(&dir, &mut again);
+        assert_eq!(again.general, "written in session 1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_general_message_carried_by_a_reload_is_listed_once() {
+        let (dir, mut r, mut d) = watched(&[("a.txt", "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nm\n")]);
+        r.general = "general".into();
+        d.save(&r);
+        std::fs::write(dir.join("a.txt"), "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nl\nM\n").unwrap();
+        reload(&dir, &mut r, &mut d, true).unwrap();
+        d.save(&r);
+        let general = crate::draft::peek(&dir)
+            .into_iter()
+            .filter(|p| p.decision == "general")
+            .count();
+        assert_eq!(general, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
