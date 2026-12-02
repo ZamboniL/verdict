@@ -231,14 +231,19 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
                     &p.tmux,
                 )?;
             }
+            let shown = p.terminal.join(" ");
             let terminal = self.text(
                 "Outside tmux, which command opens a terminal emulator for the hook's terminal\n\
                  interface? It gets the program to run appended, e.g. wezterm start --\n\
                  (none: only the window opens from the hook outside tmux)",
-                &p.terminal.join(" "),
+                &shown,
                 true,
             )?;
-            p.terminal = terminal.split_whitespace().map(String::from).collect();
+            // Keeping the default keeps the stored list as it is: splitting the
+            // space-joined form would break an argument with spaces in it.
+            if terminal != shown {
+                p.terminal = terminal.split_whitespace().map(String::from).collect();
+            }
         }
         p.theme = self.theme(&p.theme, &ctx.themes)?;
         p.order = self.choose(
@@ -508,6 +513,17 @@ mod tests {
             assert!(a.is_some());
             assert!(!out.contains("tmux") && !out.contains("terminal emulator"));
         }
+    }
+
+    #[cfg(feature = "tui")]
+    #[test]
+    fn enter_keeps_a_terminal_argument_with_spaces() {
+        let text =
+            "[ui]\nmode = \"tui\"\nterminal = [\"/opt/My Apps/wezterm\", \"start\", \"--\"]\n";
+        let (a, _) = answers(text, "\n\n\n\n\n\n\n\n", &ctx());
+        let a = a.unwrap();
+        assert_eq!(a.terminal, ["/opt/My Apps/wezterm", "start", "--"]);
+        assert_eq!(apply(text, &a, &a).unwrap(), text);
     }
 
     #[cfg(feature = "tui")]
