@@ -570,6 +570,13 @@ pub fn shows_failure(output: &str) -> bool {
     // Tools on Windows end lines with CRLF, and `$` in a pattern doesn't match
     // before the `\r`.
     let output = output.replace("\r\n", "\n");
+    // Jest and mocha mark a passing test with a check: its title ("✓ returns 2
+    // errors") is prose, not a summary, whatever it says.
+    let output: Vec<&str> = output
+        .lines()
+        .filter(|l| !l.trim_start().starts_with(['✓', '✔', '√']))
+        .collect();
+    let output = output.join("\n");
     all().iter().any(|p| p.commands.failure.hit(&output))
 }
 

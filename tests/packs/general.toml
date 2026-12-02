@@ -229,3 +229,27 @@ text = '''
 
   1 passing (4ms)'''
 failed = false
+
+[[output]]
+text = '''
+PASS src/form.test.js
+  ✓ reports 2 errors
+
+Tests:       1 passed, 1 total'''
+failed = false
+
+[[output]]
+text = '''
+  form
+    ✓ returns 2 errors
+
+  1 passing (5ms)'''
+failed = false
+
+[[output]]
+text = '''
+  form
+    ✔ returns 2 errors, then warns
+
+  1 passing (5ms)'''
+failed = false
