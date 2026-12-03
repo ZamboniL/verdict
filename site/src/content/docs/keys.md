@@ -17,8 +17,8 @@ On macOS, `Cmd` works in place of `Ctrl`.
 | `g` / `G`, `Home` / `End` | first / last hunk | |
 | `n` | next undecided hunk | |
 | `}` / `{` | next / previous hunk with an agent note | |
-| `h` / `l`, `←` / `→` | scroll sideways | terminal |
-| `0` | scroll back to the start of the lines | terminal |
+| `h` / `l`, `←` / `→` | scroll sideways | |
+| `0` | scroll back to the start of the lines | |
 | `Ctrl+D` / `Ctrl+U`, `PageDown` / `PageUp` | scroll half a page | terminal |
 
 ## Deciding
@@ -49,6 +49,7 @@ Pressing the key of a hunk's current decision clears it.
 | Shift+click a line number | pick a range of lines | |
 | `j` / `k`, `↓` / `↑` | move to the next / previous line, across hunks | in line mode |
 | `J` / `K` | extend the picked lines down / up | in line mode |
+| `h` / `l`, `←` / `→` | switch old / new side in split view | in line mode |
 | `c`, `i`, `Enter` | comment on the picked lines | in line mode |
 | `Esc` | leave line mode | in line mode |
 
@@ -58,6 +59,10 @@ Pressing the key of a hunk's current decision clears it.
 |---|---|---|
 | `f` | show the whole file, including unchanged lines between hunks | |
 | `s` | switch between the unified and split views | |
+| `W` | wrap long lines instead of scrolling | window |
+| `b` | ignore whitespace-only changes | |
+| `<` / `>` | resize split view panes | |
+| `Ctrl+F` | find text in the diff | window |
 | `Space` | fold or unfold the file | |
 | `t` | switch to the Turn overview tab (or open the turn panel in the terminal) | |
 | `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks | |

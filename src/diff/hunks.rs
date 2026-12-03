@@ -8,7 +8,20 @@ use std::ops::Range;
 
 /// The hunks that turn `old` into `new`, each with [`CONTEXT`] lines around it.
 pub fn compute_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
-    let ops = capture_diff_slices(Algorithm::Patience, old, new);
+    build_hunks(old, new, capture_diff_slices(Algorithm::Patience, old, new))
+}
+
+/// Like [`compute_hunks`], but treats lines that differ only in whitespace as
+/// equal (matching `git diff -w`). The returned lines keep their original text.
+pub fn compute_hunks_ignore_ws(old: &[String], new: &[String]) -> Vec<Hunk> {
+    let strip = |s: &String| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+    let old_norm: Vec<String> = old.iter().map(strip).collect();
+    let new_norm: Vec<String> = new.iter().map(strip).collect();
+    let ops = capture_diff_slices(Algorithm::Patience, &old_norm, &new_norm);
+    build_hunks(old, new, ops)
+}
+
+fn build_hunks(old: &[String], new: &[String], ops: Vec<DiffOp>) -> Vec<Hunk> {
     let mut hunks = Vec::new();
     for group in group_diff_ops(ops, CONTEXT) {
         let changes: Vec<&DiffOp> = group.iter().filter(|o| o.tag() != DiffTag::Equal).collect();
@@ -27,7 +40,7 @@ pub fn compute_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
                         Kind::Ctx,
                         Some(i + 1),
                         Some(j + 1),
-                        strip_eol(&old[i]),
+                        strip_eol(&new[j]),
                     ));
                 }
             } else {
@@ -202,8 +215,9 @@ pub fn cut_emph<'a, T: Copy>(
 pub type Pair = (Option<usize>, Option<usize>);
 
 /// Lines of a diff paired for the side-by-side view, as indices into it: context
-/// lines sit on both sides, and each run of removed lines is matched row by row with
-/// the added lines that follow it (the longer run continues with blanks opposite).
+/// lines sit on both sides, and each run of removed and added lines is aligned by
+/// token similarity so modified lines sit across from their counterparts (with
+/// blank spacers for genuinely inserted or deleted lines).
 pub fn split_pairs(lines: &[DLine]) -> Vec<Pair> {
     let mut out = Vec::with_capacity(lines.len());
     let mut i = 0;
@@ -220,12 +234,126 @@ pub fn split_pairs(lines: &[DLine]) -> Vec<Pair> {
         let adds: Vec<usize> = (after..lines.len())
             .take_while(|&j| lines[j].kind == Kind::Add)
             .collect();
-        for k in 0..dels.len().max(adds.len()) {
-            out.push((dels.get(k).copied(), adds.get(k).copied()));
-        }
+        pair_block(lines, &dels, &adds, &mut out);
         i = after + adds.len();
     }
     out
+}
+
+/// Pair a contiguous block of removed lines (`dels`) and added lines (`adds`).
+/// Finds the highest-similarity order-preserving anchor matches, then compacts
+/// any unmatched slices between anchors side-by-side.
+fn pair_block(lines: &[DLine], dels: &[usize], adds: &[usize], out: &mut Vec<Pair>) {
+    let m = dels.len();
+    let n = adds.len();
+    if m == 0 || n == 0 || (m == 1 && n == 1) || m > 150 || n > 150 || m * n > 20_000 {
+        for k in 0..m.max(n) {
+            out.push((dels.get(k).copied(), adds.get(k).copied()));
+        }
+        return;
+    }
+
+    // Minimum token-overlap similarity (0..=100) to anchor a removed line with an added line.
+    const MIN_SIM: u32 = 40;
+    let del_toks: Vec<Vec<&str>> = dels.iter().map(|&i| solid_tokens(&lines[i].text)).collect();
+    let add_toks: Vec<Vec<&str>> = adds.iter().map(|&i| solid_tokens(&lines[i].text)).collect();
+
+    // Precompute pairwise similarity scores.
+    let mut sim = vec![0u32; m * n];
+    for (di, dt) in del_toks.iter().enumerate() {
+        for (ai, at) in add_toks.iter().enumerate() {
+            sim[di * n + ai] = token_similarity(dt, at);
+        }
+    }
+
+    // Bottom-up DP for maximum total similarity of order-preserving anchors.
+    let cols = n + 1;
+    let mut dp = vec![0u32; (m + 1) * cols];
+    for di in (0..m).rev() {
+        for ai in (0..n).rev() {
+            let mut best = dp[(di + 1) * cols + ai].max(dp[di * cols + (ai + 1)]);
+            let s = sim[di * n + ai];
+            if s >= MIN_SIM {
+                best = best.max(s + dp[(di + 1) * cols + (ai + 1)]);
+            }
+            dp[di * cols + ai] = best;
+        }
+    }
+
+    // Reconstruct anchors and emit compacted unmatched slices between them.
+    let mut anchors = Vec::new();
+    let (mut di, mut ai) = (0, 0);
+    while di < m && ai < n {
+        let s = sim[di * n + ai];
+        if s >= MIN_SIM && dp[di * cols + ai] == s + dp[(di + 1) * cols + (ai + 1)] {
+            anchors.push((di, ai));
+            di += 1;
+            ai += 1;
+        } else if dp[(di + 1) * cols + ai] >= dp[di * cols + (ai + 1)] {
+            di += 1;
+        } else {
+            ai += 1;
+        }
+    }
+
+    let mut d_pos = 0;
+    let mut a_pos = 0;
+    for (ad, aa) in anchors {
+        let dl = ad - d_pos;
+        let al = aa - a_pos;
+        for k in 0..dl.max(al) {
+            out.push((
+                (k < dl).then(|| dels[d_pos + k]),
+                (k < al).then(|| adds[a_pos + k]),
+            ));
+        }
+        out.push((Some(dels[ad]), Some(adds[aa])));
+        d_pos = ad + 1;
+        a_pos = aa + 1;
+    }
+    let dl = m - d_pos;
+    let al = n - a_pos;
+    for k in 0..dl.max(al) {
+        out.push((
+            (k < dl).then(|| dels[d_pos + k]),
+            (k < al).then(|| adds[a_pos + k]),
+        ));
+    }
+}
+
+/// Non-whitespace tokens of `s`, sorted for fast multiset overlap.
+fn solid_tokens(s: &str) -> Vec<&str> {
+    let mut v: Vec<&str> = tokens(s)
+        .into_iter()
+        .filter(|t| !t.chars().all(char::is_whitespace))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Dice similarity (0..=100) between two sorted non-whitespace token lists,
+/// weighted by character length.
+fn token_similarity(a: &[&str], b: &[&str]) -> u32 {
+    if a.is_empty() || b.is_empty() {
+        return 0;
+    }
+    let total: usize = a.iter().chain(b).map(|t| t.chars().count()).sum();
+    if total == 0 {
+        return 0;
+    }
+    let (mut i, mut j, mut shared) = (0, 0, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(b[j]) {
+            std::cmp::Ordering::Equal => {
+                shared += a[i].chars().count();
+                i += 1;
+                j += 1;
+            }
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    ((shared * 200) / total) as u32
 }
 
 #[cfg(test)]
@@ -311,5 +439,71 @@ mod tests {
                 ("0", 2, true)
             ]
         );
+    }
+
+    #[test]
+    fn split_pairs_aligns_similar_lines_across_insertions() {
+        let f = file(
+            "ctx\nlet total = compute_sum(items, 10);\nend\n",
+            "ctx\n// New comment before the call.\nlet total = compute_sum(items, 20);\nend\n",
+        );
+        let lines = &f.hunks[0].lines;
+        let text = |i: Option<usize>| i.map_or("", |i| lines[i].text.as_str());
+        let rows: Vec<(&str, &str)> = split_pairs(lines)
+            .into_iter()
+            .map(|(l, r)| (text(l), text(r)))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("ctx", "ctx"),
+                ("", "// New comment before the call."),
+                (
+                    "let total = compute_sum(items, 10);",
+                    "let total = compute_sum(items, 20);"
+                ),
+                ("end", "end"),
+            ]
+        );
+        // Word-diff emphasis also lands on the aligned pair.
+        let del = lines.iter().find(|l| l.kind == Kind::Del).unwrap();
+        let add = lines
+            .iter()
+            .find(|l| l.text.contains("compute_sum") && l.kind == Kind::Add)
+            .unwrap();
+        assert_eq!(&del.text[del.emph[0].clone()], "10");
+        assert_eq!(&add.text[add.emph[0].clone()], "20");
+    }
+
+    #[test]
+    fn compute_hunks_ignore_ws_hides_indentation_only_edits() {
+        let old = split_lines("fn f() {\n    let x = 1;\n    let y = 2;\n}\n");
+        let new = split_lines("fn f() {\n        let x = 1;\n    let y = 3;\n}\n");
+        let regular = compute_hunks(&old, &new);
+        assert_eq!(
+            regular[0]
+                .lines
+                .iter()
+                .filter(|l| l.kind == Kind::Del)
+                .count(),
+            2
+        );
+
+        let no_ws = compute_hunks_ignore_ws(&old, &new);
+        assert_eq!(no_ws.len(), 1);
+        let dels: Vec<&str> = no_ws[0]
+            .lines
+            .iter()
+            .filter(|l| l.kind == Kind::Del)
+            .map(|l| l.text.as_str())
+            .collect();
+        let adds: Vec<&str> = no_ws[0]
+            .lines
+            .iter()
+            .filter(|l| l.kind == Kind::Add)
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(dels, ["    let y = 2;"]);
+        assert_eq!(adds, ["    let y = 3;"]);
     }
 }

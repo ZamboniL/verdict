@@ -12,7 +12,7 @@ mod panels;
 mod theme;
 mod widgets;
 
-use crate::diff::{Decision, FileHl};
+use crate::diff::{DLine, Decision, FileHl};
 use crate::draft::Drafts;
 use crate::review::{Effect, Review};
 use crate::ui::keys::{self, Command};
@@ -21,7 +21,7 @@ use backend::event_loop_hook;
 use capture::Capture;
 use eframe::egui::{self, Event, Key, Stroke};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -32,6 +32,31 @@ use theme::{ThemeKind, setup_fonts, setup_style};
 pub(super) enum Tab {
     Review,
     Turn,
+}
+
+/// Incrementally revealed unchanged lines for one gap around/between hunks.
+#[derive(Default)]
+pub(super) struct ExpandedGap {
+    pub top: Vec<DLine>,
+    pub bottom: Vec<DLine>,
+}
+
+/// Direction to expand unchanged context in a gap.
+#[derive(Clone, Copy)]
+pub(super) enum ExpandDir {
+    Down,
+    Up,
+    All,
+}
+
+/// In-diff search (`Ctrl+F`) state.
+#[derive(Default)]
+pub(super) struct SearchState {
+    pub open: bool,
+    pub query: String,
+    pub focus_input: bool,
+    pub current: usize,
+    pub jump: bool,
 }
 
 /// Optional drawer docked directly above the slim 36px footer.
@@ -65,6 +90,15 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         ThemeKind::default()
     } else {
         ThemeKind::load()
+    };
+    let split_ratio = if capture.is_some() {
+        code::SPLIT_RATIO_DEFAULT
+    } else {
+        theme::load_split_ratio(
+            code::SPLIT_RATIO_DEFAULT,
+            code::SPLIT_RATIO_MIN,
+            code::SPLIT_RATIO_MAX,
+        )
     };
     let opts = eframe::NativeOptions {
         viewport: frame.viewport(
@@ -118,7 +152,13 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 drafts,
                 notice,
                 frame,
-                split_ratio: code::SPLIT_RATIO_DEFAULT,
+                split_ratio,
+                split_ratio_dirty: false,
+                wrap: false,
+                sync_scroll: false,
+                hscroll_cmd: None,
+                expanded_gaps: HashMap::new(),
+                search: SearchState::default(),
             }))
         }),
     )
@@ -160,6 +200,18 @@ struct App {
     frame: chrome::Frame,
     /// Fraction of the code surface width given to the left pane in split view.
     split_ratio: f32,
+    /// Pending `split_ratio` change to persist once pointer drag ends.
+    split_ratio_dirty: bool,
+    /// Soft-wrap long code lines to fit the pane width instead of scrolling horizontally.
+    wrap: bool,
+    /// Synchronize horizontal scroll across split panes and hunks of a file.
+    sync_scroll: bool,
+    /// One-shot keyboard horizontal scroll command (`h`/`l`/`←`/`→`/`0`).
+    hscroll_cmd: Option<code::HScrollCmd>,
+    /// Incrementally expanded unchanged lines per `(fi, gap_idx)`.
+    expanded_gaps: HashMap<(usize, usize), ExpandedGap>,
+    /// In-diff search (`Ctrl+F`).
+    search: SearchState,
 }
 
 /// Text boxes to focus and scrolling to do on the next frame, asked for by a key or
@@ -234,6 +286,7 @@ impl App {
                 self.expanded_notes.clear();
                 self.hidden_hunk_notes.clear();
                 self.hidden_file_notes.clear();
+                self.expanded_gaps.clear();
                 self.notice = Some(msg);
             }
             Ok(None) => {}
@@ -291,10 +344,14 @@ impl App {
         let typing = ctx.text_edit_focused();
         let line_mode = self.r.lines.is_some();
 
-        // Esc outside a text box closes an open footer drawer or returns from Turn tab.
+        // Esc outside a text box closes search, an open footer drawer, or returns from Turn tab.
         if !typing && !line_mode {
             let esc = ctx.input(|i| i.key_pressed(Key::Escape));
             if esc {
+                if self.search.open {
+                    self.search.open = false;
+                    return;
+                }
                 if self.drawer.is_some() {
                     self.drawer = None;
                     return;
@@ -322,7 +379,7 @@ impl App {
                 }
                 let k = key_of(*key, modifiers.shift)?;
                 let cmd = keys::command(k, modifiers.command, line_mode)?;
-                (!typing || cmd == Command::Submit).then_some((n, cmd))
+                (!typing || matches!(cmd, Command::Submit | Command::Search)).then_some((n, cmd))
             })
         });
         let Some((n, cmd)) = found else {
@@ -409,6 +466,29 @@ impl App {
                 None => return false,
             },
             Command::ToggleSplit => self.r.toggle_split(),
+            Command::ToggleWrap => self.wrap = !self.wrap,
+            Command::ToggleWhitespace => {
+                self.r.toggle_ignore_ws();
+                self.expanded_gaps.clear();
+                code::clear_galley_cache(ctx);
+            }
+            Command::ResizeSplit { wider_left } => {
+                if self.r.split {
+                    let delta = if wider_left { 0.05 } else { -0.05 };
+                    self.split_ratio = (self.split_ratio + delta)
+                        .clamp(code::SPLIT_RATIO_MIN, code::SPLIT_RATIO_MAX);
+                    if self.capture.is_none() {
+                        theme::save_split_ratio(self.split_ratio);
+                    }
+                }
+            }
+            Command::ScrollSideways { right } => {
+                let dx = if right { 64.0 } else { -64.0 };
+                self.hscroll_cmd = Some(code::HScrollCmd::Delta(dx));
+            }
+            Command::ScrollHome => {
+                self.hscroll_cmd = Some(code::HScrollCmd::Home);
+            }
             Command::ToggleFold => match cur {
                 Some(fi) => self.r.toggle_fold(fi),
                 None => return false,
@@ -419,6 +499,7 @@ impl App {
                 self.effect(e);
             }
             Command::MoveLine { down, extend } => self.r.move_line(down, extend),
+            Command::SwitchLineSide { right } => self.r.switch_line_side(right),
             Command::CommentLines => {
                 let e = self.r.comment_lines();
                 self.effect(e);
@@ -444,6 +525,11 @@ impl App {
                 let open = self.drawer == Some(FooterDrawer::Keys);
                 self.drawer = (!open).then_some(FooterDrawer::Keys);
             }
+            Command::Search => {
+                self.tab = Tab::Review;
+                self.search.open = true;
+                self.search.focus_input = true;
+            }
             Command::AddRule => {
                 self.drawer = Some(FooterDrawer::Feedback);
                 let i = self.r.add_rule();
@@ -465,12 +551,9 @@ impl App {
                         Some("This review is feedback only: there's nothing to commit.".into());
                 }
             }
-            Command::Note
-            | Command::ScrollPage { .. }
-            | Command::ScrollSideways { .. }
-            | Command::ScrollHome
-            | Command::AskSubmit
-            | Command::Quit => return false,
+            Command::Note | Command::ScrollPage { .. } | Command::AskSubmit | Command::Quit => {
+                return false;
+            }
         }
         true
     }
@@ -495,6 +578,8 @@ fn key_of(key: Key, shift: bool) -> Option<keys::Key> {
         Key::Space => K::Char(' '),
         Key::Questionmark => K::Char('?'),
         Key::Slash if shift => K::Char('?'),
+        Key::Comma if shift => K::Char('<'),
+        Key::Period if shift => K::Char('>'),
         _ => {
             let mut chars = key.symbol_or_name().chars();
             let (Some(c), None) = (chars.next(), chars.next()) else {
@@ -675,6 +760,12 @@ mod tests {
             notice: None,
             frame: chrome::Frame::System,
             split_ratio: code::SPLIT_RATIO_DEFAULT,
+            split_ratio_dirty: false,
+            wrap: false,
+            sync_scroll: false,
+            hscroll_cmd: None,
+            expanded_gaps: HashMap::new(),
+            search: SearchState::default(),
         };
         let ctx = egui::Context::default();
         let press = |app: &mut App| {

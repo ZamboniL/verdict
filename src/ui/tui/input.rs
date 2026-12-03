@@ -23,6 +23,7 @@ impl App {
     }
 
     fn key(&mut self, mut k: KeyEvent) -> Action {
+        self.line_drag = None;
         // Some terminals report Shift+s as 's' plus SHIFT rather than 'S'.
         if let KeyCode::Char(c) = k.code
             && k.modifiers.contains(KeyModifiers::SHIFT)
@@ -112,6 +113,14 @@ impl App {
                 }
             }
             Command::ToggleSplit => self.r.toggle_split(),
+            Command::ToggleWrap => {}
+            Command::ToggleWhitespace => self.r.toggle_ignore_ws(),
+            Command::ResizeSplit { wider_left } => {
+                if self.r.split {
+                    let delta = if wider_left { 0.05 } else { -0.05 };
+                    self.split_ratio = (self.split_ratio + delta).clamp(0.15, 0.85);
+                }
+            }
             Command::ToggleFold => {
                 if let Some(fi) = self.r.cur_file() {
                     self.r.toggle_fold(fi);
@@ -122,6 +131,7 @@ impl App {
                 return self.effect(e);
             }
             Command::MoveLine { down, extend } => self.r.move_line(down, extend),
+            Command::SwitchLineSide { right } => self.r.switch_line_side(right),
             Command::CommentLines => {
                 let e = self.r.comment_lines();
                 return self.effect(e);
@@ -157,12 +167,20 @@ impl App {
                 _ => self.info("the agent won't be asked to commit"),
             },
             Command::ScrollPage { down } => self.scroll_by(if down { page } else { -page }),
-            Command::ScrollSideways { right: true } => self.hscroll += 8,
-            Command::ScrollSideways { right: false } => {
-                self.hscroll = self.hscroll.saturating_sub(8);
+            Command::ScrollSideways { right: true } => {
+                self.hscroll_left += 8;
+                self.hscroll_right += 8;
             }
-            Command::ScrollHome => self.hscroll = 0,
+            Command::ScrollSideways { right: false } => {
+                self.hscroll_left = self.hscroll_left.saturating_sub(8);
+                self.hscroll_right = self.hscroll_right.saturating_sub(8);
+            }
+            Command::ScrollHome => {
+                self.hscroll_left = 0;
+                self.hscroll_right = 0;
+            }
             Command::Help => self.state = State::Help,
+            Command::Search => {}
             Command::AskSubmit => self.state = State::ConfirmSubmit,
             Command::Submit => self.submit(),
             Command::Quit => self.ask_quit(),
@@ -213,9 +231,30 @@ impl App {
         match kind {
             MouseEventKind::ScrollDown if inside(self.main_area) => self.scroll_by(3),
             MouseEventKind::ScrollUp if inside(self.main_area) => self.scroll_by(-3),
-            MouseEventKind::ScrollRight => self.hscroll += 4,
-            MouseEventKind::ScrollLeft => self.hscroll = self.hscroll.saturating_sub(4),
+            MouseEventKind::ScrollRight | MouseEventKind::ScrollLeft => {
+                let right = matches!(kind, MouseEventKind::ScrollRight);
+                let step = |v: &mut usize| {
+                    if right {
+                        *v += 4;
+                    } else {
+                        *v = v.saturating_sub(4);
+                    }
+                };
+                if self.r.split && inside(self.main_area) {
+                    let col = x - self.main_area.x;
+                    let lw = self.split_left_width(self.main_area.width.saturating_sub(2));
+                    if col <= lw + 1 {
+                        step(&mut self.hscroll_left);
+                    } else {
+                        step(&mut self.hscroll_right);
+                    }
+                } else {
+                    step(&mut self.hscroll_left);
+                    step(&mut self.hscroll_right);
+                }
+            }
             MouseEventKind::Down(MouseButton::Left) if matches!(self.state, State::Normal) => {
+                self.line_drag = None;
                 if inside(self.main_area) {
                     self.click_diff(x - self.main_area.x, y - self.main_area.y, shift);
                 } else if inside(self.list_area) {
@@ -225,6 +264,12 @@ impl App {
                     }
                 }
             }
+            MouseEventKind::Drag(MouseButton::Left) if matches!(self.state, State::Normal) => {
+                self.drag_diff(y);
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.line_drag = None;
+            }
             _ => {}
         }
     }
@@ -233,8 +278,13 @@ impl App {
     fn click_diff(&mut self, col: u16, row: u16, shift: bool) {
         match self.visible.get(row as usize).copied() {
             Some((fi, Some(hi), sides)) => match self.gutter_hit(fi, col, sides) {
-                // A line number: pick that line for a comment (Shift extends).
-                Some(li) => self.r.click_line(fi, hi, li, shift),
+                // A line number: pick that line for a comment (Shift extends; dragging extends).
+                Some((li, prefer_right)) => {
+                    self.r.click_line(fi, hi, li, shift);
+                    if self.r.lines.is_some_and(|l| (l.fi, l.hi) == (fi, hi)) {
+                        self.line_drag = Some((fi, hi, prefer_right));
+                    }
+                }
                 None => self.r.select_quietly(fi, hi),
             },
             Some((fi, None, _)) => self.r.select_quietly(fi, 0),
@@ -242,19 +292,53 @@ impl App {
         }
     }
 
-    /// The hunk line whose line number is at column `col` of a diff row, if any.
-    fn gutter_hit(&self, fi: usize, col: u16, (left, right): diff::Pair) -> Option<usize> {
+    /// Extend an active gutter drag to the visible row at terminal row `y`.
+    fn drag_diff(&mut self, y: u16) {
+        let Some((drag_fi, drag_hi, prefer_right)) = self.line_drag else {
+            return;
+        };
+        if self.visible.is_empty() || self.main_area.height == 0 {
+            return;
+        }
+        let max_row = self.visible.len() - 1;
+        let row = if y < self.main_area.y {
+            0
+        } else {
+            ((y - self.main_area.y) as usize).min(max_row)
+        };
+        let Some((fi, Some(hi), (left, right))) = self.visible.get(row).copied() else {
+            return;
+        };
+        if (fi, hi) != (drag_fi, drag_hi) {
+            return;
+        }
+        let li = if prefer_right {
+            right.or(left)
+        } else {
+            left.or(right)
+        };
+        if let Some(li) = li {
+            self.r.click_line(fi, hi, li, true);
+        }
+    }
+
+    /// The hunk line whose line number is at column `col` of a diff row, if any,
+    /// along with whether it was hit on the right gutter in split view.
+    fn gutter_hit(&self, fi: usize, col: u16, (left, right): diff::Pair) -> Option<(usize, bool)> {
         let f = &self.r.files[fi];
         let digits = f.old.len().max(f.new.len()).to_string().len().max(3) as u16;
-        if !self.r.split {
+        if !self.r.is_file_split(fi) {
             // Bar, then " old new ".
-            return (col < 2 * digits + 4).then_some(left).flatten();
+            return (col < 2 * digits + 4)
+                .then_some(left)
+                .flatten()
+                .map(|li| (li, false));
         }
-        let lw = self.main_area.width.saturating_sub(2) / 2;
+        let lw = self.split_left_width(self.main_area.width.saturating_sub(2));
         if col < digits + 3 {
-            left.or(right)
+            left.or(right).map(|li| (li, false))
         } else if col >= lw + 2 && col < lw + digits + 4 {
-            right.or(left)
+            right.or(left).map(|li| (li, true))
         } else {
             None
         }
@@ -326,4 +410,92 @@ fn key_of(code: KeyCode) -> Option<Key> {
         KeyCode::PageDown => Key::PageDown,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::{FileDiff, compute_hunks, split_lines};
+    use crate::draft::Drafts;
+    use crate::git::{Source, Status};
+    use crate::review::Review;
+    use crate::ui::Mode;
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+
+    fn test_app() -> App {
+        let old = "a\nb\nd\n";
+        let new = "a\nc\nd\n";
+        let o = split_lines(old);
+        let n = split_lines(new);
+        let f = FileDiff {
+            path: "a.rs".into(),
+            old_path: None,
+            status: Status::Modified,
+            mode: crate::git::Mode::Regular,
+            binary: false,
+            new_exists: true,
+            old_bytes: old.into(),
+            new_bytes: new.into(),
+            hunks: compute_hunks(&o, &n),
+            hl: None,
+            file_mode: None,
+            old_mode: None,
+            note: String::new(),
+            old: o,
+            new: n,
+        };
+        let r = Review::new(vec![f], false, Source::Worktree);
+        let (_tx, rx) = mpsc::channel();
+        App {
+            repo: PathBuf::new(),
+            r,
+            mode: Mode::Manual,
+            state: State::Normal,
+            scroll: 0,
+            hscroll_left: 0,
+            hscroll_right: 0,
+            split_ratio: 0.5,
+            flash: None,
+            hl_rx: rx,
+            result: None,
+            quit: false,
+            main_area: Rect::new(0, 2, 80, 10),
+            list_area: Rect::default(),
+            visible: vec![
+                (0, Some(0), (Some(0), Some(0))),
+                (0, Some(0), (Some(1), Some(1))),
+                (0, Some(0), (Some(2), Some(2))),
+                (0, Some(0), (Some(3), Some(3))),
+            ],
+            list_top: 0,
+            drafts: Drafts::off(),
+            rows_cache: Vec::new(),
+            rows_key: None,
+            line_drag: None,
+        }
+    }
+
+    #[test]
+    fn tui_gutter_drag_selects_down_and_up() {
+        let mut app = test_app();
+        // Press on line 1 (row 1 of main_area -> y = 3) in the gutter (x = 2).
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 2, 3, false);
+        assert_eq!(app.r.lines.map(|l| l.range()), Some((1, 1)));
+        assert!(app.line_drag.is_some());
+
+        // Drag down to line 3 (y = 5), even after drifting right into code (x = 25).
+        app.mouse(MouseEventKind::Drag(MouseButton::Left), 25, 5, false);
+        assert_eq!(app.r.lines.map(|l| l.range()), Some((1, 3)));
+
+        // Drag back up past the anchor to line 0 (y = 2).
+        app.mouse(MouseEventKind::Drag(MouseButton::Left), 25, 2, false);
+        assert_eq!(app.r.lines.map(|l| l.range()), Some((0, 1)));
+
+        // Release ends the drag; subsequent drags do not change selection.
+        app.mouse(MouseEventKind::Up(MouseButton::Left), 25, 2, false);
+        assert!(app.line_drag.is_none());
+        app.mouse(MouseEventKind::Drag(MouseButton::Left), 25, 5, false);
+        assert_eq!(app.r.lines.map(|l| l.range()), Some((0, 1)));
+    }
 }

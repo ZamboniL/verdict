@@ -297,7 +297,7 @@ impl App {
                             pal.amber_bg,
                             pal.amber_bd,
                         )
-                        .on_hover_text("Picked lines: j k move, J K or Shift+click extend");
+                        .on_hover_text("Picked lines: j k move, J K, drag, or Shift+click extend");
                         if toggle_button(ui, "Comment lines", Some("c"), false, true, pal).clicked()
                         {
                             comment = true;
@@ -371,6 +371,47 @@ impl App {
                             .clicked()
                         {
                             self.drawer = (!keys_open).then_some(FooterDrawer::Keys);
+                        }
+
+                        if toggle_button(ui, "Wrap", Some("W"), self.wrap, true, pal)
+                            .on_hover_text("Wrap long lines to fit the pane  (W)")
+                            .clicked()
+                        {
+                            self.wrap = !self.wrap;
+                        }
+
+                        if self.r.split
+                            && !self.wrap
+                            && toggle_button(ui, "Sync", None, self.sync_scroll, true, pal)
+                                .on_hover_text(
+                                    "Synchronize horizontal scroll across both panes and hunks of a file",
+                                )
+                                .clicked()
+                        {
+                            self.sync_scroll = !self.sync_scroll;
+                        }
+
+                        if toggle_button(
+                            ui,
+                            "Ignore ws",
+                            Some("b"),
+                            self.r.ignore_ws,
+                            true,
+                            pal,
+                        )
+                        .on_hover_text("Ignore whitespace-only changes  (b)")
+                        .clicked()
+                        {
+                            self.r.toggle_ignore_ws();
+                            self.expanded_gaps.clear();
+                            super::code::clear_galley_cache(ui.ctx());
+                        }
+
+                        if toggle_button(ui, "Split", Some("s"), self.r.split, true, pal)
+                            .on_hover_text("Toggle side-by-side split view  (s)")
+                            .clicked()
+                        {
+                            self.r.toggle_split();
                         }
 
                         if !self.r.source.read_only() {

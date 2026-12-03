@@ -18,7 +18,7 @@ pub use apply::apply;
 #[cfg(test)]
 pub use feedback::feedback;
 pub use feedback::{Extra, feedback_with};
-pub use hunks::{Pair, compute_hunks, cut_emph, split_pairs};
+pub use hunks::{Pair, compute_hunks, compute_hunks_ignore_ws, cut_emph, split_pairs};
 pub use load::{load, load_worktree};
 pub use patch::{files_from_pair, files_from_patch, looks_like_diff, strip_ansi};
 
@@ -111,7 +111,7 @@ pub struct Hunk {
 impl Hunk {
     /// A hunk that stands for a change with no lines to show (a binary file, a move
     /// without edits): one placeholder line with `text`, to approve or reject whole.
-    pub(super) fn placeholder(header: &str, text: String) -> Hunk {
+    pub fn placeholder(header: &str, text: String) -> Hunk {
         Hunk {
             old: 0..0,
             new: 0..0,
@@ -223,34 +223,63 @@ impl FileDiff {
         self.hunks.iter().all(|h| h.decision == d)
     }
 
+    /// True when the file only exists on one side (brand-new or deleted), so
+    /// split view renders it full-width instead of wasting half the view on an
+    /// empty column.
+    pub fn is_one_sided(&self) -> bool {
+        matches!(self.status, Status::Untracked | Status::Deleted)
+            || (self.old.is_empty() != self.new.is_empty())
+    }
+
     /// Unchanged lines around the hunks, for the full-file view: one block before
     /// each hunk plus one after the last (`hunks.len() + 1` blocks, some empty).
     pub fn gaps(&self) -> Vec<Vec<DLine>> {
-        let mut out = Vec::with_capacity(self.hunks.len() + 1);
-        let (mut o, mut n) = (0usize, 0usize);
-        let block = |o0: usize, n0: usize, n1: usize| -> Vec<DLine> {
-            (n0..n1)
-                .enumerate()
-                .map(|(i, j)| {
-                    DLine::new(
-                        Kind::Ctx,
-                        Some(o0 + i + 1),
-                        Some(j + 1),
-                        strip_eol(&self.new[j]),
-                    )
-                })
-                .collect()
-        };
         if self.binary {
             return Vec::new();
         }
-        for h in &self.hunks {
-            out.push(block(o, n, h.ctx_new.start.max(n)));
-            o = h.ctx_old.end;
-            n = h.ctx_new.end;
+        (0..=self.hunks.len())
+            .map(|i| {
+                let (_, _, len) = self.gap_span(i);
+                self.gap_lines(i, 0, len)
+            })
+            .collect()
+    }
+
+    /// Unchanged lines in gap `gap_idx` (`0..=self.hunks.len()`): `(old_start, new_start, len)`.
+    pub fn gap_span(&self, gap_idx: usize) -> (usize, usize, usize) {
+        if self.binary || gap_idx > self.hunks.len() {
+            return (0, 0, 0);
         }
-        out.push(block(o, n, self.new.len().max(n)));
-        out
+        let (o0, n0) = if gap_idx == 0 {
+            (0, 0)
+        } else {
+            let prev = &self.hunks[gap_idx - 1];
+            (prev.ctx_old.end, prev.ctx_new.end)
+        };
+        let n1 = if gap_idx < self.hunks.len() {
+            self.hunks[gap_idx].ctx_new.start.max(n0)
+        } else {
+            self.new.len().max(n0)
+        };
+        (o0, n0, n1.saturating_sub(n0))
+    }
+
+    /// Build `DLine`s for a slice `offset..offset + count` within gap `gap_idx`.
+    pub fn gap_lines(&self, gap_idx: usize, offset: usize, count: usize) -> Vec<DLine> {
+        let (o0, n0, total) = self.gap_span(gap_idx);
+        let start = offset.min(total);
+        let end = (start + count).min(total);
+        (start..end)
+            .map(|i| {
+                let j = n0 + i;
+                DLine::new(
+                    Kind::Ctx,
+                    Some(o0 + i + 1),
+                    Some(j + 1),
+                    strip_eol(&self.new[j]),
+                )
+            })
+            .collect()
     }
 
     /// Lines added and removed across the file's hunks.
@@ -406,6 +435,14 @@ mod tests {
         // and old numbers stay in sync in the gaps
         for l in gaps.iter().flatten() {
             assert_eq!(f.old[l.old_no.unwrap() - 1], f.new[l.new_no.unwrap() - 1]);
+        }
+        // gap_lines slices match the full gap cleanly
+        let (_, _, middle_len) = f.gap_span(1);
+        assert_eq!(middle_len, gaps[1].len());
+        let first_two = f.gap_lines(1, 0, 2);
+        assert_eq!(first_two.len(), middle_len.min(2));
+        for (a, b) in first_two.iter().zip(&gaps[1]) {
+            assert_eq!((a.old_no, a.new_no, &a.text), (b.old_no, b.new_no, &b.text));
         }
     }
 

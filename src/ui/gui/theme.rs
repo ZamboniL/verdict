@@ -85,6 +85,35 @@ fn save_theme(path: &std::path::Path, theme: ThemeKind) -> std::io::Result<()> {
     crate::store::write_atomic(path, text + "\n")
 }
 
+/// The split-view left-pane ratio saved in `window.json`, or `default` when absent.
+pub(super) fn load_split_ratio(default: f32, min: f32, max: f32) -> f32 {
+    load_split_ratio_from(&window_state_path(), default, min, max)
+}
+
+/// Persist `ratio` into `window.json`, keeping any other keys.
+pub(super) fn save_split_ratio(ratio: f32) {
+    let _ = save_split_ratio_to(&window_state_path(), ratio);
+}
+
+fn load_split_ratio_from(path: &std::path::Path, default: f32, min: f32, max: f32) -> f32 {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("split_ratio")?.as_f64())
+        .map(|r| (r as f32).clamp(min, max))
+        .unwrap_or(default)
+}
+
+fn save_split_ratio_to(path: &std::path::Path, ratio: f32) -> std::io::Result<()> {
+    let mut state = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&t).ok())
+        .unwrap_or_default();
+    state.insert("split_ratio".into(), serde_json::json!(ratio));
+    let text = serde_json::to_string_pretty(&state).map_err(std::io::Error::other)?;
+    crate::store::write_atomic(path, text + "\n")
+}
+
 /// Every surface, hairline, text and signal color for one theme.
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
@@ -679,6 +708,23 @@ mod tests {
         assert_eq!(load_theme(&p), ThemeKind::Graphite);
         std::fs::write(&p, r#"{"theme": "sepia"}"#).unwrap();
         assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remembers_split_ratio_and_clamps_bounds() {
+        let dir = testutil::temp_dir("window-split-ratio");
+        let p = dir.join("window.json");
+        assert_eq!(load_split_ratio_from(&p, 0.5, 0.15, 0.85), 0.5);
+        std::fs::create_dir_all(&dir).unwrap();
+        save_theme(&p, ThemeKind::StoneLight).unwrap();
+        save_split_ratio_to(&p, 0.35).unwrap();
+        assert!((load_split_ratio_from(&p, 0.5, 0.15, 0.85) - 0.35).abs() < 1e-5);
+        // Keeps the saved theme untouched.
+        assert_eq!(load_theme(&p), ThemeKind::StoneLight);
+        // Out-of-range ratios clamp cleanly.
+        save_split_ratio_to(&p, 0.99).unwrap();
+        assert_eq!(load_split_ratio_from(&p, 0.5, 0.15, 0.85), 0.85);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

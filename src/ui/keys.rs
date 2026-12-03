@@ -51,6 +51,12 @@ pub enum Command {
     AddRule,
     ToggleFull,
     ToggleSplit,
+    ToggleWrap,
+    ToggleWhitespace,
+    /// Resize the split divider left or right (`<` / `>`).
+    ResizeSplit {
+        wider_left: bool,
+    },
     ToggleFold,
     /// Enter or leave line mode.
     ToggleLines,
@@ -58,6 +64,10 @@ pub enum Command {
     MoveLine {
         down: bool,
         extend: bool,
+    },
+    /// In split-view line mode: switch between old (left) and new (right) sides.
+    SwitchLineSide {
+        right: bool,
     },
     /// In line mode: comment on the picked lines.
     CommentLines,
@@ -77,6 +87,8 @@ pub enum Command {
     },
     ScrollHome,
     Help,
+    /// In-diff search (`Ctrl+F`).
+    Search,
     /// Read the diff again (watch mode does it by itself).
     Reload,
     /// Submit, asking first.
@@ -98,6 +110,7 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
             K::Char('d') => Some(C::ScrollPage { down: true }),
             K::Char('u') => Some(C::ScrollPage { down: false }),
             K::Char('c') => Some(C::Quit),
+            K::Char('f') => Some(C::Search),
             K::Char('r') => Some(C::Reload),
             _ => None,
         };
@@ -120,6 +133,8 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
                 down: false,
                 extend: true,
             }),
+            K::Char('h') | K::Left => Some(C::SwitchLineSide { right: false }),
+            K::Char('l') | K::Right => Some(C::SwitchLineSide { right: true }),
             K::Char('c' | 'i') | K::Enter => Some(C::CommentLines),
             K::Esc => Some(C::LeaveLines),
             _ => None,
@@ -151,6 +166,10 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Char('v') => C::ToggleLines,
         K::Char('f') => C::ToggleFull,
         K::Char('s') => C::ToggleSplit,
+        K::Char('W') => C::ToggleWrap,
+        K::Char('b') => C::ToggleWhitespace,
+        K::Char('<') => C::ResizeSplit { wider_left: false },
+        K::Char('>') => C::ResizeSplit { wider_left: true },
         K::Char(' ') => C::ToggleFold,
         K::Char('t') => C::AgentMessage,
         K::Enter | K::Char('i') => C::Note,
@@ -208,11 +227,12 @@ pub const HELP: &[HelpRow] = {
         ),
         row(
             "v",
-            "line mode: pick lines to comment on (or click a line)",
+            "line mode: pick lines to comment on (or click/drag lines)",
             Both,
         ),
         row("  j / k", "  move to the next / previous line", Both),
         row("  J / K", "  extend the picked lines down / up", Both),
+        row("  h / l", "  switch old / new side in split view", Both),
         row("  c, Enter", "  comment on the picked lines", Both),
         row("  Esc", "  leave line mode", Both),
         row("x", "clear the hunk's decision", Both),
@@ -251,8 +271,12 @@ pub const HELP: &[HelpRow] = {
         ),
         row("f", "full file: show unchanged code between hunks", Both),
         row("s", "split view: old and new side by side", Both),
+        row("W", "wrap long lines instead of scrolling", Gui),
+        row("b", "ignore whitespace-only changes", Both),
+        row("< / >", "resize split view panes", Both),
+        row("Ctrl+F", "find text in the diff", Gui),
         row("Space", "fold / unfold the file", Both),
-        row("h / l, ← / →, 0", "scroll sideways / back", Tui),
+        row("h / l, ← / →, 0", "scroll sideways / back", Both),
         row("Ctrl+D / Ctrl+U", "scroll half a page", Tui),
         row("S", "submit: apply and send the review (asks first)", Tui),
         row("Ctrl+S, Ctrl+Enter", "submit without asking", Both),

@@ -4,7 +4,7 @@
 //! headings with generous vertical separation, and flat hunks with zero double
 //! card framing.
 
-use super::code::{gap_ui, max_chars};
+use super::code::{HScrollCmd, find_char_matches, gap_ui, max_chars};
 use super::hunk::{CardNote, HunkCtx, fold_arrow, hunk_ui, pinned_hunk_header, pinned_ui};
 use super::icons::{self, Icon};
 use super::theme::{Palette, mono_light, mono_medium, sans_light, sans_semibold};
@@ -12,17 +12,17 @@ use super::widgets::{
     fit_end, fit_start, line_stats, measure_width, note_box_id, pill, reason_chips, split_path,
     text_link, text_width,
 };
-use super::{App, Focus};
-use crate::diff::{DLine, Decision, FileDiff};
+use super::{App, ExpandDir, ExpandedGap, Focus};
+use crate::diff::{DLine, Decision, FileDiff, Kind};
 use crate::followup::{Asked, Linked};
 use crate::notes::{Note, Placed};
 use crate::review::{LineSel, Review};
 use crate::risk::{Flag, Insight};
 use eframe::egui::{
-    self, Align, FontId, Rect, RichText, Sense, Stroke, TextFormat, TextStyle, text::LayoutJob,
-    vec2,
+    self, Align, FontId, Rect, RichText, Sense, Stroke, TextFormat, TextStyle, pos2,
+    text::LayoutJob, vec2,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// What was clicked in the diff, applied to the review once it's drawn.
 #[derive(Default)]
@@ -36,10 +36,12 @@ struct Clicks {
     toggle_notes: Option<(usize, usize)>,
     toggle_hunk_note_hide: Option<(usize, usize)>,
     toggle_file_note_hide: Option<usize>,
-    /// File, hunk, line, and whether Shift was held (extend the pick).
+    /// File, hunk, line, and whether to extend the current range (Shift+click or drag).
     line: Option<(usize, usize, usize, bool)>,
     remove_comment: Option<(usize, usize, usize)>,
     split_ratio: Option<f32>,
+    expand_gap: Option<(usize, usize, ExpandDir)>,
+    ruler_jump: Option<(usize, usize)>,
 }
 
 /// Measurements and review state shared by every file section.
@@ -51,9 +53,14 @@ struct View<'a> {
     content_w: f32,
     split: bool,
     split_ratio: f32,
-    shift: bool,
+    wrap: bool,
+    sync_scroll: bool,
+    hscroll_cmd: Option<HScrollCmd>,
     sel: Option<(usize, usize)>,
     lines: Option<LineSel>,
+    search_query: Option<&'a str>,
+    active_match: Option<(usize, usize, usize)>,
+    scroll_to_match: bool,
 }
 
 /// One file's context in the review.
@@ -62,6 +69,7 @@ struct FileSection<'a> {
     collapsed: bool,
     selected: bool,
     gaps: Option<&'a Vec<Vec<DLine>>>,
+    expanded_gaps: &'a HashMap<(usize, usize), ExpandedGap>,
     insight: Option<&'a Insight>,
     prior: &'a [Asked],
     linked: &'a Linked,
@@ -186,17 +194,68 @@ impl App {
             .size()
             .x;
         let row_h = ui.text_style_height(&TextStyle::Monospace) + 7.5;
-        let shift = ui.input(|i| i.modifiers.shift);
         let mut clicks = Clicks::default();
+
+        // Collect in-diff search matches and render the search bar when open.
+        let search_matches = if self.search.open && !self.search.query.is_empty() {
+            collect_search_matches(&self.r.files, &self.search.query)
+        } else {
+            Vec::new()
+        };
+        if self.search.open {
+            if !search_matches.is_empty() {
+                self.search.current %= search_matches.len();
+            } else {
+                self.search.current = 0;
+            }
+            self.search_bar(ui, pal, search_matches.len());
+            if self.search.jump
+                && let Some(&(fi, hi, _)) = search_matches.get(self.search.current)
+            {
+                if self.r.collapsed.remove(&fi) {
+                    self.r.touch_view();
+                }
+                self.r.select_quietly(fi, hi);
+            }
+        }
+        let active_match = if self.search.open {
+            search_matches.get(self.search.current).copied()
+        } else {
+            None
+        };
+        let scroll_to_match = std::mem::take(&mut self.search.jump);
+        let search_query =
+            (self.search.open && !self.search.query.is_empty()).then(|| self.search.query.clone());
+
         let sel_pair = self.r.sel_pair();
         let split_on = self.r.split;
         let split_ratio = self.split_ratio;
+        let wrap = self.wrap;
+        let sync_scroll = self.sync_scroll;
+        let hscroll_cmd = self.hscroll_cmd.take();
         let line_sel = self.r.lines;
+
+        // Reserve a slim 12px right-edge overview ruler when there is room.
+        let show_ruler = ui.available_width() >= 520.0;
+        let ruler_w = if show_ruler { 14.0 } else { 0.0 };
+        let full_area = ui.available_rect_before_wrap();
+        let scroll_rect = Rect::from_min_max(
+            full_area.min,
+            pos2(
+                (full_area.right() - ruler_w).max(full_area.left() + 1.0),
+                full_area.bottom(),
+            ),
+        );
+        let mut scroll_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(scroll_rect)
+                .layout(egui::Layout::top_down(Align::Min)),
+        );
 
         egui::ScrollArea::vertical()
             .id_salt("diff_main_scroll")
             .auto_shrink(false)
-            .show(ui, |ui| {
+            .show(&mut scroll_ui, |ui| {
                 let avail = ui.available_width();
                 // Airy centered reading measure in unified view; full width in split view.
                 let gutter_pad = if avail >= 900.0 { 44.0 } else { 20.0 };
@@ -215,9 +274,14 @@ impl App {
                     content_w: max_col,
                     split: split_on,
                     split_ratio,
-                    shift,
+                    wrap,
+                    sync_scroll,
+                    hscroll_cmd,
                     sel: sel_pair,
                     lines: line_sel,
+                    search_query: search_query.as_deref(),
+                    active_match,
+                    scroll_to_match,
                 };
 
                 let Review {
@@ -235,6 +299,7 @@ impl App {
                 let expanded_notes = &self.expanded_notes;
                 let hidden_hunk_notes = &self.hidden_hunk_notes;
                 let hidden_file_notes = &self.hidden_file_notes;
+                let expanded_gaps = &self.expanded_gaps;
 
                 ui.add_space(28.0);
                 ui.horizontal(|ui| {
@@ -253,6 +318,7 @@ impl App {
                                     collapsed: collapsed.contains(&fi),
                                     selected: view.sel.map(|p| p.0) == Some(fi),
                                     gaps: full.get(&fi),
+                                    expanded_gaps,
                                     insight: insight.get(fi),
                                     prior,
                                     linked,
@@ -270,14 +336,156 @@ impl App {
                 });
             });
 
+        if show_ruler {
+            let ruler_rect =
+                Rect::from_min_max(pos2(scroll_rect.right(), full_area.top()), full_area.max);
+            let match_set: HashSet<(usize, usize)> =
+                search_matches.iter().map(|&(fi, hi, _)| (fi, hi)).collect();
+            if let Some(target) = diff_overview_ruler(
+                ui,
+                ruler_rect,
+                &self.r.files,
+                &self.r.collapsed,
+                &match_set,
+                pal,
+            ) {
+                clicks.ruler_jump = Some(target);
+            }
+        }
+
         self.apply(ui.ctx(), clicks);
+    }
+
+    /// Slim top bar for in-diff search (`Ctrl+F`).
+    fn search_bar(&mut self, ui: &mut egui::Ui, pal: &Palette, match_count: usize) {
+        let mut close = false;
+        let mut step: isize = 0;
+        egui::Frame::new()
+            .fill(pal.sidebar)
+            .inner_margin(egui::Margin::symmetric(18, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        RichText::new("Find")
+                            .font(sans_semibold(12.0))
+                            .color(pal.muted),
+                    );
+                    let id = egui::Id::unique("diff_search_input");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.search.query)
+                            .id(id)
+                            .hint_text("Search in diff…")
+                            .desired_width(260.0)
+                            .font(FontId::monospace(12.0)),
+                    );
+                    if self.search.focus_input {
+                        resp.request_focus();
+                        self.search.focus_input = false;
+                    }
+                    if resp.changed() {
+                        self.search.current = 0;
+                        self.search.jump = true;
+                    }
+                    if resp.has_focus() {
+                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            close = true;
+                        } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let back = ui.input(|i| i.modifiers.shift);
+                            step = if back { -1 } else { 1 };
+                        }
+                    }
+
+                    let count_text = if self.search.query.is_empty() {
+                        String::new()
+                    } else if match_count == 0 {
+                        "No matches".into()
+                    } else {
+                        format!("{} / {match_count}", self.search.current + 1)
+                    };
+                    if !count_text.is_empty() {
+                        let col = if match_count == 0 { pal.red } else { pal.muted };
+                        ui.label(RichText::new(count_text).font(mono_light(11.5)).color(col));
+                    }
+
+                    if match_count > 0 {
+                        if text_link(ui, "Prev", pal.muted, pal.text)
+                            .on_hover_text("Previous match  (Shift+Enter)")
+                            .clicked()
+                        {
+                            step = -1;
+                        }
+                        if text_link(ui, "Next", pal.muted, pal.text)
+                            .on_hover_text("Next match  (Enter)")
+                            .clicked()
+                        {
+                            step = 1;
+                        }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if text_link(ui, "Close (Esc)", pal.faint, pal.text).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        let y = ui.cursor().top();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.border));
+
+        if close {
+            self.search.open = false;
+        } else if step != 0 && match_count > 0 {
+            let len = match_count as isize;
+            self.search.current = (self.search.current as isize + step).rem_euclid(len) as usize;
+            self.search.jump = true;
+        }
     }
 
     fn apply(&mut self, ctx: &egui::Context, c: Clicks) {
         if let Some(fi) = c.full {
             let e = self.r.toggle_full(fi);
+            self.expanded_gaps.retain(|&(f2, _), _| f2 != fi);
             self.effect(e);
             super::code::clear_galley_cache(ctx);
+        }
+        if let Some((fi, gap_idx, dir)) = c.expand_gap
+            && let Some(f) = self.r.files.get(fi)
+        {
+            const STEP: usize = 20;
+            let total = f.gap_span(gap_idx).2;
+            let entry = self.expanded_gaps.entry((fi, gap_idx)).or_default();
+            let mut top_n = entry.top.len();
+            let mut bot_n = entry.bottom.len();
+            match dir {
+                ExpandDir::Down => {
+                    top_n = (top_n + STEP).min(total.saturating_sub(bot_n));
+                }
+                ExpandDir::Up => {
+                    bot_n = (bot_n + STEP).min(total.saturating_sub(top_n));
+                }
+                ExpandDir::All => {
+                    top_n = total;
+                    bot_n = 0;
+                }
+            }
+            if top_n + bot_n >= total {
+                entry.top = f.gap_lines(gap_idx, 0, total);
+                entry.bottom.clear();
+            } else {
+                entry.top = f.gap_lines(gap_idx, 0, top_n);
+                entry.bottom = f.gap_lines(gap_idx, total - bot_n, bot_n);
+            }
+            super::code::clear_galley_cache(ctx);
+        }
+        if let Some((fi, hi)) = c.ruler_jump {
+            if self.r.collapsed.remove(&fi) {
+                self.r.touch_view();
+            }
+            self.r.select_quietly(fi, hi);
+            self.focus.scroll_to_sel = true;
         }
         if let Some(fi) = c.fold {
             self.r.toggle_fold(fi);
@@ -321,7 +529,14 @@ impl App {
         }
         if let Some(ratio) = c.split_ratio {
             self.split_ratio = ratio;
+            self.split_ratio_dirty = true;
             ctx.request_repaint();
+        }
+        if self.split_ratio_dirty && !ctx.input(|i| i.pointer.any_down()) {
+            self.split_ratio_dirty = false;
+            if self.capture.is_none() {
+                super::theme::save_split_ratio(self.split_ratio);
+            }
         }
     }
 }
@@ -763,7 +978,36 @@ fn file_hunks(
                 .data_mut(|d| d.insert_temp(widest_id, (widest_key, w)));
             w
         });
+    let one_sided = f.is_one_sided();
+    let gap_totals: Vec<usize> = if gaps.is_none() && !f.binary {
+        (0..=f.hunks.len()).map(|i| f.gap_span(i).2).collect()
+    } else {
+        Vec::new()
+    };
+    let old_label = match &f.old_path {
+        Some(from) => format!("Original · {from}"),
+        None => "Original".into(),
+    };
+    let new_label = if f.old_path.is_some() {
+        format!("Modified · {}", f.path)
+    } else {
+        "Modified".into()
+    };
+    let show_split_header = view.split && !one_sided && !f.binary && !f.hunks.is_empty();
     let FileDiff { hunks, hl, .. } = f;
+
+    if show_split_header {
+        super::code::split_pane_header(
+            ui,
+            view.content_w,
+            digits,
+            view.char_w,
+            view.split_ratio,
+            (&old_label, &new_label),
+            view.pal,
+        );
+        ui.add_space(10.0);
+    }
 
     let base_ctx = HunkCtx {
         pal: view.pal,
@@ -778,8 +1022,11 @@ fn file_hunks(
         label: None,
         file_reason,
         focus_note: false,
-        split: view.split,
+        split: view.split && !one_sided,
         split_ratio: view.split_ratio,
+        wrap: view.wrap,
+        sync_scroll: view.sync_scroll,
+        hscroll_cmd: None,
         gap: true,
         picked: None,
         cursor: None,
@@ -792,6 +1039,9 @@ fn file_hunks(
         notes_expanded: false,
         reasons: sec.reasons,
         id_salt: (fi, 0),
+        search_query: view.search_query,
+        active_match: None,
+        scroll_to_match: false,
     };
 
     for (hi, h) in hunks.iter_mut().enumerate() {
@@ -807,10 +1057,29 @@ fn file_hunks(
                 clicks.split_ratio = Some(ratio);
             }
             ui.add_space(12.0);
+        } else if let Some(&gap_total) = gap_totals.get(hi)
+            && gap_total > 0
+        {
+            expandable_gap_ui(
+                ui,
+                fi,
+                hi,
+                gap_total,
+                hi > 0,
+                true,
+                sec.expanded_gaps.get(&(fi, hi)),
+                &base_ctx,
+                clicks,
+            );
+            ui.add_space(12.0);
         }
         let selected = view.sel == Some((fi, hi));
         let here = view.lines.filter(|l| (l.fi, l.hi) == (fi, hi));
         let scroll_to_cursor = here.is_some() && selected && focus.scroll_to_sel;
+        let hunk_active_match = view
+            .active_match
+            .filter(|&(mf, mh, _)| (mf, mh) == (fi, hi))
+            .map(|(_, _, ml)| ml);
         let focus_comment = match focus.line {
             Some((f2, h2, ci)) if (f2, h2) == (fi, hi) => {
                 focus.line = None;
@@ -836,6 +1105,9 @@ fn file_hunks(
             scroll_to_cursor,
             focus_comment,
             id_salt: (fi, hi),
+            hscroll_cmd: selected.then_some(view.hscroll_cmd).flatten(),
+            active_match: hunk_active_match,
+            scroll_to_match: view.scroll_to_match && hunk_active_match.is_some(),
             ..base_ctx.clone()
         };
         let out = hunk_ui(ui, h, ctx.clone());
@@ -868,8 +1140,8 @@ fn file_hunks(
         if out.toggle_note_hide {
             clicks.toggle_hunk_note_hide = Some((fi, hi));
         }
-        if let Some(li) = out.line_click {
-            clicks.line = Some((fi, hi, li, view.shift));
+        if let Some((li, extend)) = out.line_click {
+            clicks.line = Some((fi, hi, li, extend));
         }
         if let Some(ci) = out.remove_comment {
             clicks.remove_comment = Some((fi, hi, ci));
@@ -899,5 +1171,235 @@ fn file_hunks(
         if let Some(ratio) = gap_ui(ui, g, &gap_ctx) {
             clicks.split_ratio = Some(ratio);
         }
+    } else if let Some(&gap_total) = gap_totals.get(total)
+        && gap_total > 0
+    {
+        ui.add_space(12.0);
+        expandable_gap_ui(
+            ui,
+            fi,
+            total,
+            gap_total,
+            true,
+            false,
+            sec.expanded_gaps.get(&(fi, total)),
+            &base_ctx,
+            clicks,
+        );
     }
+}
+
+/// Render incrementally revealed unchanged lines and an expansion fold bar for
+/// any remaining hidden lines in gap `gap_idx`.
+#[allow(clippy::too_many_arguments)]
+fn expandable_gap_ui(
+    ui: &mut egui::Ui,
+    fi: usize,
+    gap_idx: usize,
+    gap_total: usize,
+    has_above: bool,
+    has_below: bool,
+    expanded: Option<&ExpandedGap>,
+    base_ctx: &HunkCtx,
+    clicks: &mut Clicks,
+) {
+    let top_lines = expanded.map_or(&[][..], |e| e.top.as_slice());
+    let bot_lines = expanded.map_or(&[][..], |e| e.bottom.as_slice());
+    let remaining = gap_total.saturating_sub(top_lines.len() + bot_lines.len());
+
+    if !top_lines.is_empty() {
+        let gap_ctx = HunkCtx {
+            id_salt: (fi, 20_000 + gap_idx * 2),
+            ..base_ctx.clone()
+        };
+        if let Some(ratio) = gap_ui(ui, top_lines, &gap_ctx) {
+            clicks.split_ratio = Some(ratio);
+        }
+        if remaining > 0 {
+            ui.add_space(6.0);
+        }
+    }
+
+    if remaining > 0 {
+        let pal = base_ctx.pal;
+        egui::Frame::new()
+            .fill(pal.subtle)
+            .stroke(Stroke::new(1.0, pal.border_soft))
+            .corner_radius(5)
+            .inner_margin(egui::Margin::symmetric(12, 4))
+            .show(ui, |ui| {
+                ui.set_width(base_ctx.content_w - 24.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.label(
+                        RichText::new(format!(
+                            "{remaining} unchanged line{}",
+                            if remaining == 1 { "" } else { "s" }
+                        ))
+                        .font(mono_light(11.0))
+                        .color(pal.faint),
+                    );
+                    if remaining <= 20 {
+                        if text_link(ui, &format!("Expand {remaining}"), pal.muted, pal.text)
+                            .clicked()
+                        {
+                            clicks.expand_gap = Some((fi, gap_idx, ExpandDir::All));
+                        }
+                    } else {
+                        if has_above
+                            && text_link(ui, "↓ 20 down", pal.muted, pal.text)
+                                .on_hover_text("Reveal 20 unchanged lines below the hunk above")
+                                .clicked()
+                        {
+                            clicks.expand_gap = Some((fi, gap_idx, ExpandDir::Down));
+                        }
+                        if has_below
+                            && text_link(ui, "↑ 20 up", pal.muted, pal.text)
+                                .on_hover_text("Reveal 20 unchanged lines above the hunk below")
+                                .clicked()
+                        {
+                            clicks.expand_gap = Some((fi, gap_idx, ExpandDir::Up));
+                        }
+                        if text_link(ui, &format!("Show all {remaining}"), pal.faint, pal.text)
+                            .clicked()
+                        {
+                            clicks.expand_gap = Some((fi, gap_idx, ExpandDir::All));
+                        }
+                    }
+                });
+            });
+        if !bot_lines.is_empty() {
+            ui.add_space(6.0);
+        }
+    }
+
+    if remaining > 0 && !bot_lines.is_empty() {
+        let gap_ctx = HunkCtx {
+            id_salt: (fi, 20_000 + gap_idx * 2 + 1),
+            ..base_ctx.clone()
+        };
+        if let Some(ratio) = gap_ui(ui, bot_lines, &gap_ctx) {
+            clicks.split_ratio = Some(ratio);
+        }
+    }
+}
+
+/// Collect `(fi, hi, li)` for every diff line matching `query` (case-insensitive).
+fn collect_search_matches(files: &[FileDiff], query: &str) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::new();
+    if query.is_empty() {
+        return out;
+    }
+    for (fi, f) in files.iter().enumerate() {
+        for (hi, h) in f.hunks.iter().enumerate() {
+            for (li, l) in h.lines.iter().enumerate() {
+                if !find_char_matches(&l.text, query).is_empty() {
+                    out.push((fi, hi, li));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Slim vertical diff overview ruler on the right edge of the diff canvas:
+/// green/red ticks for changes, amber ticks for comments or search matches.
+/// Clicking jumps straight to that hunk.
+fn diff_overview_ruler(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    files: &[FileDiff],
+    collapsed: &HashSet<usize>,
+    search_hunks: &HashSet<(usize, usize)>,
+    pal: &Palette,
+) -> Option<(usize, usize)> {
+    if rect.height() < 24.0 || files.is_empty() {
+        return None;
+    }
+    let resp = ui
+        .interact(
+            rect,
+            ui.make_persistent_id("diff_overview_ruler"),
+            Sense::click(),
+        )
+        .on_hover_text("Diff overview · Click to jump")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    // Build weighted spans per hunk so ticks match relative vertical position.
+    let mut total_w = 0usize;
+    let mut spans: Vec<(usize, usize, usize, usize, bool, bool, bool)> = Vec::new();
+    for (fi, f) in files.iter().enumerate() {
+        if collapsed.contains(&fi) {
+            let start = total_w;
+            total_w += 3;
+            if !f.hunks.is_empty() {
+                let has_add = f.line_stats().added > 0;
+                let has_del = f.line_stats().removed > 0;
+                let has_mark = f
+                    .hunks
+                    .iter()
+                    .enumerate()
+                    .any(|(hi, h)| !h.comments.is_empty() || search_hunks.contains(&(fi, hi)));
+                spans.push((fi, 0, start, total_w, has_add, has_del, has_mark));
+            }
+            continue;
+        }
+        for (hi, h) in f.hunks.iter().enumerate() {
+            let start = total_w;
+            let weight = h.lines.len().max(2);
+            total_w += weight;
+            let has_add = h.lines.iter().any(|l| l.kind == Kind::Add);
+            let has_del = h.lines.iter().any(|l| l.kind == Kind::Del);
+            let has_mark = !h.comments.is_empty() || search_hunks.contains(&(fi, hi));
+            spans.push((fi, hi, start, total_w, has_add, has_del, has_mark));
+        }
+    }
+    if total_w == 0 {
+        return None;
+    }
+
+    let p = ui.painter();
+    p.vline(
+        rect.left(),
+        rect.y_range(),
+        Stroke::new(1.0, pal.border_soft),
+    );
+    let h = rect.height();
+    for &(fi, hi, start, end, has_add, has_del, has_mark) in &spans {
+        let _ = (fi, hi);
+        let y0 = rect.top() + (start as f32 / total_w as f32) * h;
+        let y1 = (rect.top() + (end as f32 / total_w as f32) * h).max(y0 + 2.0);
+        if has_del {
+            let r = Rect::from_min_max(pos2(rect.left() + 2.0, y0), pos2(rect.left() + 6.0, y1));
+            p.rect_filled(r, 1.0, pal.red);
+        }
+        if has_add {
+            let r = Rect::from_min_max(pos2(rect.left() + 7.0, y0), pos2(rect.left() + 11.0, y1));
+            p.rect_filled(r, 1.0, pal.green);
+        }
+        if has_mark {
+            let ym = (y0 + y1) * 0.5;
+            p.rect_filled(
+                Rect::from_min_max(
+                    pos2(rect.left() + 2.0, ym - 1.5),
+                    pos2(rect.right() - 2.0, ym + 1.5),
+                ),
+                1.0,
+                pal.amber,
+            );
+        }
+    }
+
+    if resp.clicked()
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let frac = ((pos.y - rect.top()) / h).clamp(0.0, 1.0);
+        let target_w = (frac * total_w as f32) as usize;
+        let hit = spans
+            .iter()
+            .find(|&&(_, _, s, e, ..)| target_w >= s && target_w < e)
+            .or_else(|| spans.last());
+        return hit.map(|&(fi, hi, ..)| (fi, hi));
+    }
+    None
 }

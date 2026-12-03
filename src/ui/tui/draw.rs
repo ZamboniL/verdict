@@ -555,7 +555,9 @@ mod tests {
             mode: Mode::Manual,
             state: State::Normal,
             scroll: 0,
-            hscroll: 0,
+            hscroll_left: 0,
+            hscroll_right: 0,
+            split_ratio: 0.5,
             flash: None,
             hl_rx: std::sync::mpsc::channel().1,
             result: None,
@@ -567,6 +569,7 @@ mod tests {
             drafts,
             rows_cache: Vec::new(),
             rows_key: None,
+            line_drag: None,
         };
         let mut term = Terminal::new(TestBackend::new(60, 1)).unwrap();
         term.draw(|f| app.text_box(f, Rect::new(0, 0, 60, 1), &inp))

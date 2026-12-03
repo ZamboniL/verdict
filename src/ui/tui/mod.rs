@@ -76,9 +76,12 @@ struct App {
     r: Review,
     mode: Mode,
     state: State,
-    /// Top row of the diff view, and how far it's scrolled sideways.
+    /// Top row of the diff view, and how far each side is scrolled sideways.
     scroll: usize,
-    hscroll: usize,
+    hscroll_left: usize,
+    hscroll_right: usize,
+    /// Fraction of the inner diff width given to the left pane in split view.
+    split_ratio: f32,
     flash: Option<(String, Color)>,
     hl_rx: mpsc::Receiver<(usize, FileHl)>,
     result: Option<Outcome>,
@@ -93,6 +96,8 @@ struct App {
     /// Cached flattened rows for the diff view, keyed by `(r.view_rev, width)`.
     rows_cache: Vec<rows::Row>,
     rows_key: Option<(u64, usize)>,
+    /// Active gutter drag for multi-line selection: `(fi, hi, prefer_right)`.
+    line_drag: Option<(usize, usize, bool)>,
 }
 
 /// Show `review` in the terminal until it's submitted (`Some`) or quit (`None`).
@@ -109,7 +114,9 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         mode,
         state: State::Normal,
         scroll: 0,
-        hscroll: 0,
+        hscroll_left: 0,
+        hscroll_right: 0,
+        split_ratio: 0.5,
         flash: None,
         hl_rx: rx,
         result: None,
@@ -121,6 +128,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         drafts,
         rows_cache: Vec::new(),
         rows_key: None,
+        line_drag: None,
     };
     if restored > 0 {
         app.info(format!(

@@ -162,7 +162,7 @@ impl App {
             RowKind::Gap(g, li) => {
                 let gap = self.r.full.get(&r.fi).and_then(|gs| gs.get(*g));
                 if let Some(l) = gap.and_then(|g| g.get(*li)) {
-                    if self.r.split {
+                    if self.r.is_file_split(r.fi) {
                         self.render_split(buf, rect, bar, Some(l), Some(l), code);
                     } else {
                         self.render_dline(buf, rect, bar, l, code);
@@ -313,12 +313,20 @@ impl App {
                 fg(pal::DIM),
             ),
         ];
-        spans.extend(self.code_spans(l, c.hl));
+        spans.extend(self.code_spans(l, c.hl, self.hscroll_left));
         Line::from(spans).render(rect, buf);
     }
 
+    /// Width of the left pane in split view given `inner` columns (excluding bar & divider).
+    pub(super) fn split_left_width(&self, inner: u16) -> u16 {
+        let min_side = 10u16.min(inner / 2);
+        let max_left = inner.saturating_sub(min_side).max(min_side);
+        let raw = (inner as f32 * self.split_ratio).round() as u16;
+        raw.clamp(min_side, max_left)
+    }
+
     /// One side-by-side row: `bar`, then the old side, a divider and the new side, each
-    /// with its own line number. A missing side is shaded.
+    /// with its own line number and independent horizontal scroll. A missing side is shaded.
     fn render_split(
         &self,
         buf: &mut Buffer,
@@ -335,13 +343,13 @@ impl App {
         };
         Line::from(bar).render(at(0, 1.min(rect.width)), buf);
         let inner = rect.width.saturating_sub(2);
-        let lw = inner / 2;
+        let lw = self.split_left_width(inner);
         Line::from(Span::styled("│", fg(pal::SEL))).render(at(1 + lw, 1), buf);
         let halves = [
-            (at(1, lw), left, true),
-            (at(2 + lw, inner - lw), right, false),
+            (at(1, lw), left, true, self.hscroll_left),
+            (at(2 + lw, inner - lw), right, false, self.hscroll_right),
         ];
-        for (area, line, old) in halves {
+        for (area, line, old, hscroll) in halves {
             let Some(l) = line else {
                 buf.set_style(area, Style::new().bg(pal::EMPTY));
                 continue;
@@ -354,13 +362,13 @@ impl App {
                 format!(" {} ", num(no, c.digits)),
                 fg(pal::DIM),
             )];
-            spans.extend(self.code_spans(l, c.hl));
+            spans.extend(self.code_spans(l, c.hl, hscroll));
             Line::from(spans).render(area, buf);
         }
     }
 
     /// The +/- sign and the highlighted code, scrolled sideways by `hscroll`.
-    fn code_spans(&self, l: &DLine, hl: Option<&FileHl>) -> Vec<Span<'static>> {
+    fn code_spans(&self, l: &DLine, hl: Option<&FileHl>, hscroll: usize) -> Vec<Span<'static>> {
         let (sign, sign_col) = match l.kind {
             Kind::Ctx => (' ', pal::DIM),
             Kind::Add => ('+', pal::GREEN),
@@ -397,7 +405,7 @@ impl App {
                 let st = if inside { st.bg(emph) } else { st };
                 (text.replace('\t', "    "), st)
             });
-        let mut skip = self.hscroll;
+        let mut skip = hscroll;
         for (text, st) in segs {
             let n = text.chars().count();
             if skip >= n {

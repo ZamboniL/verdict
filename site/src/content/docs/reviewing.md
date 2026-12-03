@@ -91,6 +91,10 @@ approved hunk keeps the approval, and the comment is still sent.
 |---|---|
 | `f` | the whole file, including the unchanged lines between hunks |
 | `s` | split view: the old version and the new one side by side |
+| `W` | wrap long lines to fit the pane instead of scrolling (window) |
+| `b` | ignore whitespace-only changes |
+| `<` / `>` | resize split view panes |
+| `Ctrl+F` | find text in the diff (window) |
 | `Space` | fold or unfold the selected file |
 
 Inside a changed line, the words that changed are highlighted. In the window, the

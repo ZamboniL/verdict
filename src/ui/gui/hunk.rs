@@ -3,7 +3,7 @@
 //! single-line collapsible context strip, and a single crisp code surface with
 //! an integrated left decision edge and attached note composer.
 
-use super::code::rows_ui;
+use super::code::{HScrollCmd, paint_hscroll_fades, rows_ui};
 use super::icons::{self, Icon};
 use super::theme::{Palette, mono_light, mono_medium, sans_semibold};
 use super::widgets::{
@@ -35,6 +35,12 @@ pub(super) struct HunkCtx<'a> {
     pub split: bool,
     /// Fraction of the code surface width given to the left pane in split view.
     pub split_ratio: f32,
+    /// Soft-wrap long code lines to fit the pane width instead of scrolling horizontally.
+    pub wrap: bool,
+    /// Synchronize horizontal scroll across split panes and hunks of the same file.
+    pub sync_scroll: bool,
+    /// One-shot keyboard horizontal scroll command for this hunk, if selected.
+    pub hscroll_cmd: Option<HScrollCmd>,
     /// Unchanged code between hunks (full-file view): drawn quieter.
     pub gap: bool,
     /// Lines picked for a comment in this hunk (first, last), and the line cursor.
@@ -59,6 +65,12 @@ pub(super) struct HunkCtx<'a> {
     pub reasons: &'a [String],
     /// Unique salt for horizontal scroll area per hunk.
     pub id_salt: (usize, usize),
+    /// Active case-insensitive in-diff search query, if any.
+    pub search_query: Option<&'a str>,
+    /// Line index in this hunk of the currently focused search match, if any.
+    pub active_match: Option<usize>,
+    /// Scroll `active_match` into view on this frame.
+    pub scroll_to_match: bool,
 }
 
 /// A piece of context attached to a hunk or file (agent note, flag, prior feedback).
@@ -85,8 +97,8 @@ pub(super) struct HunkOut {
     pub clear: bool,
     pub toggle_notes: bool,
     pub toggle_note_hide: bool,
-    /// A line number was clicked: pick that line.
-    pub line_click: Option<usize>,
+    /// A line number was clicked or dragged: `(line, extend)`.
+    pub line_click: Option<(usize, bool)>,
     /// A line comment's Delete button was clicked.
     pub remove_comment: Option<usize>,
     /// Dragged or double-clicked the split-view divider to a new left-pane ratio.
@@ -171,12 +183,31 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
                 ui.set_width(c.content_w - 2.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(5.0);
-                egui::ScrollArea::horizontal()
-                    .id_salt(("hunk_x", c.id_salt.0, c.id_salt.1))
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
+                if c_rows.split || c_rows.wrap {
+                    hunk_rows(ui, h, &c_rows, &mut out);
+                } else {
+                    let prev_id =
+                        egui::Id::unique(("unified_hscroll_prev", c.id_salt.0, c.id_salt.1));
+                    let prev = ui.ctx().data(|d| d.get_temp::<f32>(prev_id)).unwrap_or(0.0);
+                    let mut area = egui::ScrollArea::horizontal()
+                        .id_salt(("hunk_x", c.id_salt.0, c.id_salt.1))
+                        .auto_shrink([false, true]);
+                    if let Some(cmd) = c_rows.hscroll_cmd {
+                        let target = match cmd {
+                            HScrollCmd::Delta(dx) => (prev + dx).max(0.0),
+                            HScrollCmd::Home => 0.0,
+                        };
+                        area = area.horizontal_scroll_offset(target);
+                    }
+                    let scroll_out = area.show(ui, |ui| {
                         hunk_rows(ui, h, &c_rows, &mut out);
                     });
+                    let cur = scroll_out.state.clamped_offset().x;
+                    let max_scroll =
+                        (scroll_out.content_size.x - scroll_out.inner_rect.width()).max(0.0);
+                    paint_hscroll_fades(ui.painter(), scroll_out.inner_rect, cur, max_scroll, pal);
+                    ui.ctx().data_mut(|d| d.insert_temp(prev_id, cur));
+                }
                 ui.add_space(5.0);
             });
         head
@@ -437,7 +468,14 @@ fn hunk_rows(ui: &mut egui::Ui, h: &mut Hunk, c: &HunkCtx, out: &mut HunkOut) {
         if ends.is_empty() && r + 1 < rows.len() {
             continue;
         }
-        let rows_out = rows_ui(ui, &h.lines, &rows[start..=r], c, &commented);
+        let rows_out = rows_ui(
+            ui,
+            &h.lines,
+            &rows[start..=r],
+            c,
+            &commented,
+            (start == 0, r + 1 == rows.len()),
+        );
         out.clicked |= rows_out.clicked;
         out.line_click = out.line_click.or(rows_out.line);
         out.split_ratio = out.split_ratio.or(rows_out.split_ratio);

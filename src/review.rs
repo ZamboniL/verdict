@@ -52,6 +52,8 @@ pub struct LineSel {
     pub hi: usize,
     pub anchor: usize,
     pub cursor: usize,
+    /// Preferred side in split view (`false` = old/left, `true` = new/right).
+    pub right: bool,
 }
 
 impl LineSel {
@@ -85,6 +87,8 @@ pub struct Review {
     pub general: String,
     /// Side-by-side view instead of unified.
     pub split: bool,
+    /// Ignore whitespace-only changes when computing hunks (`b`).
+    pub ignore_ws: bool,
     /// What the agent said at the end of its turn, when known (hook reviews).
     pub agent_message: Option<String>,
     /// Which agent session made these changes, when the feedback goes back to one.
@@ -171,6 +175,7 @@ impl Review {
             full: HashMap::new(),
             general: String::new(),
             split,
+            ignore_ws: false,
             agent_message: None,
             session: None,
             dirty: false,
@@ -788,6 +793,7 @@ impl Review {
             hi,
             anchor: li,
             cursor: li,
+            right: h.lines[li].kind != diff::Kind::Del,
         });
         self.moved = true;
         Effect::None
@@ -795,17 +801,21 @@ impl Review {
 
     /// Move the line cursor. Extending grows the selection within the hunk; otherwise
     /// one line is picked, and moving past the hunk's edge goes on into the next or
-    /// previous hunk.
+    /// previous hunk. In split view, moves visually down/up the active side.
     pub fn move_line(&mut self, down: bool, extend: bool) {
         let Some(mut l) = self.lines else {
             return;
         };
-        let code = self.code_lines(l.fi, l.hi);
-        let pos = code.iter().position(|&i| i == l.cursor).unwrap_or(0);
-        let next = if down {
-            code.get(pos + 1).copied()
+        let next = if self.is_file_split(l.fi) {
+            self.next_split_line(&l, down)
         } else {
-            pos.checked_sub(1).map(|p| code[p])
+            let code = self.code_lines(l.fi, l.hi);
+            let pos = code.iter().position(|&i| i == l.cursor).unwrap_or(0);
+            if down {
+                code.get(pos + 1).copied()
+            } else {
+                pos.checked_sub(1).map(|p| code[p])
+            }
         };
         match next {
             Some(li) => {
@@ -828,17 +838,110 @@ impl Review {
                     self.lines = Some(l);
                     return;
                 };
-                let code = self.code_lines(fi, hi);
-                let li = if down { code.first() } else { code.last() };
-                self.lines = li.map(|&li| LineSel {
+                let li = if self.is_file_split(fi) {
+                    self.edge_split_line(fi, hi, down, l.right)
+                } else {
+                    let code = self.code_lines(fi, hi);
+                    if down {
+                        code.first().copied()
+                    } else {
+                        code.last().copied()
+                    }
+                };
+                self.lines = li.map(|li| LineSel {
                     fi,
                     hi,
                     anchor: li,
                     cursor: li,
+                    right: l.right,
                 });
             }
         }
         self.moved = true;
+    }
+
+    /// Switch between the old (left) and new (right) side in split-view line mode.
+    pub fn switch_line_side(&mut self, right: bool) {
+        let Some(mut l) = self.lines else {
+            return;
+        };
+        if !self.is_file_split(l.fi) {
+            return;
+        }
+        let h = &self.files[l.fi].hunks[l.hi];
+        let pairs = diff::split_pairs(&h.lines);
+        let cur_row = pairs
+            .iter()
+            .position(|&(left, r)| left == Some(l.cursor) || r == Some(l.cursor))
+            .unwrap_or(0);
+        let pick = |row: usize| -> Option<usize> {
+            let (left, r) = pairs[row];
+            let cand = if right { r } else { left };
+            cand.filter(|&li| h.lines[li].is_code())
+        };
+        // Prefer the opposite side on the same visual row, then expand outward.
+        let found = (0..pairs.len()).find_map(|dist| {
+            let after = cur_row.checked_add(dist).filter(|&r| r < pairs.len());
+            let before = dist.gt(&0).then(|| cur_row.checked_sub(dist)).flatten();
+            after.and_then(pick).or_else(|| before.and_then(pick))
+        });
+        l.right = right;
+        if let Some(li) = found {
+            l.cursor = li;
+            l.anchor = li;
+        }
+        self.lines = Some(l);
+        self.moved = true;
+    }
+
+    /// Next code line visually down/up on `l.right`'s side in split view.
+    fn next_split_line(&self, l: &LineSel, down: bool) -> Option<usize> {
+        let h = &self.files[l.fi].hunks[l.hi];
+        let pairs = diff::split_pairs(&h.lines);
+        let cur_row = pairs
+            .iter()
+            .position(|&(left, right)| left == Some(l.cursor) || right == Some(l.cursor))?;
+        let pick = |row: usize| -> Option<usize> {
+            let (left, right) = pairs[row];
+            let cand = if l.right { right } else { left };
+            cand.filter(|&li| h.lines[li].is_code())
+        };
+        if down {
+            (cur_row + 1..pairs.len()).find_map(pick)
+        } else {
+            (0..cur_row).rev().find_map(pick)
+        }
+    }
+
+    /// First (when `from_top`) or last code line on `right`'s side in split view,
+    /// falling back to any code line on the opposite side.
+    fn edge_split_line(&self, fi: usize, hi: usize, from_top: bool, right: bool) -> Option<usize> {
+        let h = &self.files[fi].hunks[hi];
+        let pairs = diff::split_pairs(&h.lines);
+        let side = |p: diff::Pair| -> Option<usize> {
+            let cand = if right { p.1 } else { p.0 };
+            cand.filter(|&li| h.lines[li].is_code())
+        };
+        let either = |p: diff::Pair| -> Option<usize> {
+            side(p).or_else(|| {
+                let cand = if right { p.0 } else { p.1 };
+                cand.filter(|&li| h.lines[li].is_code())
+            })
+        };
+        if from_top {
+            pairs
+                .iter()
+                .copied()
+                .find_map(side)
+                .or_else(|| pairs.iter().copied().find_map(either))
+        } else {
+            pairs
+                .iter()
+                .rev()
+                .copied()
+                .find_map(side)
+                .or_else(|| pairs.iter().rev().copied().find_map(either))
+        }
     }
 
     /// A click on line `li` of hunk (fi, hi): pick it, or extend the selection to it.
@@ -851,17 +954,23 @@ impl Review {
             return;
         };
         let code = line.is_code();
+        let right = line.kind != diff::Kind::Del;
         self.select_quietly(fi, hi);
         if !code {
             return;
         }
         self.lines = match self.lines {
-            Some(l) if extend && (l.fi, l.hi) == (fi, hi) => Some(LineSel { cursor: li, ..l }),
+            Some(l) if extend && (l.fi, l.hi) == (fi, hi) => Some(LineSel {
+                cursor: li,
+                right,
+                ..l
+            }),
             _ => Some(LineSel {
                 fi,
                 hi,
                 anchor: li,
                 cursor: li,
+                right,
             }),
         };
     }
@@ -965,6 +1074,88 @@ impl Review {
     pub fn toggle_split(&mut self) {
         self.split = !self.split;
         self.auto_split = false;
+        self.moved = true;
+        self.touch_view();
+    }
+
+    /// Whether file `fi` should be drawn side-by-side: split mode is on and the
+    /// file has content on both sides (purely added or deleted files use full width).
+    pub fn is_file_split(&self, fi: usize) -> bool {
+        self.split && self.files.get(fi).is_some_and(|f| !f.is_one_sided())
+    }
+
+    /// Toggle ignoring whitespace-only changes (`b`), recomputing hunks while
+    /// keeping existing decisions and notes on matching hunks.
+    pub fn toggle_ignore_ws(&mut self) {
+        self.ignore_ws = !self.ignore_ws;
+        let prev_sel = self.sel_pair();
+        let same_hunk = |a: &Hunk, b: &Hunk| {
+            a.lines.len() == b.lines.len()
+                && a.lines
+                    .iter()
+                    .zip(&b.lines)
+                    .all(|(x, y)| x.kind == y.kind && x.text == y.text)
+        };
+        for (fi, f) in self.files.iter_mut().enumerate() {
+            if f.binary || f.old.is_empty() || f.new.is_empty() {
+                continue;
+            }
+            let old_hunks = std::mem::take(&mut f.hunks);
+            let mut mode_hunk = None;
+            let old_content: Vec<Hunk> = old_hunks
+                .into_iter()
+                .filter(|h| {
+                    if h.header == diff::MODE_CHANGED {
+                        mode_hunk = Some(h.clone());
+                        false
+                    } else {
+                        true
+                    }
+                })
+                .collect();
+            let mut new_hunks = if self.ignore_ws {
+                diff::compute_hunks_ignore_ws(&f.old, &f.new)
+            } else {
+                diff::compute_hunks(&f.old, &f.new)
+            };
+            if new_hunks.is_empty() && mode_hunk.is_none() {
+                new_hunks.push(Hunk::placeholder(
+                    "whitespace changes hidden",
+                    "Only whitespace changed in this file (press b to show)".into(),
+                ));
+            }
+            let mut used = vec![false; old_content.len()];
+            for h in &mut new_hunks {
+                if let Some(i) = old_content
+                    .iter()
+                    .enumerate()
+                    .position(|(i, oh)| !used[i] && same_hunk(oh, h))
+                {
+                    used[i] = true;
+                    h.decision = old_content[i].decision;
+                    h.note.clone_from(&old_content[i].note);
+                    h.comments.clone_from(&old_content[i].comments);
+                }
+            }
+            if let Some(mh) = mode_hunk {
+                new_hunks.insert(0, mh);
+            }
+            f.hunks = new_hunks;
+            if self.full.contains_key(&fi) {
+                self.full.insert(fi, f.gaps());
+            }
+        }
+        self.flat = flat_of(&self.files);
+        if let Some((fi, hi)) = prev_sel {
+            let max_hi = self
+                .files
+                .get(fi)
+                .map_or(0, |f| f.hunks.len().saturating_sub(1));
+            self.select_quietly(fi, hi.min(max_hi));
+        } else {
+            self.sel = self.sel.min(self.flat.len().saturating_sub(1));
+        }
+        self.lines = None;
         self.moved = true;
         self.touch_view();
     }
@@ -1455,5 +1646,65 @@ mod tests {
         n.files[a].hunks[1].decision = Decision::Comment;
         let m = n.reloaded(&dir, same);
         assert_eq!(m.files[0].hunks[1].decision, Decision::Comment);
+    }
+
+    #[test]
+    fn one_sided_files_are_not_split() {
+        let modified = file("mod.rs", "a\n", "b\n");
+        let added = file("new.rs", "", "hello\n");
+        let deleted = file("old.rs", "bye\n", "");
+        let r = Review::new(vec![modified, added, deleted], true, Source::Worktree);
+        assert!(r.is_file_split(0));
+        assert!(!r.is_file_split(1));
+        assert!(!r.is_file_split(2));
+    }
+
+    #[test]
+    fn split_line_mode_moves_visually_and_switches_sides() {
+        let mut r = Review::new(
+            vec![file(
+                "a.rs",
+                "ctx1\nold1\nold2\nctx2\n",
+                "ctx1\nnew1\nnew2\nctx2\n",
+            )],
+            true,
+            Source::Worktree,
+        );
+        r.toggle_lines();
+        // Starts on first changed line (`old1`, left side).
+        fn text(r: &Review) -> &str {
+            let l = r.lines.unwrap();
+            r.files[l.fi].hunks[l.hi].lines[l.cursor].text.as_str()
+        }
+        assert_eq!(text(&r), "old1");
+        // Moving down stays on the left side: old1 -> old2 -> ctx2 (never jumps back up to new1).
+        r.move_line(true, false);
+        assert_eq!(text(&r), "old2");
+        r.move_line(true, false);
+        assert_eq!(text(&r), "ctx2");
+        // Moving up returns to old2, then switching right jumps across to new2.
+        r.move_line(false, false);
+        assert_eq!(text(&r), "old2");
+        r.switch_line_side(true);
+        assert_eq!(text(&r), "new2");
+        r.move_line(false, false);
+        assert_eq!(text(&r), "new1");
+    }
+
+    #[test]
+    fn toggle_ignore_ws_hides_whitespace_only_files_and_restores_them() {
+        let mut r = Review::new(
+            vec![file("a.rs", "let x = 1;\n", "    let x = 1;\n")],
+            false,
+            Source::Worktree,
+        );
+        assert!(!r.ignore_ws);
+        assert_eq!(r.files[0].hunks[0].lines.len(), 2);
+        r.toggle_ignore_ws();
+        assert!(r.ignore_ws);
+        assert_eq!(r.files[0].hunks[0].header, "whitespace changes hidden");
+        r.toggle_ignore_ws();
+        assert!(!r.ignore_ws);
+        assert_eq!(r.files[0].hunks[0].lines.len(), 2);
     }
 }

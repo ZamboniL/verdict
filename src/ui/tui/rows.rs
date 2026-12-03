@@ -218,7 +218,7 @@ impl App {
                 rows.note(Some(hi), 6, &label, &c.text, pal::AMBER);
             }
         };
-        if self.r.split {
+        if self.r.is_file_split(rows.fi) {
             for (l, r) in diff::split_pairs(&h.lines) {
                 rows.push(RowKind::SplitDiff(l, r), Some(hi));
                 let ends: Vec<usize> = l.into_iter().chain(r).collect();
