@@ -22,8 +22,10 @@
 //! ([`crate::plugins`]): a plugin's pack comes before the built-in ones, so it wins
 //! the extensions they share, and it replaces a built-in pack of the same name.
 
+use crate::highlight::compile_glob;
 use crate::risk::FlagKind;
 use fancy_regex::Regex;
+use globset::{GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use std::sync::LazyLock;
 
@@ -75,6 +77,32 @@ impl Patterns {
                 .flatten()
                 .and_then(|c| c.name("n").map(|m| m.as_str().to_owned()))
         })
+    }
+}
+
+/// Any of several path globs, compiled into one automaton.
+#[derive(Debug)]
+pub struct Globs(GlobSet);
+
+impl Globs {
+    fn compile(sources: &[String], what: &str) -> Result<Globs, String> {
+        let mut b = GlobSetBuilder::new();
+        for s in sources {
+            let g = compile_glob(s).map_err(|e| format!("{what}: `{s}`: {e}"))?;
+            b.add(g);
+        }
+        b.build().map(Globs).map_err(|e| format!("{what}: {e}"))
+    }
+
+    /// Whether there are no globs.
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether any of the globs matches `path`.
+    pub fn hit(&self, path: &str) -> bool {
+        self.0.is_match(path)
     }
 }
 
@@ -236,7 +264,7 @@ struct ManifestFile {
 #[derive(Debug)]
 pub struct Manifest {
     /// Its file name, as a glob: `Cargo.toml`, `requirements*.txt`.
-    pub file: String,
+    pub file: GlobMatcher,
     pub format: ManifestFormat,
     /// The tables, keys or line starts that hold dependencies.
     pub dependencies: Vec<String>,
@@ -337,7 +365,7 @@ pub struct Pack {
     pub grammars: Vec<String>,
     /// Paths it doesn't cover although their extension says so (Blade templates
     /// end in `.php`), as globs.
-    pub exclude: Vec<String>,
+    pub exclude: Globs,
     /// What starts a line comment, for files no grammar covers and for telling
     /// commented-out code apart.
     pub line_comments: Vec<String>,
@@ -374,13 +402,16 @@ pub struct Pack {
     pub manifests: Vec<Manifest>,
     /// Files to skim, whatever pack covers them: lockfiles, generated and vendored
     /// code (`**/Cargo.lock`, `**/*.pb.go`), as path globs.
-    pub noise: Vec<String>,
+    pub noise: Globs,
     /// Test files, as path globs (`**/*Test.php`, `**/*_test.go`), wherever they
     /// are: their unwraps and prints are fine, and deleting one removes tests.
-    pub test_paths: Vec<String>,
+    pub test_paths: Globs,
+    /// The subset of `test_paths` naming test files rather than whole directories
+    /// (globs not ending in `/**`).
+    test_file_paths: Globs,
     /// Its tools' config files, as path globs (`**/phpstan.neon`, `**/tsconfig*.json`):
     /// loosening them is a quiet way to make checks pass.
-    pub config: Vec<String>,
+    pub config: Globs,
     /// Function names too common to find callers of by grepping for the word
     /// (`__construct`, `new`).
     pub common_names: Vec<String>,
@@ -438,6 +469,26 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    let manifests = f
+        .manifests
+        .into_iter()
+        .map(|m| {
+            let file = compile_glob(&m.file)
+                .map_err(|e| format!("{}: `{}`: {e}", at("manifest.file"), m.file))?
+                .compile_matcher();
+            Ok(Manifest {
+                file,
+                format: m.format,
+                dependencies: m.dependencies,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let test_file_sources: Vec<String> = f
+        .test_paths
+        .iter()
+        .filter(|g| !g.ends_with("/**"))
+        .cloned()
+        .collect();
     Ok(Pack {
         test_def: Patterns::compile(&r.test_def, &at("roles.test_def"))?,
         assert: Patterns::compile(&r.assert, &at("roles.assert"))?,
@@ -453,7 +504,7 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
             .map(|e| e.to_ascii_lowercase())
             .collect(),
         grammars: f.grammars,
-        exclude: f.exclude,
+        exclude: Globs::compile(&f.exclude, &at("exclude"))?,
         line_comments: f.line_comments,
         doc_comments: f.doc_comments,
         use_grammar: f.use_grammar,
@@ -463,18 +514,11 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
         signature_params,
         signature_ends: f.signature.ends.chars().collect(),
         commands,
-        manifests: f
-            .manifests
-            .into_iter()
-            .map(|m| Manifest {
-                file: m.file,
-                format: m.format,
-                dependencies: m.dependencies,
-            })
-            .collect(),
-        noise: f.noise,
-        test_paths: f.test_paths,
-        config: f.config,
+        manifests,
+        noise: Globs::compile(&f.noise, &at("noise"))?,
+        test_paths: Globs::compile(&f.test_paths, &at("test_paths"))?,
+        test_file_paths: Globs::compile(&test_file_sources, &at("test_paths"))?,
+        config: Globs::compile(&f.config, &at("config"))?,
         common_names: f.common_names,
         rules,
     })
@@ -530,16 +574,13 @@ pub fn manifest_for(path: &str) -> Option<&'static Manifest> {
     all()
         .iter()
         .flat_map(|p| &p.manifests)
-        .find(|m| crate::highlight::glob_match(m.file.as_bytes(), name.as_bytes()))
+        .find(|m| m.file.is_match(name))
 }
 
 /// Whether a glob of some pack's list matches `path`. Path conventions apply
 /// whatever pack covers the file: a `*_test.go` glob only ever matches Go files.
-fn any_glob(path: &str, list: impl Fn(&Pack) -> &Vec<String>) -> bool {
-    all()
-        .iter()
-        .flat_map(list)
-        .any(|g| crate::highlight::glob_match(g.as_bytes(), path.as_bytes()))
+fn any_glob(path: &str, list: impl Fn(&Pack) -> &Globs) -> bool {
+    all().iter().any(|p| list(p).hit(path))
 }
 
 /// Whether `path` is noise by some pack: a lockfile, generated or vendored code.
@@ -556,11 +597,7 @@ pub fn is_test_path(path: &str) -> bool {
 /// a source file of some pack in a test directory (`tests/a.rs`), leaving out
 /// the fixtures and docs in those directories (`tests/fixtures/a.json`).
 pub fn holds_tests(path: &str, grammar: Option<&str>) -> bool {
-    let named = all()
-        .iter()
-        .flat_map(|p| &p.test_paths)
-        .filter(|g| !g.ends_with("/**"))
-        .any(|g| crate::highlight::glob_match(g.as_bytes(), path.as_bytes()));
+    let named = any_glob(path, |p| &p.test_file_paths);
     named || (is_test_path(path) && for_file(path, grammar).is_some())
 }
 
@@ -608,11 +645,7 @@ pub fn for_file(path: &str, grammar: Option<&str>) -> Option<&'static Pack> {
             let g = grammar?;
             packs.iter().find(|p| p.grammars.iter().any(|x| x == g))
         })
-        .filter(|p| {
-            !p.exclude
-                .iter()
-                .any(|g| crate::highlight::glob_match(g.as_bytes(), path.as_bytes()))
-        })
+        .filter(|p| !p.exclude.hit(path))
 }
 
 #[cfg(test)]

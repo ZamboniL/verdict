@@ -358,7 +358,8 @@ pub struct Registry {
     user_filenames: HashMap<String, String>,
     user_scopes: HashMap<String, String>,
     user_first_lines: Vec<(Regex, String)>,
-    assoc: Vec<(String, String)>,
+    /// (matcher, match_full_path, target language)
+    assoc: Vec<(globset::GlobMatcher, bool, String)>,
     pub warnings: Vec<String>,
 }
 
@@ -394,7 +395,7 @@ impl Registry {
             user_filenames: HashMap::new(),
             user_scopes: HashMap::new(),
             user_first_lines: Vec::new(),
-            assoc: by_precedence(cfg.languages),
+            assoc: Vec::new(),
             warnings: Vec::new(),
         };
         for src in sources {
@@ -444,11 +445,17 @@ impl Registry {
             .collect();
         r.themes.sort_by_key(|t| t.0.to_lowercase());
 
-        for (glob, target) in &r.assoc {
-            if r.resolve(target).is_none() {
+        for (glob, target) in by_precedence(cfg.languages) {
+            if r.resolve(&target).is_none() {
                 warnings.push(format!(
                     "[languages] \"{glob}\": no language \"{target}\" (see `verdict langs`)"
                 ));
+            }
+            match compile_glob(&glob) {
+                Ok(g) => r
+                    .assoc
+                    .push((g.compile_matcher(), glob.contains('/'), target)),
+                Err(e) => warnings.push(format!("[languages] \"{glob}\": {e}")),
             }
         }
         r.warnings = warnings;
@@ -552,9 +559,9 @@ impl Registry {
     /// user associations > exact file names > extension > first line.
     pub fn lang_for(&self, path: &str, first_line: Option<&str>) -> Option<String> {
         let fname = path.rsplit('/').next().unwrap_or(path);
-        for (glob, target) in &self.assoc {
-            let subject = if glob.contains('/') { path } else { fname };
-            if glob_match(glob.as_bytes(), subject.as_bytes())
+        for (matcher, has_slash, target) in &self.assoc {
+            let subject = if *has_slash { path } else { fname };
+            if matcher.is_match(subject)
                 && let Some(s) = self.resolve(target)
             {
                 return Some(s);
@@ -723,38 +730,18 @@ fn source_text(lines: &[String], upto: usize) -> Option<(String, usize)> {
     Some((text, n))
 }
 
-/// Glob with `*` (no '/'), `**` (anything), `?`. `**/` stands for whole
-/// directories, none or more: `**/dist/**` matches `dist/a` and `web/dist/a`, not
-/// `redist/a`.
-pub fn glob_match(p: &[u8], s: &[u8]) -> bool {
-    match (p.first(), s.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) if p.get(1) == Some(&b'*') => {
-            if p.get(2) == Some(&b'/') {
-                let rest = &p[3..];
-                // Here, or after any '/' further on.
-                glob_match(rest, s)
-                    || (0..s.len()).any(|i| s[i] == b'/' && glob_match(rest, &s[i + 1..]))
-            } else {
-                let rest = &p[2..];
-                (0..=s.len()).any(|i| glob_match(rest, &s[i..]))
-            }
-        }
-        (Some(b'*'), _) => {
-            for i in 0..=s.len() {
-                if glob_match(&p[1..], &s[i..]) {
-                    return true;
-                }
-                if i < s.len() && s[i] == b'/' {
-                    break;
-                }
-            }
-            false
-        }
-        (Some(b'?'), Some(c)) if *c != b'/' => glob_match(&p[1..], &s[1..]),
-        (Some(a), Some(b)) if a == b => glob_match(&p[1..], &s[1..]),
-        _ => false,
-    }
+/// Compile a path glob where `*` and `?` never cross `/`, and `**/` matches
+/// zero or more whole directories: `**/dist/**` matches `dist/a` and `web/dist/a`,
+/// not `redist/a`.
+pub fn compile_glob(pattern: &str) -> Result<globset::Glob, globset::Error> {
+    globset::GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+}
+
+/// Match a path glob against `subject`. Returns `false` if `pattern` is invalid.
+pub fn glob_match(pattern: &str, subject: &str) -> bool {
+    compile_glob(pattern).is_ok_and(|g| g.compile_matcher().is_match(subject))
 }
 
 #[cfg(test)]
@@ -804,7 +791,11 @@ mod tests {
             Some("python")
         );
         assert_eq!(l(&r, "notes.unknownext", None), None);
-        r.assoc = vec![("*.mdx".to_owned(), "md".to_owned())];
+        r.assoc = vec![(
+            compile_glob("*.mdx").unwrap().compile_matcher(),
+            false,
+            "md".to_owned(),
+        )];
         assert_eq!(l(&r, "a.mdx", None).as_deref(), Some("markdown"));
     }
 
@@ -939,7 +930,7 @@ mod tests {
 
     #[test]
     fn globs() {
-        let g = |p: &str, s: &str| glob_match(p.as_bytes(), s.as_bytes());
+        let g = glob_match;
         assert!(g("*.mdx", "a.mdx"));
         assert!(!g("*.mdx", "dir/a.mdx"));
         assert!(g("Justfile", "Justfile"));

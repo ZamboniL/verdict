@@ -190,11 +190,7 @@ pub fn is_noise(f: &FileDiff, cfg: &ReviewConfig) -> bool {
     if cfg.noise_defaults && crate::packs::is_noise(&f.path) {
         return true;
     }
-    if cfg
-        .noise
-        .iter()
-        .any(|g| glob_match(g.as_bytes(), f.path.as_bytes()))
-    {
+    if cfg.noise.iter().any(|g| glob_match(g, &f.path)) {
         return true;
     }
     cfg.noise_defaults && f.new.iter().take(5).any(|l| hit(&GENERATED, l))
@@ -1583,20 +1579,13 @@ mod tests {
                 // A file of the pack: in its language, one of its manifests, its noise,
                 // its test files or its config.
                 let f = file(&c.path, "", "");
-                let glob_of = |list: &Vec<String>| {
-                    list.iter()
-                        .any(|g| glob_match(g.as_bytes(), c.path.as_bytes()))
-                };
                 let name = c.path.rsplit('/').next().unwrap_or(&c.path);
                 let belongs = crate::packs::for_file(&c.path, grammar_of(&f).as_deref())
                     .is_some_and(|p| p.name == pack.name)
-                    || pack
-                        .manifests
-                        .iter()
-                        .any(|m| glob_match(m.file.as_bytes(), name.as_bytes()))
-                    || glob_of(&pack.noise)
-                    || glob_of(&pack.test_paths)
-                    || glob_of(&pack.config);
+                    || pack.manifests.iter().any(|m| m.file.is_match(name))
+                    || pack.noise.hit(&c.path)
+                    || pack.test_paths.hit(&c.path)
+                    || pack.config.hit(&c.path);
                 if !belongs {
                     problems.push(format!(
                         "{shown}: case `{}`: {} isn't a file of this pack",
