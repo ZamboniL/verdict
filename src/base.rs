@@ -10,6 +10,12 @@
 //! - whenever HEAD moves to another branch, or off the base commit's line (a reset,
 //!   a rebase). What the move brought in isn't a change to review.
 //!
+//! A merge that brings in work from outside (`git merge origin/main`) moves it to
+//! that merge commit, for the same reason. Outside work is a branch that doesn't
+//! have the base commit in its history, or one a remote-tracking branch holds. The cost:
+//! conflict resolutions in such a merge, and commits made before it, aren't
+//! reviewed.
+//!
 //! Approvals are kept per file in `.git/verdict/approved.json`: the content the
 //! reviewer approved, and what the base commit held for the file at the time. An
 //! approval counts only while the base commit still holds that; otherwise it's
@@ -116,6 +122,52 @@ fn descends(repo: &Path, from: &str, to: &str) -> bool {
         || (!to.is_empty() && git::run(repo, &["merge-base", "--is-ancestor", from, to]).is_ok())
 }
 
+/// The latest merge on HEAD's first-parent line since `base` that brought in work
+/// from outside, like a `git merge origin/main`: a merge with a parent that doesn't
+/// have `base` in its history, or that a remote-tracking branch holds (it came in
+/// with a fetch). Merging a local branch started from `base` or after it only
+/// brings in work done since, which stays under review.
+fn merged_in(repo: &Path, base: &str, head: &str) -> Option<String> {
+    if base.is_empty() || base == head {
+        return None;
+    }
+    let range = format!("{base}..{head}");
+    let out = git::run(
+        repo,
+        &[
+            "rev-list",
+            "--first-parent",
+            "--merges",
+            "--parents",
+            &range,
+        ],
+    )
+    .ok()?;
+    String::from_utf8_lossy(&out).lines().find_map(|line| {
+        let mut ids = line.split_whitespace();
+        let merge = ids.next()?;
+        let _first = ids.next()?;
+        ids.any(|p| !descends(repo, base, p) || fetched(repo, p))
+            .then(|| merge.to_owned())
+    })
+}
+
+/// A remote-tracking branch holds `commit`.
+fn fetched(repo: &Path, commit: &str) -> bool {
+    git::run(
+        repo,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "--contains",
+            commit,
+            "refs/remotes",
+        ],
+    )
+    .is_ok_and(|o| !o.trim_ascii().is_empty())
+}
+
 /// The entries `commit` holds for `paths` (none before the first commit).
 fn items_at(repo: &Path, commit: &str, paths: &[&str]) -> git::Result<HashMap<String, Item>> {
     if commit.is_empty() || paths.is_empty() {
@@ -151,15 +203,20 @@ pub fn load(repo: &Path) -> git::Result<Base> {
     };
     let mut all: BTreeMap<String, Approval> = read(repo, "approved.json").unwrap_or_default();
     let saved = all.len();
-    if st.branch != branch || !descends(repo, &st.commit, &head) {
-        st.commit.clone_from(&head);
+    let to = if st.branch != branch || !descends(repo, &st.commit, &head) {
+        Some(head.clone())
+    } else {
+        merged_in(repo, &st.commit, &head)
+    };
+    if let Some(to) = to {
+        st.commit.clone_from(&to);
         st.branch = branch;
         write(repo, "base.json", &st)?;
         // A file the move left just as the new commit has it (a hard reset threw
         // the approved change away) has nothing left to review.
         let at = items_at(
             repo,
-            &head,
+            &to,
             &all.keys().map(String::as_str).collect::<Vec<_>>(),
         )?;
         let present: Vec<&str> = all
@@ -733,6 +790,41 @@ pub(crate) mod tests {
         git(&dir, &["reset", "-q", "--hard", "main"]);
         assert_eq!(changed(&dir), ["d.txt"]);
         assert!(approved_paths(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merging_outside_work_moves_the_base_to_the_merge() {
+        let dir = testutil::repo("base-merge");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        // Someone else's work on main, and a branch started from the base.
+        git(&dir, &["checkout", "-qb", "other"]);
+        std::fs::write(dir.join("theirs.txt"), "theirs\n").unwrap();
+        commit(&dir, "theirs");
+        git(&dir, &["checkout", "-q", "main"]);
+        git(&dir, &["checkout", "-qb", "feature"]);
+        // The base sits on `feature`, past the point `other` forked from.
+        std::fs::write(dir.join("f.txt"), "f\n").unwrap();
+        commit(&dir, "feature");
+        assert!(changed(&dir).is_empty());
+        // The agent commits, merges a branch of its own, then merges `other`.
+        std::fs::write(dir.join("before.txt"), "before\n").unwrap();
+        commit(&dir, "before");
+        git(&dir, &["checkout", "-qb", "mine"]);
+        std::fs::write(dir.join("mine.txt"), "mine\n").unwrap();
+        commit(&dir, "mine");
+        git(&dir, &["checkout", "-q", "feature"]);
+        git(&dir, &["merge", "-q", "--no-ff", "--no-edit", "mine"]);
+        assert_eq!(changed(&dir), ["before.txt", "mine.txt"]);
+        git(&dir, &["merge", "-q", "--no-edit", "other"]);
+        let merge = head(&dir);
+        // What the merge brought in isn't reviewed; work after it is.
+        std::fs::write(dir.join("after.txt"), "after\n").unwrap();
+        commit(&dir, "after");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        assert_eq!(changed(&dir), ["a.txt", "after.txt"]);
+        assert_eq!(load(&dir).unwrap().commit, merge);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
