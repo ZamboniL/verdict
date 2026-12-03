@@ -306,76 +306,25 @@ fn load_strict(p: &Path) -> Result<NoteFile, String> {
     }
 }
 
-/// A lock held by creating a file that only one process can create; removed when
-/// dropped.
-struct Lock(PathBuf);
-
-impl Lock {
-    /// Wait for the lock at `p`. A lock file older than `STALE` was left by a
-    /// process that died holding it, and is taken over.
-    fn take(p: &Path) -> Result<Lock, String> {
-        const STALE: std::time::Duration = std::time::Duration::from_secs(10);
-        let give_up = std::time::Instant::now() + 2 * STALE;
-        let mut denied = 0u32;
-        loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(p)
-            {
-                Ok(_) => return Ok(Lock(p.to_path_buf())),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    denied = 0;
-                    let old = std::fs::metadata(p)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .is_some_and(|age| age > STALE);
-                    if old {
-                        let _ = std::fs::remove_file(p);
-                    } else if std::time::Instant::now() > give_up {
-                        return Err(format!(
-                            "{} is held by another verdict; delete it if none is running",
-                            p.display()
-                        ));
-                    } else {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                    }
-                }
-                // On Windows, unlinking a file while another handle is open
-                // (e.g. a contender's `metadata` check) leaves it
-                // delete-pending, and `create_new` returns Access Denied until
-                // that handle closes.
-                Err(e)
-                    if cfg!(windows)
-                        && e.kind() == std::io::ErrorKind::PermissionDenied
-                        && denied < 200
-                        && std::time::Instant::now() <= give_up =>
-                {
-                    denied += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(e) => return Err(format!("{}: {e}", p.display())),
-            }
-        }
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// Change the repo's notes in place. Holds `notes.lock` from reading to writing: an
-/// agent often runs several `verdict note` commands at once, and without it each
-/// would write back what it read, dropping the others' notes.
+/// Change the repo's notes in place. Holds an OS lock on `notes.lock` from
+/// reading to writing: an agent often runs several `verdict note` commands at
+/// once, and without it each would write back what it read, dropping the
+/// others' notes.
 pub fn update(repo: &Path, f: impl FnOnce(&mut NoteFile)) -> Result<(), String> {
     let p = path(repo).ok_or("not inside a git repository")?;
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    let _lock = Lock::take(&p.with_file_name("notes.lock"))?;
+    let lock_path = p.with_file_name("notes.lock");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("{}: {e}", lock_path.display()))?;
+    lock.lock()
+        .map_err(|e| format!("{}: {e}", lock_path.display()))?;
     let mut n = load_strict(&p)?;
     f(&mut n);
     save(repo, &n)
@@ -734,13 +683,9 @@ mod tests {
             }
         });
         assert_eq!(load(&repo).count(), 16);
-        assert!(!path(&repo).unwrap().with_file_name("notes.lock").exists());
-        // A lock left by a process that died holding it is taken over.
+        // An existing, unlocked lock file left behind on disk does not block updates.
         let lock = path(&repo).unwrap().with_file_name("notes.lock");
-        std::fs::File::create(&lock)
-            .unwrap()
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
-            .unwrap();
+        std::fs::File::create(&lock).unwrap();
         update(&repo, |n| n.summary = "after a crash".into()).unwrap();
         assert_eq!(load(&repo).summary, "after a crash");
         // A file that can't be read is left alone.
