@@ -182,43 +182,65 @@ fn run(repo: &Path, command: &str, cur: &Current) -> Option<(bool, String)> {
 /// another one in between, and then they're all sent `SIGTERM`. verdict's own
 /// process group is left alone: under the hook it can hold Claude Code too.
 fn kill(pid: u32) {
-    if cfg!(windows) {
-        quiet("taskkill", &["/T", "/F", "/PID", &pid.to_string()]);
-        return;
-    }
-    let mut all = Vec::new();
-    let mut todo = vec![pid.to_string()];
-    while let Some(p) = todo.pop() {
-        quiet("kill", &["-STOP", &p]);
-        let kids = std::process::Command::new("pgrep")
-            .args(["-P", &p])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        todo.extend(kids.split_whitespace().map(str::to_owned));
-        all.push(p);
-    }
-    let pids: Vec<&str> = all.iter().map(String::as_str).collect();
-    quiet("kill", &[&["-TERM", "--"], &pids[..]].concat());
-    quiet("kill", &[&["-CONT", "--"], &pids[..]].concat());
-}
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System};
 
-/// Run `program` with `args` and wait for it, ignoring its output and result.
-fn quiet(program: &str, args: &[&str]) {
-    let _ = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    let Ok(mut sys) = System::new() else {
+        return;
+    };
+    let mut all = Vec::new();
+    let mut todo = vec![Pid::from_u32(pid)];
+    while let Some(p) = todo.pop() {
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        if let Some(proc) = sys.process(p) {
+            if cfg!(unix) {
+                let _ = proc.kill_with(Signal::Stop);
+            }
+            all.push(p);
+        }
+        // Re-scan after pausing `p` so any child spawned right before `SIGSTOP` is caught.
+        if cfg!(unix) {
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+        }
+        for (&child_pid, child) in sys.processes() {
+            if child.parent() == Some(p) {
+                todo.push(child_pid);
+            }
+        }
+    }
+    for p in all {
+        if let Some(proc) = sys.process(p) {
+            if cfg!(windows) {
+                let _ = proc.kill();
+            } else {
+                let _ = proc.kill_with(Signal::Term);
+                let _ = proc.kill_with(Signal::Continue);
+            }
+        }
+    }
 }
 
 // The test runs shell commands, so it's Unix only.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// Run `program` with `args` and wait for it, ignoring its output and result.
+    fn quiet(program: &str, args: &[&str]) {
+        let _ = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 
     #[test]
     fn runs_checks_in_the_background() {

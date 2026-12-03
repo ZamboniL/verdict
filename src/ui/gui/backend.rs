@@ -76,23 +76,12 @@ fn wayland_reachable(
     runtime_dir.is_some_and(|d| std::path::Path::new(&d).join("wayland-0").exists())
 }
 
-/// A shared library is in LD_LIBRARY_PATH or a usual system directory.
+/// Whether the dynamic linker can find and load shared library `name`.
 #[cfg(target_os = "linux")]
 fn has_lib(name: &str) -> bool {
-    let extra = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
-    extra
-        .split(':')
-        .filter(|d| !d.is_empty())
-        .chain([
-            "/usr/lib/x86_64-linux-gnu",
-            "/usr/lib/aarch64-linux-gnu",
-            "/lib/x86_64-linux-gnu",
-            "/lib/aarch64-linux-gnu",
-            "/usr/lib64",
-            "/usr/lib",
-            "/lib",
-        ])
-        .any(|d| std::path::Path::new(d).join(name).exists())
+    // SAFETY: only called for standard X11/XKB libraries (`libxkbcommon-x11.so.0`,
+    // `libxcb-xkb.so.1`) that winit loads when using the X11 backend.
+    unsafe { libloading::Library::new(name).is_ok() }
 }
 
 #[cfg(all(test, target_os = "linux"))]

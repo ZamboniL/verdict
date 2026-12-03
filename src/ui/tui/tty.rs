@@ -180,12 +180,9 @@ fn editor_command(editor: &str, path: &std::path::Path) -> std::process::Command
 /// the rest of the row out of place.
 #[cfg(windows)]
 mod console {
-    const UTF8: u32 = 65001;
+    use windows_sys::Win32::System::Console::{GetConsoleOutputCP, SetConsoleOutputCP};
 
-    unsafe extern "system" {
-        fn GetConsoleOutputCP() -> u32;
-        fn SetConsoleOutputCP(code_page: u32) -> i32;
-    }
+    const UTF8: u32 = 65001;
 
     /// Switch the console to UTF-8; the code page it had, to restore, if it changed.
     pub fn use_utf8() -> Option<u32> {

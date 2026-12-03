@@ -412,14 +412,14 @@ fn question(q: String, col: Color) -> Line<'static> {
     ))
 }
 
-/// `s` cut to its last `room` characters, behind an ellipsis.
+/// `s` cut to its last `room` terminal cells, behind an ellipsis.
 fn truncate_left(s: &str, room: usize) -> String {
-    let n = s.chars().count();
-    if n <= room {
+    use unicode_truncate::UnicodeTruncateStr;
+    if s.width() <= room {
         return s.to_owned();
     }
-    let keep = room.saturating_sub(1);
-    format!("…{}", s.chars().skip(n - keep).collect::<String>())
+    let (tail, _) = s.unicode_truncate_start(room.saturating_sub(1));
+    format!("…{tail}")
 }
 
 /// The turn summary in a scrollable box over the review.
@@ -529,6 +529,8 @@ mod tests {
     fn truncate_keeps_the_tail() {
         assert_eq!(truncate_left("src/deep/file.rs", 8), "…file.rs");
         assert_eq!(truncate_left("a.rs", 8), "a.rs");
+        // Wide (2-cell) characters are measured by cell width, not char count.
+        assert_eq!(truncate_left("あいうえお", 7), "…うえお");
     }
 
     /// Wide characters: the end of the text, where you type, stays in view and the

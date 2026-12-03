@@ -27,9 +27,8 @@ pub fn langs() -> ExitCode {
             ""
         };
         let mut aliases = aliases.join(" ");
-        if aliases.len() > 60 {
-            aliases.truncate(57);
-            aliases.push_str("...");
+        if aliases.chars().count() > 60 {
+            aliases = format!("{}...", aliases.chars().take(57).collect::<String>());
         }
         println!("{name:<34} {aliases:<60}{user}");
     }

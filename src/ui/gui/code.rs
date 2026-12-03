@@ -12,14 +12,21 @@ use eframe::egui::{
     text::{CCursor, LayoutJob},
     vec2,
 };
+use lru::LruCache;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 /// Bounded cache of shaped diff-line galleys, stored in `egui::Context` temp data
 /// and cleared on reload, theme toggle, full-file toggle, or highlight arrival.
-#[derive(Clone, Default)]
-struct GalleyCache(Arc<Mutex<HashMap<GalleyKey, Arc<egui::Galley>>>>);
+#[derive(Clone)]
+struct GalleyCache(Arc<Mutex<LruCache<GalleyKey, Arc<egui::Galley>>>>);
+
+impl Default for GalleyCache {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(LruCache::new(GALLEY_CACHE_MAX))))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct GalleyKey {
@@ -34,7 +41,7 @@ struct GalleyKey {
     wrap_px: u32,
 }
 
-const GALLEY_CACHE_MAX: usize = 4096;
+const GALLEY_CACHE_MAX: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
 
 fn galley_cache_id() -> egui::Id {
     egui::Id::unique("verdict_galley_cache")
@@ -1394,28 +1401,31 @@ fn paint_search_matches(
     }
 }
 
+/// Compile a literal case-insensitive regex for the search query.
+pub(super) fn search_regex(query: &str) -> Option<regex::Regex> {
+    if query.is_empty() {
+        return None;
+    }
+    regex::RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(true)
+        .build()
+        .ok()
+}
+
 /// Non-overlapping case-insensitive character index ranges of `query` in `haystack`.
 pub(super) fn find_char_matches(haystack: &str, query: &str) -> Vec<(usize, usize)> {
-    let q: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    if q.is_empty() {
+    let Some(re) = search_regex(query) else {
         return Vec::new();
-    }
-    let h: Vec<(usize, char)> = haystack
-        .chars()
-        .enumerate()
-        .flat_map(|(ci, ch)| ch.to_lowercase().map(move |lc| (ci, lc)))
-        .collect();
+    };
     let mut out = Vec::new();
-    let mut i = 0;
-    while i + q.len() <= h.len() {
-        if h[i..i + q.len()].iter().zip(&q).all(|(&(_, a), &b)| a == b) {
-            let start_char = h[i].0;
-            let end_char = h[i + q.len() - 1].0 + 1;
-            out.push((start_char, end_char));
-            i += q.len();
-        } else {
-            i += 1;
-        }
+    let mut byte_pos = 0;
+    let mut char_pos = 0;
+    for m in re.find_iter(haystack) {
+        char_pos += haystack[byte_pos..m.start()].chars().count();
+        let start = char_pos;
+        char_pos += haystack[m.start()..m.end()].chars().count();
+        byte_pos = m.end();
+        out.push((start, char_pos));
     }
     out
 }
@@ -1613,7 +1623,7 @@ fn shape_line(
         font_bits: c.mono.size.to_bits(),
         wrap_px,
     };
-    if let Ok(map) = cache.0.lock()
+    if let Ok(mut map) = cache.0.lock()
         && let Some(galley) = map.get(&key)
     {
         return galley.clone();
@@ -1655,10 +1665,7 @@ fn shape_line(
     }
     let galley = painter.layout_job(job);
     if let Ok(mut map) = cache.0.lock() {
-        if map.len() >= GALLEY_CACHE_MAX {
-            map.clear();
-        }
-        map.insert(key, galley.clone());
+        map.put(key, galley.clone());
     }
     galley
 }

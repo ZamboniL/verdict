@@ -4,7 +4,7 @@
 //! headings with generous vertical separation, and flat hunks with zero double
 //! card framing.
 
-use super::code::{HScrollCmd, find_char_matches, gap_ui, max_chars};
+use super::code::{HScrollCmd, gap_ui, max_chars, search_regex};
 use super::hunk::{CardNote, HunkCtx, fold_arrow, hunk_ui, pinned_hunk_header, pinned_ui};
 use super::icons::{self, Icon};
 use super::theme::{Palette, mono_light, mono_medium, sans_light, sans_semibold};
@@ -1287,13 +1287,13 @@ fn expandable_gap_ui(
 /// Collect `(fi, hi, li)` for every diff line matching `query` (case-insensitive).
 fn collect_search_matches(files: &[FileDiff], query: &str) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
-    if query.is_empty() {
+    let Some(re) = search_regex(query) else {
         return out;
-    }
+    };
     for (fi, f) in files.iter().enumerate() {
         for (hi, h) in f.hunks.iter().enumerate() {
             for (li, l) in h.lines.iter().enumerate() {
-                if !find_char_matches(&l.text, query).is_empty() {
+                if re.is_match(&l.text) {
                     out.push((fi, hi, li));
                 }
             }

@@ -15,26 +15,45 @@ eframe = { optional = true, version = "0.37.0", default-features = false, featur
 fancy-regex = "0.20"
 giallo = { version = "0.6.0", default-features = false, features = ["dump"] }
 globset = { version = "0.4.22", default-features = false }
+# Already built by eframe; bounds the shaped-line galley cache.
+lru = { version = "0.18", optional = true }
 plist = "1.10.4"
 # Already built by eframe; used to save scripted screenshots.
 png = { version = "0.18", optional = true }
 ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm_0_29", "underline-color", "unstable-rendered-line-info"] }
+# Already built by giallo; case-insensitive diff search in the window.
+regex = { version = "1.13", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 similar = "3.2.1"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 toml = "1.2.3"
 # Already built by eframe; edits config.toml in place for `verdict configure`.
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
+# Already built by ratatui; truncates text by terminal cell width.
+unicode-truncate = { version = "2.0", optional = true }
 # Already built by ratatui; measures text in terminal cells for the terminal interface.
 unicode-width = { version = "0.2", optional = true }
 winit = { version = "0.30", default-features = false, features = ["x11"], optional = true }
 
+[target.'cfg(unix)'.dependencies]
+# Already built by eframe and crossterm; checks child process liveness safely.
+rustix = { version = "1.1", default-features = false, features = ["process"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already built by eframe; probes X11/XKB shared libraries via the dynamic linker.
+libloading = { version = "0.8", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# Already built by crossterm; switches the Windows console output code page to UTF-8.
+windows-sys = { version = "0.61", features = ["Win32_System_Console"], optional = true }
+
 [features]
 default = ["gui", "tui"]
 # The native egui window.
-gui = ["dep:eframe", "dep:winit", "dep:png"]
+gui = ["dep:eframe", "dep:winit", "dep:png", "dep:lru", "dep:regex", "dep:libloading"]
 # The terminal interface.
-tui = ["dep:ratatui", "dep:crossterm", "dep:unicode-width"]
+tui = ["dep:ratatui", "dep:crossterm", "dep:unicode-width", "dep:unicode-truncate", "dep:windows-sys"]
 
 [profile.release]
 opt-level = 3
