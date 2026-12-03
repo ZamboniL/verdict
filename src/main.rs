@@ -26,242 +26,437 @@ mod turn;
 mod ui;
 mod watch;
 
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueHint};
 use commands::manual::{self, SessionArg};
 use commands::sources::Input;
 use commands::{hook, info, notes as notes_cmd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const HELP: &str = "\
-verdict: review AI-written changes hunk by hunk, and send the review to the agent
-
-USAGE:
-  verdict [PATH]     Review the changes not reviewed yet (new files included) in the
-                     repo containing PATH (default: .), staged and committed ones
-                     too. On submit, approved hunks are marked reviewed; nothing in
-                     your files or in git changes. The feedback is printed to stdout
-                     and saved to .git/verdict-feedback.md
-  verdict --staged [PATH]
-                     Review staged changes (HEAD -> index; --cached works too)
-  verdict RANGE [PATH]
-                     Review a commit range: A..B, A.. (to HEAD), ..B (from HEAD),
-                     or A...B (from where B branched off A), e.g. HEAD~3..
-  verdict show [REV] Review one commit against its parent (default HEAD)
-  verdict stash [N]  Review a stash entry (default the latest)
-  verdict pr N|OWNER/REPO#N|URL [--base BRANCH] [--post]
-                     Review a GitHub pull request or GitLab merge request. Its head
-                     is fetched with plain git (no token or gh needed) and diffed
-                     from where it left its base branch (--base picks the branch).
-                     --post posts the review to GitHub on submit, with gh: line
-                     comments, and changes requested when you rejected something
-  verdict patch [FILE|-]
-                     Review a patch file, or one on stdin
-  verdict pager      Review diffs as git's pager:
-                       git config --global core.pager \"verdict pager\"
-                     Output that isn't a diff goes to $VERDICT_TEXT_PAGER, $PAGER
-                     or less -R
-  verdict difftool LEFT RIGHT [NAME]
-                     Review two files, as git's difftool:
-                       git config --global difftool.verdict.cmd \\
-                         'verdict difftool \"$LOCAL\" \"$REMOTE\" \"$MERGED\"'
-  verdict jj [REV]   Review a Jujutsu revision (default @)
-
-  Every review except a plain `verdict` is feedback only: approved hunks aren't
-  marked reviewed, and you can't ask the agent to commit.
-
-OPTIONS FOR ANY REVIEW:
-  --gui              Review in the native window
-  --tui              Review in the terminal
-  --watch, -w        Follow the diff while the review is open: new and changed
-                     hunks appear, and decisions on unchanged hunks are kept
-                     (Ctrl+R reloads by hand)
-  -- PATH...         Only review files under these paths
-  --agent-context FILE
-                     Show the notes in FILE over their hunks: Hunk's agent-context
-                     JSON, or a batch of its live comments. `-` reads stdin. Notes
-                     written with `verdict note` show without it
-  --session ID       Review the changes of this Claude Code session (an id or the
-                     start of one) and send the feedback to it
-  --no-session       Review every change, and only print the feedback
-
-  Without --gui or --tui: $VERDICT_UI (gui, tui or auto), then `mode` in the [ui]
-  section of config.toml, then auto: the window when a display is available, else
-  the terminal.
-
-CLAUDE CODE:
-  verdict setup      Ask for your preferences (interface, layout, theme, checks...)
-                     and write them to config.toml, then add verdict's hooks to
-                     ~/.claude/settings.json (or this repo's .claude/) and install
-                     the skill that teaches the agent `verdict note`. --hooks skips
-                     the questions (see verdict setup --help)
-  verdict hook       The hook entry point for UserPromptSubmit, Stop and
-                     SessionEnd (reads the hook's JSON on stdin)
-  verdict skill      Print the skill (see verdict skill --help)
-
-  With the hooks set up, a plain `verdict` reviews only the files of the session
-  that changed them and sends the feedback back to it: it resumes an ended session
-  with `claude --resume`, or queues the feedback for the next prompt in a session
-  that's still open.
-
-FOR AGENTS:
-  verdict note PATH[:LINE[-END]] SUMMARY [--why TEXT]
-                     Explain a change to the reviewer. The note shows over its
-                     hunk, in an open review too (see verdict note --help)
-  verdict notes      List the agent's notes (--json; --reviewer for the reviewer's
-                     unsubmitted decisions; `clear` removes them)
-
-SETUP AND INFORMATION:
-  verdict init       Create the config directory with an example config.toml
-  verdict langs      List languages (built-in and yours) and grammar warnings
-  verdict themes     List syntax themes; * marks the active one
-  verdict lang FILE  Show which language FILE is highlighted as
-  verdict plugins    List your plugins, what they add, and why any didn't load
-  verdict pack flags|command|output
-                     What the language packs make of the unreviewed changes, a
-                     shell command, or a check's output (see verdict pack --help)
+const AFTER_HELP: &str = "\
+Without --gui, --tui, or --ui: $VERDICT_UI (gui, tui or auto), then `mode` in the
+[ui] section of config.toml, then auto: the window when a display is available,
+else the terminal.
 
 Config lives in ~/.config/verdict (or $XDG_CONFIG_HOME/verdict; %APPDATA%\\verdict
-on Windows). Add TextMate grammars to its grammars/ folder, VS Code themes to
-themes/, unpacked VS Code extensions to extensions/, and plugins to plugins/: a
-folder with a plugin.toml whose language packs add to or replace the built-in
-ones.
+on Windows). Add TextMate grammars to grammars/, VS Code themes to themes/,
+unpacked VS Code extensions to extensions/, and plugins to plugins/.
 
-Documentation: https://verdict-two-peach.vercel.app/docs/
-";
+Documentation: https://verdict-two-peach.vercel.app/docs/";
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "verdict",
+    version,
+    about = "Review AI-written changes hunk by hunk, and send the review to the agent",
+    after_long_help = AFTER_HELP
+)]
+struct Cli {
+    #[command(flatten)]
+    ui: UiArgs,
+
+    /// Follow the diff while the review is open (Ctrl+R reloads by hand)
+    #[arg(short = 'w', long)]
+    watch: bool,
+
+    /// Show notes from FILE over their hunks (`-` reads stdin)
+    #[arg(
+        long,
+        value_name = "FILE",
+        allow_hyphen_values = true,
+        value_hint = ValueHint::FilePath
+    )]
+    agent_context: Option<String>,
+
+    /// Review only the changes of this Claude Code session and send feedback to it
+    #[arg(long, value_name = "ID", conflicts_with_all = ["no_session", "staged"])]
+    session: Option<String>,
+
+    /// Review every change, and only print the feedback
+    #[arg(long, conflicts_with = "session")]
+    no_session: bool,
+
+    /// Review staged changes (HEAD -> index)
+    #[arg(long, visible_alias = "cached")]
+    staged: bool,
+
+    /// Commit range (A..B, A.., ..B, A...B) and/or repository path (default: .)
+    #[arg(value_name = "RANGE|PATH", num_args = 0..=2, value_hint = ValueHint::AnyPath)]
+    target: Vec<String>,
+
+    /// Only review files under these paths
+    #[arg(last = true, value_name = "PATH", value_hint = ValueHint::AnyPath)]
+    pathspec: Vec<String>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Args, Default, Clone, Debug)]
+struct UiArgs {
+    /// Review in the native window
+    #[arg(long, global = true, conflicts_with_all = ["tui", "ui"])]
+    gui: bool,
+
+    /// Review in the terminal
+    #[arg(long, global = true, conflicts_with_all = ["gui", "ui"])]
+    tui: bool,
+
+    /// Choose the interface (auto, gui, or tui)
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        value_name = "MODE",
+        conflicts_with_all = ["gui", "tui"]
+    )]
+    ui: Option<ui::Choice>,
+}
+
+impl UiArgs {
+    fn choice(&self) -> Option<ui::Choice> {
+        if self.gui {
+            Some(ui::Choice::Gui)
+        } else if self.tui {
+            Some(ui::Choice::Tui)
+        } else {
+            self.ui
+        }
+    }
+}
+
+/// Options shared by review subcommands (`show`, `stash`, `pr`, `patch`, `pager`, `difftool`, `jj`).
+#[derive(Args, Default, Clone, Debug)]
+struct SubReviewArgs {
+    /// Show notes from FILE over their hunks (`-` reads stdin)
+    #[arg(
+        long,
+        value_name = "FILE",
+        allow_hyphen_values = true,
+        value_hint = ValueHint::FilePath
+    )]
+    agent_context: Option<String>,
+
+    /// Only review files under these paths
+    #[arg(last = true, value_name = "PATH", value_hint = ValueHint::AnyPath)]
+    pathspec: Vec<String>,
+}
+
+impl SubReviewArgs {
+    fn into_opts(
+        self,
+        flag: Option<ui::Choice>,
+        input: Input,
+        path: Option<PathBuf>,
+        base: Option<String>,
+        post: bool,
+    ) -> manual::Opts {
+        manual::Opts {
+            staged: false,
+            flag,
+            sess: SessionArg::Off,
+            agent_context: self.agent_context,
+            input,
+            path,
+            pathspec: self.pathspec,
+            base,
+            watch: false,
+            post,
+        }
+    }
+}
+
+fn parse_stash_ref(s: &str) -> Result<String, std::convert::Infallible> {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+        Ok(format!("stash@{{{s}}}"))
+    } else {
+        Ok(s.to_owned())
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Review one commit against its parent (default: HEAD)
+    Show {
+        /// Commit revision (default: HEAD)
+        #[arg(value_name = "REV", default_value = "HEAD")]
+        rev: String,
+        /// Repository path (default: .)
+        #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+        #[command(flatten)]
+        review: SubReviewArgs,
+    },
+    /// Review a stash entry (default: latest)
+    Stash {
+        /// Stash index or ref (default: 0)
+        #[arg(value_name = "N", default_value = "stash@{0}", value_parser = parse_stash_ref)]
+        entry: String,
+        /// Repository path (default: .)
+        #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+        #[command(flatten)]
+        review: SubReviewArgs,
+    },
+    /// Review a GitHub pull request or GitLab merge request
+    Pr {
+        /// PR/MR number, OWNER/REPO#N, or URL
+        #[arg(value_name = "N|OWNER/REPO#N|URL")]
+        pr: String,
+        /// Repository path (default: .)
+        #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+        /// Override the base branch to diff against
+        #[arg(long, value_name = "BRANCH")]
+        base: Option<String>,
+        /// Post the review to GitHub on submit with gh
+        #[arg(long)]
+        post: bool,
+        #[command(flatten)]
+        review: SubReviewArgs,
+    },
+    /// Review a patch file, or one on stdin
+    Patch {
+        /// Patch file path, or `-` for stdin
+        #[arg(
+            value_name = "FILE|-",
+            allow_hyphen_values = true,
+            value_hint = ValueHint::FilePath
+        )]
+        file: Option<String>,
+        /// Repository path (default: .)
+        #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+        #[command(flatten)]
+        review: SubReviewArgs,
+    },
+    /// Review diffs as git's pager (`git config --global core.pager "verdict pager"`)
+    Pager {
+        #[command(flatten)]
+        review: SubReviewArgs,
+    },
+    /// Review two files as git's difftool
+    Difftool {
+        /// Left (old) file
+        #[arg(value_name = "LEFT", value_hint = ValueHint::FilePath)]
+        left: PathBuf,
+        /// Right (new) file
+        #[arg(value_name = "RIGHT", value_hint = ValueHint::FilePath)]
+        right: PathBuf,
+        /// Display name for the file
+        #[arg(value_name = "NAME")]
+        name: Option<String>,
+        /// Repository path (default: .)
+        #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+        #[command(flatten)]
+        review: SubReviewArgs,
+    },
+    /// Review a Jujutsu revision (default: @)
+    Jj {
+        /// Jujutsu revision (default: @)
+        #[arg(value_name = "REV")]
+        rev: Option<String>,
+        /// Repository path (default: .)
+        #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+        #[command(flatten)]
+        review: SubReviewArgs,
+    },
+    /// Configure verdict and install Claude Code hooks
+    Setup(commands::setup::SetupArgs),
+    /// Claude Code hook entry point (UserPromptSubmit, Stop, SessionEnd)
+    Hook,
+    /// Print the Claude Code skill or its install path
+    Skill(commands::setup::SkillArgs),
+    /// Explain a change to the reviewer, next to the hunk it's about
+    Note(commands::notes::NoteArgs),
+    /// List or clear notes from the agent or reviewer
+    Notes(commands::notes::NotesArgs),
+    /// Create the config directory with an example config.toml
+    Init,
+    /// List languages (built-in and user) and grammar warnings
+    Langs,
+    /// List syntax themes (* marks the active one)
+    Themes,
+    /// Show which language FILE is highlighted as
+    Lang {
+        /// File path to inspect
+        #[arg(value_name = "FILE", value_hint = ValueHint::FilePath)]
+        file: PathBuf,
+    },
+    /// List user plugins, what they add, and any load errors
+    Plugins,
+    /// Inspect what language packs make of a change, command, or check output
+    Pack(commands::pack::PackArgs),
+    /// Print shell completion script
+    Completions {
+        /// Shell to generate completions for
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+    /// Internal: run the TUI in a spawned terminal child
+    #[command(name = "__tui", hide = true)]
+    TuiChild { repo: PathBuf, dir: PathBuf },
+}
+
+impl Cli {
+    fn validate(&self) -> Result<(), clap::Error> {
+        let ui_count =
+            usize::from(self.ui.gui) + usize::from(self.ui.tui) + usize::from(self.ui.ui.is_some());
+        if ui_count > 1 {
+            return Err(Cli::command().error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "cannot combine --gui, --tui, and --ui",
+            ));
+        }
+        if self.command.is_none() {
+            return Ok(());
+        }
+        let bad = if self.staged {
+            Some("--staged")
+        } else if self.watch {
+            Some("--watch")
+        } else if self.session.is_some() {
+            Some("--session")
+        } else if self.no_session {
+            Some("--no-session")
+        } else if self.agent_context.is_some() {
+            Some("--agent-context (put it after the subcommand)")
+        } else if !self.target.is_empty() {
+            Some("RANGE|PATH")
+        } else if !self.pathspec.is_empty() {
+            Some("-- PATH")
+        } else {
+            None
+        };
+        if let Some(flag) = bad {
+            return Err(Cli::command().error(
+                clap::error::ErrorKind::ArgumentConflict,
+                format!("{flag} cannot be used with a subcommand"),
+            ));
+        }
+        Ok(())
+    }
+}
 
 fn main() -> ExitCode {
     wslg_env();
-    // Agent-facing commands take their own arguments, untouched.
-    let raw: Vec<String> = std::env::args().skip(1).collect();
-    match raw.first().map(String::as_str) {
-        Some("note") => return notes_cmd::note(&raw[1..]),
-        Some("notes") => return notes_cmd::notes(&raw[1..]),
-        Some("setup") => return commands::setup::setup(&raw[1..]),
-        Some("skill") => return commands::setup::skill(&raw[1..]),
-        Some("pack") => return commands::pack::run(&raw[1..]),
-        _ => {}
+    let cli = Cli::parse();
+    if let Err(e) = cli.validate() {
+        e.exit();
     }
-    let mut opts = manual::Opts::default();
-    let mut args: Vec<String> = Vec::new();
-    let mut it = raw.into_iter();
-    while let Some(a) = it.next() {
-        if a == "--" {
-            opts.pathspec.extend(it.by_ref());
-            break;
+    dispatch(cli)
+}
+
+fn dispatch(cli: Cli) -> ExitCode {
+    let Cli {
+        ui,
+        watch,
+        agent_context,
+        session,
+        no_session,
+        staged,
+        target,
+        pathspec,
+        command,
+    } = cli;
+    let flag = ui.choice();
+    match command {
+        None => {
+            let sess = if no_session {
+                SessionArg::Off
+            } else if let Some(id) = session {
+                SessionArg::Id(id)
+            } else {
+                SessionArg::Auto
+            };
+            let opts = manual::Opts {
+                staged,
+                flag,
+                sess,
+                agent_context,
+                input: Input::Default,
+                path: None,
+                pathspec,
+                base: None,
+                watch,
+                post: false,
+            };
+            run_manual(&target, opts)
         }
-        let mut value = |name: &str| -> Result<String, ExitCode> {
-            it.next().ok_or_else(|| {
-                eprintln!("verdict: {name} needs a value");
-                ExitCode::FAILURE
-            })
-        };
-        if a == "--staged" || a == "--cached" {
-            opts.staged = true;
-        } else if a == "--no-session" {
-            opts.sess = SessionArg::Off;
-        } else if a == "--session" {
-            match value("--session") {
-                Ok(id) => opts.sess = SessionArg::Id(id),
-                Err(c) => return c,
-            }
-        } else if let Some(id) = a.strip_prefix("--session=") {
-            opts.sess = SessionArg::Id(id.to_owned());
-        } else if a == "--agent-context" {
-            match value("--agent-context") {
-                Ok(p) => opts.agent_context = Some(p),
-                Err(c) => return c,
-            }
-        } else if a == "--post" {
-            opts.post = true;
-        } else if a == "--watch" || a == "-w" {
-            opts.watch = true;
-        } else if a == "--base" {
-            match value("--base") {
-                Ok(b) => opts.base = Some(b),
-                Err(c) => return c,
-            }
-        } else if let Some(p) = a.strip_prefix("--agent-context=") {
-            opts.agent_context = Some(p.to_owned());
-        } else if let Some(c) = ui::parse_flag(&a) {
-            opts.flag = Some(c);
-        } else {
-            args.push(a);
-        }
-    }
-    let flag = opts.flag;
-    match args.first().map(String::as_str) {
-        Some("-h" | "--help") => {
-            print!("{HELP}");
+        Some(Command::Setup(args)) => commands::setup::setup(args),
+        Some(Command::Skill(args)) => commands::setup::skill(args),
+        Some(Command::Note(args)) => notes_cmd::note(args),
+        Some(Command::Notes(args)) => notes_cmd::notes(args),
+        Some(Command::Pack(args)) => commands::pack::run(args),
+        Some(Command::Hook) => hook::run(flag),
+        Some(Command::TuiChild { repo, dir }) => ui::tui_child(&repo, &dir),
+        Some(Command::Init) => info::init(),
+        Some(Command::Langs) => info::langs(),
+        Some(Command::Themes) => info::themes(),
+        Some(Command::Plugins) => info::plugins(),
+        Some(Command::Lang { file }) => info::lang(&file.to_string_lossy()),
+        Some(Command::Completions { shell }) => {
+            let mut cmd = Cli::command();
+            clap_complete::generate(shell, &mut cmd, "verdict", &mut std::io::stdout());
             ExitCode::SUCCESS
         }
-        Some("hook") => hook::run(flag),
-        Some("__tui") => match (args.get(1), args.get(2)) {
-            (Some(repo), Some(dir)) => ui::tui_child(Path::new(repo), Path::new(dir)),
-            _ => ExitCode::FAILURE,
-        },
-        Some("langs") => info::langs(),
-        Some("themes") => info::themes(),
-        Some("plugins") => info::plugins(),
-        Some("lang") => {
-            if let Some(f) = args.get(1) {
-                info::lang(f)
-            } else {
-                eprintln!("usage: verdict lang FILE");
-                ExitCode::FAILURE
-            }
+        Some(Command::Show { rev, path, review }) => {
+            let opts = review.into_opts(flag, Input::Show(rev), path, None, false);
+            run_manual(&[], opts)
         }
-        Some("init") => info::init(),
-        Some(cmd @ ("show" | "stash" | "patch" | "jj" | "pr" | "difftool" | "pager")) => {
-            let rest = &args[1..];
-            let one = rest.first().cloned();
-            opts.input = match cmd {
-                "show" => Input::Show(one.unwrap_or_else(|| "HEAD".into())),
-                "stash" => Input::Show(match one {
-                    Some(n) if n.chars().all(|c| c.is_ascii_digit()) => format!("stash@{{{n}}}"),
-                    Some(r) => r,
-                    None => "stash@{0}".into(),
-                }),
-                "patch" => Input::Patch(one),
-                "jj" => Input::Jj(one),
-                "pr" => match one {
-                    Some(s) => Input::Pr(s),
-                    None => {
-                        eprintln!(
-                            "usage: verdict pr NUMBER|OWNER/REPO#N|URL [--base BRANCH] [--post]"
-                        );
-                        return ExitCode::FAILURE;
-                    }
-                },
-                "difftool" => match rest {
-                    [l, r, name @ ..] => Input::Pair {
-                        left: l.into(),
-                        right: r.into(),
-                        name: name.first().cloned(),
-                    },
-                    _ => {
-                        eprintln!("usage: verdict difftool LEFT RIGHT [NAME]");
-                        return ExitCode::FAILURE;
-                    }
-                },
-                _ => match pager_input() {
-                    Some(i) => {
-                        // A pager runs in a terminal: review there unless asked otherwise.
-                        opts.flag = Some(opts.flag.unwrap_or(ui::Choice::Tui));
-                        i
-                    }
-                    None => return ExitCode::SUCCESS,
-                },
-            };
-            // Arguments after the subcommand's own are a path, like a plain review's.
-            let keep = match cmd {
-                "difftool" => 3,
-                "pager" => 0,
-                _ => 1,
-            };
-            let path: Vec<String> = rest.iter().skip(keep).cloned().collect();
-            run_manual(&path, opts)
+        Some(Command::Stash {
+            entry,
+            path,
+            review,
+        }) => {
+            let opts = review.into_opts(flag, Input::Show(entry), path, None, false);
+            run_manual(&[], opts)
         }
-        _ => run_manual(&args, opts),
+        Some(Command::Pr {
+            pr,
+            path,
+            base,
+            post,
+            review,
+        }) => {
+            let opts = review.into_opts(flag, Input::Pr(pr), path, base, post);
+            run_manual(&[], opts)
+        }
+        Some(Command::Patch { file, path, review }) => {
+            let opts = review.into_opts(flag, Input::Patch(file), path, None, false);
+            run_manual(&[], opts)
+        }
+        Some(Command::Pager { review }) => {
+            let Some(input) = pager_input() else {
+                return ExitCode::SUCCESS;
+            };
+            // A pager runs in a terminal: review there unless asked otherwise.
+            let flag = Some(flag.unwrap_or(ui::Choice::Tui));
+            let opts = review.into_opts(flag, input, None, None, false);
+            run_manual(&[], opts)
+        }
+        Some(Command::Difftool {
+            left,
+            right,
+            name,
+            path,
+            review,
+        }) => {
+            let opts = review.into_opts(
+                flag,
+                Input::Pair { left, right, name },
+                path,
+                None,
+                false,
+            );
+            run_manual(&[], opts)
+        }
+        Some(Command::Jj { rev, path, review }) => {
+            let opts = review.into_opts(flag, Input::Jj(rev), path, None, false);
+            run_manual(&[], opts)
+        }
     }
 }
 
@@ -324,5 +519,132 @@ fn wslg_env() {
                 std::env::set_var("XDG_RUNTIME_DIR", "/mnt/wslg/runtime-dir");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_review_modes_and_pathspec() {
+        let c = Cli::try_parse_from(["verdict", "--watch", "--", "src", "tests"]).unwrap();
+        assert!(c.watch);
+        assert!(c.target.is_empty());
+        assert_eq!(c.pathspec, ["src", "tests"]);
+
+        let c = Cli::try_parse_from(["verdict", "--cached", "repo"]).unwrap();
+        assert!(c.staged);
+        assert_eq!(c.target, ["repo"]);
+
+        let c = Cli::try_parse_from(["verdict", "HEAD~2..", "."]).unwrap();
+        assert_eq!(c.target, ["HEAD~2..", "."]);
+
+        let c = Cli::try_parse_from(["verdict", "show", "HEAD~1", "--", "src"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Show {
+                ref rev,
+                ref review,
+                ..
+            }) if rev == "HEAD~1" && review.pathspec == ["src"]
+        ));
+
+        let c = Cli::try_parse_from(["verdict", "show"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Show { ref rev, .. }) if rev == "HEAD"
+        ));
+
+        let c = Cli::try_parse_from(["verdict", "stash", "2"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Stash { ref entry, .. }) if entry == "stash@{2}"
+        ));
+
+        let c = Cli::try_parse_from(["verdict", "pr", "42", "--base=main", "--post"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Pr {
+                ref pr,
+                base: Some(ref b),
+                post: true,
+                ..
+            }) if pr == "42" && b == "main"
+        ));
+
+        assert!(Cli::try_parse_from(["verdict", "--base", "main"]).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_flag_combinations() {
+        // Global UI conflicts hold across top-level and subcommand positions.
+        assert!(Cli::try_parse_from(["verdict", "--gui", "show", "--tui"]).unwrap().validate().is_err());
+        assert!(Cli::try_parse_from(["verdict", "--gui", "--ui=tui"]).is_err());
+        let c = Cli::try_parse_from(["verdict", "show", "--ui", "auto"]).unwrap();
+        assert_eq!(c.ui.choice(), Some(ui::Choice::Auto));
+
+        // Worktree-only flags don't combine with subcommands or --staged.
+        assert!(Cli::try_parse_from(["verdict", "--staged", "show"]).unwrap().validate().is_err());
+        assert!(Cli::try_parse_from(["verdict", "--watch", "show"]).unwrap().validate().is_err());
+        assert!(Cli::try_parse_from(["verdict", "show", "--watch"]).is_err());
+        assert!(Cli::try_parse_from(["verdict", "pr", "42", "--session", "abc"]).is_err());
+        assert!(Cli::try_parse_from(["verdict", "--staged", "--session", "abc"]).is_err());
+        assert!(Cli::try_parse_from(["verdict", "a", "b", "c"]).is_err());
+
+        // Note / notes / setup conflicts.
+        assert!(Cli::try_parse_from(["verdict", "note", "--stdin", "a.rs", "hi"]).is_err());
+        assert!(Cli::try_parse_from(["verdict", "note", "--summary", "--file", "hi"]).is_err());
+        assert!(Cli::try_parse_from(["verdict", "note", "--hunk", "1", "--old", "a.rs", "hi"]).is_err());
+        assert!(Cli::try_parse_from(["verdict", "notes", "--reviewer", "clear"]).is_err());
+        assert!(Cli::try_parse_from(["verdict", "setup", "--remove", "--no-skill"]).is_err());
+    }
+
+    #[test]
+    fn parses_agent_and_pack_subcommands() {
+        let c =
+            Cli::try_parse_from(["verdict", "pack", "command", "pytest", "-q", "--watch"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Pack(commands::pack::PackArgs {
+                cmd: commands::pack::PackCommand::Command { ref command }
+            })) if command == &["pytest", "-q", "--watch"]
+        ));
+
+        let c = Cli::try_parse_from([
+            "verdict",
+            "note",
+            "src/a.rs:10",
+            "why",
+            "--rationale",
+            "reason",
+            "--confidence=low",
+        ])
+        .unwrap();
+        assert!(matches!(c.command, Some(Command::Note(_))));
+
+        let c = Cli::try_parse_from(["verdict", "--gui", "hook"]).unwrap();
+        assert!(c.ui.gui);
+        assert!(matches!(c.command, Some(Command::Hook)));
+
+        let c = Cli::try_parse_from(["verdict", "hook", "--tui"]).unwrap();
+        assert!(c.ui.tui);
+        assert!(matches!(c.command, Some(Command::Hook)));
+
+        let c = Cli::try_parse_from(["verdict", "completions", "bash"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Completions {
+                shell: clap_complete::Shell::Bash
+            })
+        ));
+
+        let c = Cli::try_parse_from(["verdict", "__tui", "/repo", "/dir"]).unwrap();
+        assert!(matches!(c.command, Some(Command::TuiChild { .. })));
     }
 }

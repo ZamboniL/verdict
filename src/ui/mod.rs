@@ -17,7 +17,7 @@ mod script;
 #[cfg(feature = "tui")]
 mod tui;
 
-pub use config::{Choice, TmuxPlace, UiConfig, choice, parse_flag, ui_config};
+pub use config::{Choice, TmuxPlace, UiConfig, choice, ui_config};
 #[cfg(feature = "tui")]
 pub use highlighter::spawn_highlighter;
 #[cfg(feature = "gui")]

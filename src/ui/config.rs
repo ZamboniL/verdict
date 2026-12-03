@@ -3,10 +3,12 @@
 //! `[ui]` table of config.toml.
 
 /// Which interface to review in.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub enum Choice {
     Auto,
+    #[value(alias = "window")]
     Gui,
+    #[value(alias = "terminal")]
     Tui,
 }
 
@@ -93,13 +95,4 @@ pub fn choice(flag: Option<Choice>, cfg: &UiConfig) -> Choice {
     })
     .or(cfg.mode)
     .unwrap_or(Choice::Auto)
-}
-
-/// The interface `--gui` or `--tui` asks for.
-pub fn parse_flag(arg: &str) -> Option<Choice> {
-    match arg {
-        "--gui" => Some(Choice::Gui),
-        "--tui" => Some(Choice::Tui),
-        _ => None,
-    }
 }

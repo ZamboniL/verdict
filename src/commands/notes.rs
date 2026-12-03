@@ -4,51 +4,85 @@
 
 use crate::notes::{self, Note, NoteFile};
 use crate::{draft, git};
+use clap::{Args, Subcommand, ValueEnum, ValueHint};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// `verdict note --help`.
-pub const NOTE_HELP: &str = "\
-verdict note: explain a change to the reviewer, next to the hunk it's about
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+}
 
-USAGE:
-  verdict note PATH[:LINE[-END]] SUMMARY [--why TEXT] [--author NAME]
-                                 [--old] [--hunk N] [--confidence low|medium|high]
-      A note on lines of PATH (of its new version; --old for removed lines), on
-      hunk N, or on the whole file. The reviewer sees it over the hunk, next to
-      verdict's risk flags, in an open review within a second.
-      --why TEXT (or --rationale) is the reason, shown after the summary.
-      --author defaults to $VERDICT_AUTHOR, or Claude inside Claude Code.
-  verdict note --file PATH SUMMARY
-      What changed in PATH and why, shown at the top of its card.
-  verdict note --summary SUMMARY
-      What the whole change is about, shown in the review's turn panel.
-  verdict note --stdin
-      Many notes at once, as JSON: Hunk's agent-context file
-      ({\"files\":[{\"path\",\"summary\",\"annotations\":[{\"newRange\":[a,b],\"summary\",
-      \"rationale\",\"author\"}]}]}) or its live-comment batch
-      ({\"comments\":[{\"filePath\",\"newLine\",\"summary\",\"rationale\"}]}).
-
+/// Options for `verdict note`.
+#[derive(Args, Debug)]
+#[command(
+    about = "Explain a change to the reviewer, next to the hunk it's about",
+    after_long_help = "\
 To answer a question from the reviewer's last review, write the answer as a note on
 the same lines: it shows right under the question in the next review.
 
 Notes are kept in .git/verdict/notes.json until a review of those files is
-submitted. `verdict notes` lists them.
-";
+submitted. `verdict notes` lists them."
+)]
+pub struct NoteArgs {
+    /// Reason shown after the summary
+    #[arg(long, visible_alias = "rationale", value_name = "TEXT")]
+    pub why: Option<String>,
+    /// Author name (defaults to $VERDICT_AUTHOR, or Claude inside Claude Code)
+    #[arg(long, env = "VERDICT_AUTHOR", value_name = "NAME")]
+    pub author: Option<String>,
+    /// Confidence level
+    #[arg(long, value_enum)]
+    pub confidence: Option<Confidence>,
+    /// Attach the note to hunk N (starting at 1)
+    #[arg(long, value_name = "N", conflicts_with = "old")]
+    pub hunk: Option<std::num::NonZeroUsize>,
+    /// Line numbers refer to the old (removed) version of the file
+    #[arg(long)]
+    pub old: bool,
+    /// Set the overall summary of the change (shown in the turn panel)
+    #[arg(long, conflicts_with_all = ["stdin", "file", "why", "confidence", "hunk", "old"])]
+    pub summary: bool,
+    /// Set the summary for a single file (shown at the top of its card)
+    #[arg(long, conflicts_with_all = ["stdin", "summary", "why", "confidence", "hunk", "old"])]
+    pub file: bool,
+    /// Read a JSON batch of notes from stdin
+    #[arg(long, conflicts_with_all = ["summary", "file", "why", "confidence", "hunk", "old", "pos"])]
+    pub stdin: bool,
+    /// Target (`PATH[:LINE[-END]]`) followed by the note summary
+    #[arg(value_name = "ARGS")]
+    pub pos: Vec<String>,
+}
 
-/// `verdict notes --help`.
-pub const NOTES_HELP: &str = "\
-verdict notes: what the agent and the reviewer wrote
+/// Options for `verdict notes`.
+#[derive(Args, Debug)]
+#[command(
+    about = "List or clear notes from the agent or reviewer",
+    args_conflicts_with_subcommands = true
+)]
+pub struct NotesArgs {
+    /// Output as JSON
+    #[arg(long)]
+    pub json: bool,
+    /// Show the reviewer's unsubmitted decisions and notes
+    #[arg(long)]
+    pub reviewer: bool,
+    #[command(subcommand)]
+    pub cmd: Option<NotesCommand>,
+}
 
-USAGE:
-  verdict notes [--json]       The agent's notes waiting for the next review
-  verdict notes clear [PATH...]
-                               Remove them (all, or only those about PATH)
-  verdict notes --reviewer [--json]
-                               The reviewer's unsubmitted decisions and notes, from
-                               the review that's open (or was closed unsubmitted)
-";
+#[derive(Subcommand, Debug)]
+pub enum NotesCommand {
+    /// Remove agent notes (all, or only those about the given paths)
+    Clear {
+        /// Only clear notes for these paths
+        #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
+        paths: Vec<String>,
+    },
+}
 
 fn repo_here() -> Result<(PathBuf, PathBuf), String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
@@ -58,11 +92,6 @@ fn repo_here() -> Result<(PathBuf, PathBuf), String> {
 }
 
 fn default_author() -> String {
-    if let Ok(a) = std::env::var("VERDICT_AUTHOR")
-        && !a.trim().is_empty()
-    {
-        return a;
-    }
     if std::env::var_os("CLAUDECODE").is_some() {
         "Claude".into()
     } else {
@@ -76,7 +105,7 @@ fn fail(e: impl std::fmt::Display) -> ExitCode {
 }
 
 /// `verdict note ...`.
-pub fn note(args: &[String]) -> ExitCode {
+pub fn note(args: NoteArgs) -> ExitCode {
     match note_inner(args) {
         Ok(msg) => {
             println!("{msg}");
@@ -86,52 +115,19 @@ pub fn note(args: &[String]) -> ExitCode {
     }
 }
 
-fn note_inner(args: &[String]) -> Result<String, String> {
-    let mut why = String::new();
-    let mut author = default_author();
-    let mut confidence = String::new();
-    let mut old = false;
-    let mut hunk = None;
-    let mut summary_mode = false;
-    let mut file_mode = false;
-    let mut stdin = false;
-    let mut pos: Vec<&str> = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        let mut val = |name: &str| {
-            it.next()
-                .map(String::as_str)
-                .ok_or_else(|| format!("{name} needs a value"))
-        };
-        match a.as_str() {
-            "-h" | "--help" => return Ok(NOTE_HELP.trim_end().to_owned()),
-            "--why" | "--rationale" => why = val(a)?.to_owned(),
-            "--author" => author = val(a)?.to_owned(),
-            "--confidence" => {
-                confidence = val(a)?.to_owned();
-                if !["low", "medium", "high"].contains(&confidence.as_str()) {
-                    return Err("--confidence is low, medium or high".into());
-                }
-            }
-            "--hunk" => {
-                hunk = Some(
-                    val(a)?
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|n| *n > 0)
-                        .ok_or("--hunk needs a hunk number, from 1")?,
-                )
-            }
-            "--old" => old = true,
-            "--summary" => summary_mode = true,
-            "--file" => file_mode = true,
-            "--stdin" => stdin = true,
-            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
-            s => pos.push(s),
-        }
-    }
+fn note_inner(args: NoteArgs) -> Result<String, String> {
+    let why = args.why.unwrap_or_default();
+    let author = args
+        .author
+        .filter(|a| !a.trim().is_empty())
+        .unwrap_or_else(default_author);
+    let confidence = args
+        .confidence
+        .and_then(|c| c.to_possible_value())
+        .map(|v| v.get_name().to_owned())
+        .unwrap_or_default();
     let (repo, cwd) = repo_here()?;
-    if stdin {
+    if args.stdin {
         let mut text = String::new();
         std::io::stdin()
             .read_to_string(&mut text)
@@ -150,32 +146,34 @@ fn note_inner(args: &[String]) -> Result<String, String> {
         notes::update(&repo, |all| all.merge(batch))?;
         return Ok(format!("verdict: added {n} note(s)"));
     }
-    if summary_mode {
-        let text = pos.join(" ");
+    if args.summary {
+        let text = args.pos.join(" ");
         if text.trim().is_empty() {
             return Err("--summary needs the summary text".into());
         }
         notes::update(&repo, |n| n.summary = text.trim().to_owned())?;
         return Ok("verdict: summary saved".into());
     }
-    let Some((target, rest)) = pos.split_first() else {
-        return Err(format!(
-            "which file? see verdict note --help\n\n{NOTE_HELP}"
-        ));
+    let Some((target, rest)) = args.pos.split_first() else {
+        return Err("which file? see `verdict note --help`".into());
     };
     let summary = rest.join(" ");
     if summary.trim().is_empty() {
         return Err("write the note after the file: verdict note PATH:LINE \"why\"".into());
     }
     let (path, lines) = notes::parse_target(&repo, &cwd, target)?;
-    if file_mode {
+    if args.file {
         notes::update(&repo, |n| n.set_file_summary(&path, &summary))?;
         return Ok(format!("verdict: summary of {path} saved"));
     }
     let note = Note {
-        new_range: lines.filter(|_| !old),
-        old_range: lines.filter(|_| old),
-        hunk: if lines.is_some() { None } else { hunk },
+        new_range: lines.filter(|_| !args.old),
+        old_range: lines.filter(|_| args.old),
+        hunk: if lines.is_some() {
+            None
+        } else {
+            args.hunk.map(std::num::NonZeroUsize::get)
+        },
         summary: summary.trim().to_owned(),
         rationale: why.trim().to_owned(),
         author,
@@ -191,21 +189,14 @@ fn note_inner(args: &[String]) -> Result<String, String> {
 }
 
 /// `verdict notes ...`.
-pub fn notes(args: &[String]) -> ExitCode {
-    let json = args.iter().any(|a| a == "--json");
-    let reviewer = args.iter().any(|a| a == "--reviewer");
-    let rest: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
-    if args.iter().any(|a| a == "-h" || a == "--help") {
-        print!("{NOTES_HELP}");
-        return ExitCode::SUCCESS;
-    }
+pub fn notes(args: NotesArgs) -> ExitCode {
     let (repo, cwd) = match repo_here() {
         Ok(r) => r,
         Err(e) => return fail(e),
     };
-    if rest.first().map(|s| s.as_str()) == Some("clear") {
+    if let Some(NotesCommand::Clear { paths: raw_paths }) = args.cmd {
         let mut paths = Vec::new();
-        for p in &rest[1..] {
+        for p in &raw_paths {
             match notes::parse_target(&repo, &cwd, p) {
                 Ok((p, _)) => paths.push(p),
                 Err(e) => return fail(e),
@@ -223,11 +214,11 @@ pub fn notes(args: &[String]) -> ExitCode {
             Err(e) => fail(e),
         };
     }
-    if reviewer {
-        return print_reviewer(&repo, json);
+    if args.reviewer {
+        return print_reviewer(&repo, args.json);
     }
     let n = notes::load(&repo);
-    if json {
+    if args.json {
         println!(
             "{}",
             serde_json::to_string_pretty(&n).unwrap_or_else(|_| "{}".into())

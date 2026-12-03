@@ -4,39 +4,47 @@
 //! packs; `tests/packs.rs` drives the built-in ones through it.
 
 use crate::{config, diff, git, packs, risk, turn};
+use clap::{Args, Subcommand, ValueHint};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// `verdict pack --help`, also printed on a usage error.
-pub const PACK_HELP: &str = "\
-verdict pack: what the language packs make of a change, a command or an output
+/// Options for `verdict pack`.
+#[derive(Args, Debug)]
+#[command(about = "Inspect what language packs make of a change, command, or check output")]
+pub struct PackArgs {
+    #[command(subcommand)]
+    pub cmd: PackCommand,
+}
 
-USAGE:
-  verdict pack flags [PATH]
-      The flags a review would raise on the unreviewed changes of the repo holding
-      PATH (default .), one per line: the file, a tab, the flag (escape_hatch,
-      test_removed, ...). A file with no flags prints nothing.
-  verdict pack command COMMAND...
-      What a shell command counts as when the agent runs it: test, lint, build
-      or other.
-  verdict pack output
-      Whether a check's output on stdin shows a failure: failed or passed.
-";
+#[derive(Subcommand, Debug)]
+pub enum PackCommand {
+    /// Print risk flags raised on unreviewed changes (file<TAB>flag)
+    Flags {
+        /// Repository path (default: .)
+        #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+    },
+    /// Classify a shell command as test, lint, build, or other
+    Command {
+        /// Shell command words
+        #[arg(
+            required = true,
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_hint = ValueHint::CommandWithArguments
+        )]
+        command: Vec<String>,
+    },
+    /// Classify a check's output on stdin as failed or passed
+    Output,
+}
 
 /// `verdict pack ARGS...`.
-pub fn run(args: &[String]) -> ExitCode {
-    let usage = || {
-        eprint!("{PACK_HELP}");
-        ExitCode::FAILURE
-    };
-    match args.first().map(String::as_str) {
-        Some("-h" | "--help") => {
-            print!("{PACK_HELP}");
-            ExitCode::SUCCESS
-        }
-        Some("flags") if args.len() <= 2 => {
-            let path = Path::new(args.get(1).map_or(".", String::as_str));
+pub fn run(args: PackArgs) -> ExitCode {
+    match args.cmd {
+        PackCommand::Flags { path } => {
+            let path = path.as_deref().unwrap_or(Path::new("."));
             match flags(path) {
                 Ok(lines) => {
                     for l in lines {
@@ -50,11 +58,11 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
         }
-        Some("command") if args.len() > 1 => {
-            println!("{}", name(turn::classify(&args[1..].join(" "))));
+        PackCommand::Command { command } => {
+            println!("{}", name(turn::classify(&command.join(" "))));
             ExitCode::SUCCESS
         }
-        Some("output") if args.len() == 1 => {
+        PackCommand::Output => {
             let mut text = String::new();
             if let Err(e) = std::io::stdin().read_to_string(&mut text) {
                 eprintln!("verdict: {e}");
@@ -64,7 +72,6 @@ pub fn run(args: &[String]) -> ExitCode {
             println!("{}", if failed { "failed" } else { "passed" });
             ExitCode::SUCCESS
         }
-        _ => usage(),
     }
 }
 

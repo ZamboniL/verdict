@@ -8,7 +8,7 @@ use crate::ui::{self, Choice};
 use crate::watch::{self, Watch};
 use crate::{config, diff, git, handoff, review, session, turn};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How a review by hand was asked for, besides its range and path.
 #[derive(Default)]
@@ -20,6 +20,8 @@ pub struct Opts {
     pub agent_context: Option<String>,
     /// What to review, when it's not the working tree, the index or a range.
     pub input: Input,
+    /// Repository path when supplied by a subcommand (`show`, `pr`, ...).
+    pub path: Option<PathBuf>,
     /// Only files under these paths (`-- PATH...`).
     pub pathspec: Vec<String>,
     /// The base branch of a pull request (`--base`).
@@ -97,17 +99,12 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         sess,
         agent_context,
         input,
+        path,
         pathspec,
         base,
         watch,
         post,
     } = opts;
-    if post && !matches!(input, Input::Pr(_)) {
-        return Err("--post only works with verdict pr".into());
-    }
-    if base.is_some() && !matches!(input, Input::Pr(_)) {
-        return Err("--base only works with verdict pr".into());
-    }
     let extra_notes = match agent_context.as_deref() {
         None => crate::notes::NoteFile::default(),
         Some(p) => {
@@ -122,53 +119,46 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
             crate::notes::parse(&text).map_err(|e| format!("{p}: {e}"))?
         }
     };
-    let (ranges, paths): (Vec<&String>, Vec<&String>) = args
-        .iter()
-        .partition(|a| a.contains("..") && !Path::new(a.as_str()).exists());
-    if ranges.len() > 1
-        || paths.len() > 1
-        || (staged && !ranges.is_empty())
-        || (input != Input::Default && (staged || !ranges.is_empty()))
-    {
-        return Err("usage: verdict [--staged | RANGE] [PATH]   (see verdict --help)".into());
-    }
-    let path = Path::new(paths.first().map_or(".", |p| p.as_str()));
     let mut github = None;
-    let (repo, source, files, picked) = match sources::resolve(&input, path, base.as_deref())? {
-        Some(r) => {
-            github = r.github;
-            if let SessionArg::Id(_) = sess {
-                return Err("--session only works for unreviewed changes".into());
-            }
-            let files = match r.files {
-                Some(f) => f,
-                None => diff::load(&r.repo, &r.source, None)?,
-            };
-            (r.repo, r.source, files, None)
+    let (repo, source, files, picked) = if input != Input::Default {
+        let path = path.as_deref().unwrap_or(Path::new("."));
+        let r = sources::resolve(&input, path, base.as_deref())?
+            .expect("non-default input always resolves");
+        github = r.github;
+        let files = match r.files {
+            Some(f) => f,
+            None => diff::load(&r.repo, &r.source, None)?,
+        };
+        (r.repo, r.source, files, None)
+    } else {
+        let (ranges, paths): (Vec<&String>, Vec<&String>) = args
+            .iter()
+            .partition(|a| a.contains("..") && !Path::new(a.as_str()).exists());
+        if ranges.len() > 1 || paths.len() > 1 || (staged && !ranges.is_empty()) {
+            return Err("usage: verdict [--staged | RANGE] [PATH]   (see verdict --help)".into());
         }
-        None => {
-            let repo = git::toplevel(path)
-                .ok_or_else(|| format!("{} is not inside a git repository", path.display()))?;
-            let source = match ranges.first() {
-                Some(r) => git::parse_range(&repo, r)?,
-                None if staged => git::Source::Staged,
-                None => git::Source::Worktree,
-            };
-            let (files, picked) = if source == git::Source::Worktree {
-                let base = crate::base::load(&repo)?;
-                let entries = base.changed(&repo)?;
-                let picked = pick_session(&repo, sess, &entries)?;
-                let only = picked.as_ref().map(|(_, _, files)| files);
-                let files = diff::load_worktree(&repo, base, entries, only)?;
-                (files, picked)
-            } else if let SessionArg::Id(_) = sess {
-                return Err("--session only works for the working tree's changes".into());
-            } else {
-                let files = diff::load(&repo, &source, None)?;
-                (files, None)
-            };
-            (repo, source, files, picked)
-        }
+        let path = Path::new(paths.first().map_or(".", |p| p.as_str()));
+        let repo = git::toplevel(path)
+            .ok_or_else(|| format!("{} is not inside a git repository", path.display()))?;
+        let source = match ranges.first() {
+            Some(r) => git::parse_range(&repo, r)?,
+            None if staged => git::Source::Staged,
+            None => git::Source::Worktree,
+        };
+        let (files, picked) = if source == git::Source::Worktree {
+            let base = crate::base::load(&repo)?;
+            let entries = base.changed(&repo)?;
+            let picked = pick_session(&repo, sess, &entries)?;
+            let only = picked.as_ref().map(|(_, _, files)| files);
+            let files = diff::load_worktree(&repo, base, entries, only)?;
+            (files, picked)
+        } else if let SessionArg::Id(_) = sess {
+            return Err("--session only works for the working tree's changes".into());
+        } else {
+            let files = diff::load(&repo, &source, None)?;
+            (files, None)
+        };
+        (repo, source, files, picked)
     };
     let only = picked.as_ref().map(|(_, _, files)| files.clone());
     let follow = if watch {

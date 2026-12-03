@@ -2,58 +2,60 @@
 //! `verdict setup` and `verdict skill`: ask for the reviewer's preferences, wire
 //! verdict into Claude Code, and teach the agent to explain its changes.
 
+use clap::{Args, Subcommand};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// `verdict setup --help`, also printed on an unknown option.
-pub const SETUP_HELP: &str = "\
-verdict setup: choose your preferences and connect verdict to Claude Code
+/// Options for `verdict setup`.
+#[derive(Args, Debug)]
+#[command(
+    about = "Choose your preferences and connect verdict to Claude Code",
+    long_about = "\
+Choose your preferences and connect verdict to Claude Code.
 
-USAGE:
-  verdict setup [--dry-run]
-      In a terminal, ask for your preferences one question at a time: which
-      interface reviews open in, their layout, the syntax theme, the order of
-      files, the checks to run, the rules file and whether to ask for a commit
-      when everything is approved. Enter keeps the value in [brackets], which is
-      what your config says now. The answers go in config.toml, whose other
-      settings and comments stay as they are. Then ask whether to add the hooks
-      and the skill below, for every project or for this repo only.
-  verdict setup --hooks [--project] [--dry-run] [--no-skill]
-      Add verdict's hooks (UserPromptSubmit, Stop, SessionEnd) to
-      ~/.claude/settings.json, or to .claude/settings.json in this repo with
-      --project, and install the verdict skill next to it, which teaches the agent
-      to explain its changes with `verdict note`. Settings you already have are
-      kept, and the old file is saved as settings.json.bak-verdict. A verdict
-      hook that's already there is pointed at this verdict with verdict's
-      timeout, and a second one for the same event is dropped; after that,
-      running it again changes nothing. It warns when another settings file
-      (~/.claude, or this repo's settings.json or settings.local.json) also runs
-      verdict's hook. --project and --no-skill imply --hooks, and so does running
-      setup without a terminal.
-  verdict setup --remove [--project]
-      Take verdict's hooks out again, and say which other settings files still
-      run them. The skill stays; delete its folder (`verdict skill path`) to
-      remove it.
+In a terminal, asks for your preferences one question at a time (interface,
+layout, syntax theme, file order, checks, rules file, commit-when-approved)
+and writes them to config.toml, keeping other settings and comments intact.
+Then asks whether to add verdict's Claude Code hooks and skill.
 
-OPTIONS:
-  --hooks      Skip the questions: add only the hooks and the skill
-  --project    Use this repo's .claude/ instead of ~/.claude/
-  --dry-run    Print what would be written, and change nothing
-  --no-skill   Add only the hooks, not the skill
-  --remove     Remove verdict's hooks
-";
+--project, --no-skill, --remove, or running without a terminal implies --hooks."
+)]
+pub struct SetupArgs {
+    /// Skip the questions: add only the hooks and the skill
+    #[arg(long)]
+    pub hooks: bool,
+    /// Use this repo's .claude/ instead of ~/.claude/
+    #[arg(long)]
+    pub project: bool,
+    /// Print what would be written, and change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Add only the hooks, not the skill
+    #[arg(long)]
+    pub no_skill: bool,
+    /// Remove verdict's hooks
+    #[arg(long, conflicts_with = "no_skill")]
+    pub remove: bool,
+}
 
-/// `verdict skill --help`.
-pub const SKILL_HELP: &str = "\
-verdict skill: the instructions that teach an agent to work with verdict
+/// Options for `verdict skill`.
+#[derive(Args, Debug)]
+#[command(about = "Print the Claude Code skill that teaches an agent to work with verdict")]
+pub struct SkillArgs {
+    #[command(subcommand)]
+    pub cmd: Option<SkillCommand>,
+}
 
-USAGE:
-  verdict skill               Print the skill (a Claude Code SKILL.md)
-  verdict skill path [--project]
-                              Print where `verdict setup` installs it (with
-                              --project: in this repo's .claude/)
-";
+#[derive(Subcommand, Debug)]
+pub enum SkillCommand {
+    /// Print where `verdict setup` installs the skill
+    Path {
+        /// Use this repo's .claude/ instead of ~/.claude/
+        #[arg(long)]
+        project: bool,
+    },
+}
 
 /// The skill: what an agent needs to know to work well under verdict.
 pub const SKILL: &str = r##"---
@@ -255,38 +257,13 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
 }
 
 /// `verdict setup ...`.
-pub fn setup(args: &[String]) -> ExitCode {
-    let has = |f: &str| args.iter().any(|a| a == f);
-    if has("-h") || has("--help") {
-        print!("{SETUP_HELP}");
-        return ExitCode::SUCCESS;
-    }
-    if let Some(a) = args.iter().find(|a| {
-        ![
-            "--hooks",
-            "--project",
-            "--dry-run",
-            "--no-skill",
-            "--remove",
-        ]
-        .contains(&a.as_str())
-    }) {
-        eprintln!("verdict setup: unknown option {a}\n\n{SETUP_HELP}");
-        return ExitCode::FAILURE;
-    }
-    let questions = !["--hooks", "--project", "--no-skill", "--remove"]
-        .iter()
-        .any(|f| has(f))
+pub fn setup(args: SetupArgs) -> ExitCode {
+    let questions = !(args.hooks || args.project || args.no_skill || args.remove)
         && std::io::stdin().is_terminal();
     let done = if questions {
-        super::wizard::run(has("--dry-run"))
+        super::wizard::run(args.dry_run)
     } else {
-        run_setup(
-            has("--project"),
-            has("--dry-run"),
-            has("--no-skill"),
-            has("--remove"),
-        )
+        run_setup(args.project, args.dry_run, args.no_skill, args.remove)
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -428,13 +405,13 @@ fn skill_path(claude: &Path) -> PathBuf {
 }
 
 /// `verdict skill ...`.
-pub fn skill(args: &[String]) -> ExitCode {
-    match args.first().map(String::as_str) {
+pub fn skill(args: SkillArgs) -> ExitCode {
+    match args.cmd {
         None => {
             print!("{SKILL}");
             ExitCode::SUCCESS
         }
-        Some("path") => match claude_dir(args.iter().any(|a| a == "--project")) {
+        Some(SkillCommand::Path { project }) => match claude_dir(project) {
             Ok(d) => {
                 println!("{}", skill_path(&d).display());
                 ExitCode::SUCCESS
@@ -444,14 +421,6 @@ pub fn skill(args: &[String]) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("-h" | "--help") => {
-            print!("{SKILL_HELP}");
-            ExitCode::SUCCESS
-        }
-        Some(a) => {
-            eprintln!("verdict skill: unknown argument {a}\n\n{SKILL_HELP}");
-            ExitCode::FAILURE
-        }
     }
 }
 
