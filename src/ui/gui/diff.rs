@@ -4,7 +4,7 @@
 //! headings with generous vertical separation, and flat hunks with zero double
 //! card framing.
 
-use super::code::{HScrollCmd, gap_ui, max_chars, search_regex};
+use super::code::{HScrollCmd, MarkKind, RulerMark, gap_ui, max_chars, search_regex};
 use super::hunk::{CardNote, HunkCtx, fold_arrow, hunk_ui, pinned_hunk_header, pinned_ui};
 use super::icons::{self, Icon};
 use super::theme::{Palette, mono_light, mono_medium, sans_light, sans_semibold};
@@ -13,7 +13,7 @@ use super::widgets::{
     text_link, text_width,
 };
 use super::{App, ExpandDir, ExpandedGap, Focus};
-use crate::diff::{DLine, Decision, FileDiff, Kind};
+use crate::diff::{DLine, Decision, FileDiff};
 use crate::followup::{Asked, Linked};
 use crate::notes::{Note, Placed};
 use crate::review::{LineSel, Review};
@@ -41,7 +41,7 @@ struct Clicks {
     remove_comment: Option<(usize, usize, usize)>,
     split_ratio: Option<f32>,
     expand_gap: Option<(usize, usize, ExpandDir)>,
-    ruler_jump: Option<(usize, usize)>,
+    ruler_scroll: Option<f32>,
 }
 
 /// Measurements and review state shared by every file section.
@@ -59,6 +59,7 @@ struct View<'a> {
     sel: Option<(usize, usize)>,
     lines: Option<LineSel>,
     search_query: Option<&'a str>,
+    search_by_hunk: &'a HashMap<(usize, usize), Vec<usize>>,
     active_match: Option<(usize, usize, usize)>,
     scroll_to_match: bool,
 }
@@ -226,6 +227,10 @@ impl App {
         let scroll_to_match = std::mem::take(&mut self.search.jump);
         let search_query =
             (self.search.open && !self.search.query.is_empty()).then(|| self.search.query.clone());
+        let mut search_by_hunk: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for &(fi, hi, li) in &search_matches {
+            search_by_hunk.entry((fi, hi)).or_default().push(li);
+        }
 
         let sel_pair = self.r.sel_pair();
         let split_on = self.r.split;
@@ -235,7 +240,7 @@ impl App {
         let hscroll_cmd = self.hscroll_cmd.take();
         let line_sel = self.r.lines;
 
-        // Reserve a slim 12px right-edge overview ruler when there is room.
+        // Reserve a slim right-edge overview ruler when there is room.
         let show_ruler = ui.available_width() >= 520.0;
         let ruler_w = if show_ruler { 14.0 } else { 0.0 };
         let full_area = ui.available_rect_before_wrap();
@@ -252,104 +257,118 @@ impl App {
                 .layout(egui::Layout::top_down(Align::Min)),
         );
 
-        egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt("diff_main_scroll")
-            .auto_shrink(false)
-            .show(&mut scroll_ui, |ui| {
-                let avail = ui.available_width();
-                // Airy centered reading measure in unified view; full width in split view.
-                let gutter_pad = if avail >= 900.0 { 44.0 } else { 20.0 };
-                let max_col = if split_on {
-                    (avail - gutter_pad * 2.0).max(360.0)
-                } else {
-                    (avail - gutter_pad * 2.0).clamp(360.0, 1020.0)
-                };
-                let left_pad = ((avail - max_col) / 2.0).max(16.0);
+            .auto_shrink(false);
+        if let Some(y) = self.ruler_scroll_y.take() {
+            area = area.vertical_scroll_offset(y);
+        }
 
-                let view = View {
-                    pal,
-                    mono,
-                    row_h,
-                    char_w,
-                    content_w: max_col,
-                    split: split_on,
-                    split_ratio,
-                    wrap,
-                    sync_scroll,
-                    hscroll_cmd,
-                    sel: sel_pair,
-                    lines: line_sel,
-                    search_query: search_query.as_deref(),
-                    active_match,
-                    scroll_to_match,
-                };
+        let scroll_out = area.show(&mut scroll_ui, |ui| {
+            let content_top = ui.cursor().top();
+            let mut ruler_marks = Vec::new();
+            let avail = ui.available_width();
+            // Airy centered reading measure in unified view; full width in split view.
+            let gutter_pad = if avail >= 900.0 { 44.0 } else { 20.0 };
+            let max_col = if split_on {
+                (avail - gutter_pad * 2.0).max(360.0)
+            } else {
+                (avail - gutter_pad * 2.0).clamp(360.0, 1020.0)
+            };
+            let left_pad = ((avail - max_col) / 2.0).max(16.0);
 
-                let Review {
-                    files,
-                    collapsed,
-                    full,
-                    insight,
-                    prior,
-                    linked,
-                    cfg,
-                    notes,
-                    ..
-                } = &mut self.r;
-                let focus = &mut self.focus;
-                let expanded_notes = &self.expanded_notes;
-                let hidden_hunk_notes = &self.hidden_hunk_notes;
-                let hidden_file_notes = &self.hidden_file_notes;
-                let expanded_gaps = &self.expanded_gaps;
+            let view = View {
+                pal,
+                mono,
+                row_h,
+                char_w,
+                content_w: max_col,
+                split: split_on,
+                split_ratio,
+                wrap,
+                sync_scroll,
+                hscroll_cmd,
+                sel: sel_pair,
+                lines: line_sel,
+                search_query: search_query.as_deref(),
+                search_by_hunk: &search_by_hunk,
+                active_match,
+                scroll_to_match,
+            };
 
-                ui.add_space(28.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(left_pad);
-                    ui.allocate_ui_with_layout(
-                        vec2(max_col, 0.0),
-                        egui::Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for (fi, f) in files.iter_mut().enumerate() {
-                                if fi > 0 {
-                                    ui.add_space(42.0);
-                                }
-                                let sec = FileSection {
-                                    fi,
-                                    collapsed: collapsed.contains(&fi),
-                                    selected: view.sel.map(|p| p.0) == Some(fi),
-                                    gaps: full.get(&fi),
-                                    expanded_gaps,
-                                    insight: insight.get(fi),
-                                    prior,
-                                    linked,
-                                    notes,
-                                    reasons: &cfg.reasons,
-                                    expanded_notes,
-                                    hidden_hunk_notes,
-                                    file_note_hidden: hidden_file_notes.contains(&fi),
-                                };
-                                file_section(ui, f, &sec, &view, focus, &mut clicks);
+            let Review {
+                files,
+                collapsed,
+                full,
+                insight,
+                prior,
+                linked,
+                cfg,
+                notes,
+                ..
+            } = &mut self.r;
+            let focus = &mut self.focus;
+            let expanded_notes = &self.expanded_notes;
+            let hidden_hunk_notes = &self.hidden_hunk_notes;
+            let hidden_file_notes = &self.hidden_file_notes;
+            let expanded_gaps = &self.expanded_gaps;
+
+            ui.add_space(28.0);
+            ui.horizontal(|ui| {
+                ui.add_space(left_pad);
+                ui.allocate_ui_with_layout(
+                    vec2(max_col, 0.0),
+                    egui::Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (fi, f) in files.iter_mut().enumerate() {
+                            if fi > 0 {
+                                ui.add_space(42.0);
                             }
-                            ui.add_space(56.0);
-                        },
-                    );
-                });
+                            let sec = FileSection {
+                                fi,
+                                collapsed: collapsed.contains(&fi),
+                                selected: view.sel.map(|p| p.0) == Some(fi),
+                                gaps: full.get(&fi),
+                                expanded_gaps,
+                                insight: insight.get(fi),
+                                prior,
+                                linked,
+                                notes,
+                                reasons: &cfg.reasons,
+                                expanded_notes,
+                                hidden_hunk_notes,
+                                file_note_hidden: hidden_file_notes.contains(&fi),
+                            };
+                            file_section(ui, f, &sec, &view, focus, &mut clicks, &mut ruler_marks);
+                        }
+                        ui.add_space(56.0);
+                    },
+                );
             });
+            (content_top, ruler_marks)
+        });
 
         if show_ruler {
-            let ruler_rect =
-                Rect::from_min_max(pos2(scroll_rect.right(), full_area.top()), full_area.max);
-            let match_set: HashSet<(usize, usize)> =
-                search_matches.iter().map(|&(fi, hi, _)| (fi, hi)).collect();
-            if let Some(target) = diff_overview_ruler(
+            let (content_top, ruler_marks) = scroll_out.inner;
+            let ruler_rect = Rect::from_min_max(
+                pos2(scroll_rect.right(), scroll_out.inner_rect.top()),
+                pos2(full_area.right(), scroll_out.inner_rect.bottom()),
+            );
+            let content_h = scroll_out.content_size.y.max(1.0);
+            let viewport_h = scroll_out.inner_rect.height().max(1.0);
+            let scroll_y = scroll_out.state.clamped_offset().y;
+            if let Some(target_y) = diff_overview_ruler(
                 ui,
                 ruler_rect,
-                &self.r.files,
-                &self.r.collapsed,
-                &match_set,
+                content_top,
+                content_h,
+                viewport_h,
+                scroll_y,
+                &ruler_marks,
                 pal,
             ) {
-                clicks.ruler_jump = Some(target);
+                clicks.ruler_scroll = Some(target_y);
             }
         }
 
@@ -480,12 +499,9 @@ impl App {
             }
             super::code::clear_galley_cache(ctx);
         }
-        if let Some((fi, hi)) = c.ruler_jump {
-            if self.r.collapsed.remove(&fi) {
-                self.r.touch_view();
-            }
-            self.r.select_quietly(fi, hi);
-            self.focus.scroll_to_sel = true;
+        if let Some(y) = c.ruler_scroll {
+            self.ruler_scroll_y = Some(y);
+            ctx.request_repaint();
         }
         if let Some(fi) = c.fold {
             self.r.toggle_fold(fi);
@@ -551,6 +567,7 @@ fn file_section(
     view: &View,
     focus: &mut Focus,
     clicks: &mut Clicks,
+    ruler_marks: &mut Vec<RulerMark>,
 ) {
     let pal = view.pal;
     let fi = sec.fi;
@@ -639,6 +656,34 @@ fn file_section(
                 .color(pal.faint),
             );
         });
+        let y0 = head_resp.rect.top();
+        let y1 = ui.cursor().top().max(head_resp.rect.bottom());
+        let stats = f.line_stats();
+        if stats.removed > 0 {
+            ruler_marks.push(RulerMark {
+                y0,
+                y1,
+                kind: MarkKind::Del,
+            });
+        }
+        if stats.added > 0 {
+            ruler_marks.push(RulerMark {
+                y0,
+                y1,
+                kind: MarkKind::Add,
+            });
+        }
+        let has_acc =
+            f.hunks.iter().enumerate().any(|(hi, h)| {
+                !h.comments.is_empty() || view.search_by_hunk.contains_key(&(fi, hi))
+            });
+        if has_acc {
+            ruler_marks.push(RulerMark {
+                y0,
+                y1,
+                kind: MarkKind::Accent,
+            });
+        }
         return;
     }
 
@@ -650,7 +695,7 @@ fn file_section(
             0.0
         };
     ui.add_space(16.0);
-    file_hunks(ui, f, sec, view, pinned_file_h, focus, clicks);
+    file_hunks(ui, f, sec, view, pinned_file_h, focus, clicks, ruler_marks);
     let sec_bottom = ui.cursor().top();
 
     // Pin the file heading (and its whole-file note composer when active) cleanly
@@ -941,6 +986,7 @@ fn file_note(
         .rect
 }
 
+#[allow(clippy::too_many_arguments)]
 fn file_hunks(
     ui: &mut egui::Ui,
     f: &mut FileDiff,
@@ -949,6 +995,7 @@ fn file_hunks(
     file_head_h: f32,
     focus: &mut Focus,
     clicks: &mut Clicks,
+    ruler_marks: &mut Vec<RulerMark>,
 ) {
     let fi = sec.fi;
     // Hunk headers stick directly below the pinned file header.
@@ -1040,6 +1087,7 @@ fn file_hunks(
         reasons: sec.reasons,
         id_salt: (fi, 0),
         search_query: view.search_query,
+        search_lines: &[],
         active_match: None,
         scroll_to_match: false,
     };
@@ -1092,6 +1140,10 @@ fn file_hunks(
         } else {
             None
         };
+        let search_lines = view
+            .search_by_hunk
+            .get(&(fi, hi))
+            .map_or(&[][..], Vec::as_slice);
         let ctx = HunkCtx {
             notes: sec.hunk_notes(hi, view.pal),
             notes_expanded: sec.expanded_notes.contains(&(fi, hi)),
@@ -1106,11 +1158,13 @@ fn file_hunks(
             focus_comment,
             id_salt: (fi, hi),
             hscroll_cmd: selected.then_some(view.hscroll_cmd).flatten(),
+            search_lines,
             active_match: hunk_active_match,
             scroll_to_match: view.scroll_to_match && hunk_active_match.is_some(),
             ..base_ctx.clone()
         };
         let out = hunk_ui(ui, h, ctx.clone());
+        ruler_marks.extend(out.ruler_marks);
         // Pin the hunk header (and its note composer when open) right below the
         // sticky file header while its code scrolls under it.
         if out.head.top() < pin + 8.0 && out.rect.bottom() > pin {
@@ -1302,60 +1356,84 @@ fn collect_search_matches(files: &[FileDiff], query: &str) -> Vec<(usize, usize,
     out
 }
 
+/// Map a content-space vertical span `[y0, y1]` (screen coords relative to
+/// `content_top`) onto the overview ruler's `[ruler_top, ruler_top + ruler_h]`,
+/// enforcing a minimum visible tick height `min_h`.
+fn map_mark_to_ruler(
+    y0: f32,
+    y1: f32,
+    content_top: f32,
+    scale_h: f32,
+    ruler_top: f32,
+    ruler_h: f32,
+    min_h: f32,
+) -> (f32, f32) {
+    let scale_h = scale_h.max(1.0);
+    let rel0 = (y0 - content_top).clamp(0.0, scale_h);
+    let rel1 = (y1 - content_top).clamp(rel0, scale_h);
+    let mut top = ruler_top + (rel0 / scale_h) * ruler_h;
+    let mut bot = ruler_top + (rel1 / scale_h) * ruler_h;
+    let min_h = min_h.min(ruler_h);
+    if bot - top < min_h {
+        let mid = (top + bot) * 0.5;
+        top = (mid - min_h * 0.5).max(ruler_top);
+        bot = (top + min_h).min(ruler_top + ruler_h);
+        top = (bot - min_h).max(ruler_top);
+    }
+    (top, bot)
+}
+
+/// Target vertical scroll offset when clicking or dragging the overview ruler at
+/// `pointer_y`. Returns `None` when the diff already fits inside the viewport.
+fn ruler_click_scroll_y(
+    pointer_y: f32,
+    ruler_top: f32,
+    ruler_h: f32,
+    content_h: f32,
+    viewport_h: f32,
+) -> Option<f32> {
+    let max_scroll = content_h - viewport_h;
+    if max_scroll <= 1.0 || ruler_h <= 0.0 {
+        return None;
+    }
+    let frac = ((pointer_y - ruler_top) / ruler_h).clamp(0.0, 1.0);
+    let doc_y = frac * content_h;
+    Some((doc_y - viewport_h * 0.5).clamp(0.0, max_scroll))
+}
+
 /// Slim vertical diff overview ruler on the right edge of the diff canvas:
-/// green/red ticks for changes, amber ticks for comments or search matches.
-/// Clicking jumps straight to that hunk.
+/// red/green ticks aligned 1:1 with the rendered deleted/added lines, amber ticks
+/// for comments and search matches, and a viewport frame when scrollable.
+#[allow(clippy::too_many_arguments)]
 fn diff_overview_ruler(
     ui: &mut egui::Ui,
     rect: Rect,
-    files: &[FileDiff],
-    collapsed: &HashSet<usize>,
-    search_hunks: &HashSet<(usize, usize)>,
+    content_top: f32,
+    content_h: f32,
+    viewport_h: f32,
+    scroll_y: f32,
+    marks: &[RulerMark],
     pal: &Palette,
-) -> Option<(usize, usize)> {
-    if rect.height() < 24.0 || files.is_empty() {
+) -> Option<f32> {
+    if rect.height() < 24.0 {
         return None;
     }
-    let resp = ui
-        .interact(
-            rect,
-            ui.make_persistent_id("diff_overview_ruler"),
-            Sense::click(),
-        )
-        .on_hover_text("Diff overview · Click to jump")
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-
-    // Build weighted spans per hunk so ticks match relative vertical position.
-    let mut total_w = 0usize;
-    let mut spans: Vec<(usize, usize, usize, usize, bool, bool, bool)> = Vec::new();
-    for (fi, f) in files.iter().enumerate() {
-        if collapsed.contains(&fi) {
-            let start = total_w;
-            total_w += 3;
-            if !f.hunks.is_empty() {
-                let has_add = f.line_stats().added > 0;
-                let has_del = f.line_stats().removed > 0;
-                let has_mark = f
-                    .hunks
-                    .iter()
-                    .enumerate()
-                    .any(|(hi, h)| !h.comments.is_empty() || search_hunks.contains(&(fi, hi)));
-                spans.push((fi, 0, start, total_w, has_add, has_del, has_mark));
-            }
-            continue;
-        }
-        for (hi, h) in f.hunks.iter().enumerate() {
-            let start = total_w;
-            let weight = h.lines.len().max(2);
-            total_w += weight;
-            let has_add = h.lines.iter().any(|l| l.kind == Kind::Add);
-            let has_del = h.lines.iter().any(|l| l.kind == Kind::Del);
-            let has_mark = !h.comments.is_empty() || search_hunks.contains(&(fi, hi));
-            spans.push((fi, hi, start, total_w, has_add, has_del, has_mark));
-        }
-    }
-    if total_w == 0 {
-        return None;
+    let scrollable = content_h > viewport_h + 1.0;
+    let mut resp = ui.interact(
+        rect,
+        ui.make_persistent_id("diff_overview_ruler"),
+        if scrollable {
+            Sense::click_and_drag()
+        } else {
+            Sense::hover()
+        },
+    );
+    if scrollable {
+        resp = resp
+            .on_hover_text("Diff overview · Click or drag to scroll")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+    } else {
+        resp = resp.on_hover_text("Diff overview");
     }
 
     let p = ui.painter();
@@ -1364,42 +1442,114 @@ fn diff_overview_ruler(
         rect.y_range(),
         Stroke::new(1.0, pal.border_soft),
     );
+
+    // When the diff fits inside the viewport, scale against viewport_h so every
+    // tick lines up horizontally with its exact line on the canvas.
+    let scale_h = content_h.max(viewport_h).max(1.0);
     let h = rect.height();
-    for &(fi, hi, start, end, has_add, has_del, has_mark) in &spans {
-        let _ = (fi, hi);
-        let y0 = rect.top() + (start as f32 / total_w as f32) * h;
-        let y1 = (rect.top() + (end as f32 / total_w as f32) * h).max(y0 + 2.0);
-        if has_del {
-            let r = Rect::from_min_max(pos2(rect.left() + 2.0, y0), pos2(rect.left() + 6.0, y1));
-            p.rect_filled(r, 1.0, pal.red);
+
+    if scrollable {
+        let (vy0, vy1) = map_mark_to_ruler(
+            content_top + scroll_y,
+            content_top + scroll_y + viewport_h,
+            content_top,
+            scale_h,
+            rect.top(),
+            h,
+            12.0,
+        );
+        let view_rect = Rect::from_min_max(pos2(rect.left() + 1.0, vy0), pos2(rect.right(), vy1));
+        p.rect_filled(view_rect, 2.0, pal.text.gamma_multiply(0.08));
+        p.rect_stroke(
+            view_rect,
+            2.0,
+            Stroke::new(1.0, pal.faint.gamma_multiply(0.35)),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    // Paint deletions (left lane) and additions (right lane) first, then accents
+    // on top so comments and search matches stay visible over change ticks.
+    for mark in marks {
+        match mark.kind {
+            MarkKind::Del => {
+                let (y0, y1) =
+                    map_mark_to_ruler(mark.y0, mark.y1, content_top, scale_h, rect.top(), h, 2.0);
+                let r =
+                    Rect::from_min_max(pos2(rect.left() + 2.0, y0), pos2(rect.left() + 6.5, y1));
+                p.rect_filled(r, 1.0, pal.red);
+            }
+            MarkKind::Add => {
+                let (y0, y1) =
+                    map_mark_to_ruler(mark.y0, mark.y1, content_top, scale_h, rect.top(), h, 2.0);
+                let r =
+                    Rect::from_min_max(pos2(rect.left() + 7.5, y0), pos2(rect.left() + 12.0, y1));
+                p.rect_filled(r, 1.0, pal.green);
+            }
+            MarkKind::Accent => {}
         }
-        if has_add {
-            let r = Rect::from_min_max(pos2(rect.left() + 7.0, y0), pos2(rect.left() + 11.0, y1));
-            p.rect_filled(r, 1.0, pal.green);
-        }
-        if has_mark {
-            let ym = (y0 + y1) * 0.5;
-            p.rect_filled(
-                Rect::from_min_max(
-                    pos2(rect.left() + 2.0, ym - 1.5),
-                    pos2(rect.right() - 2.0, ym + 1.5),
-                ),
-                1.0,
-                pal.amber,
-            );
+    }
+    for mark in marks {
+        if mark.kind == MarkKind::Accent {
+            let (y0, y1) =
+                map_mark_to_ruler(mark.y0, mark.y1, content_top, scale_h, rect.top(), h, 2.5);
+            let r = Rect::from_min_max(pos2(rect.left() + 2.0, y0), pos2(rect.right() - 2.0, y1));
+            p.rect_filled(r, 1.0, pal.amber);
         }
     }
 
-    if resp.clicked()
+    if scrollable
+        && (resp.clicked() || resp.dragged())
         && let Some(pos) = resp.interact_pointer_pos()
     {
-        let frac = ((pos.y - rect.top()) / h).clamp(0.0, 1.0);
-        let target_w = (frac * total_w as f32) as usize;
-        let hit = spans
-            .iter()
-            .find(|&&(_, _, s, e, ..)| target_w >= s && target_w < e)
-            .or_else(|| spans.last());
-        return hit.map(|&(fi, hi, ..)| (fi, hi));
+        return ruler_click_scroll_y(pos.y, rect.top(), h, content_h, viewport_h);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{map_mark_to_ruler, ruler_click_scroll_y};
+
+    #[test]
+    fn small_diff_maps_one_to_one_with_canvas() {
+        // Content fits inside an 800px viewport starting at y = 50:
+        // scale_h = max(300, 800) = 800, so a line at screen y = 200..220
+        // lands at ruler y = 200..220 without being stretched.
+        let (y0, y1) = map_mark_to_ruler(200.0, 220.0, 50.0, 800.0, 50.0, 800.0, 2.0);
+        assert!((y0 - 200.0).abs() < 1e-3);
+        assert!((y1 - 220.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn tall_diff_maps_proportionally_and_enforces_min_height() {
+        // 4000px content in an 800px ruler (top = 100); a 2px-tall mark at the middle
+        // scales to 0.4px, which is expanded to min_h = 2.0 centered around 500.
+        let (y0, y1) = map_mark_to_ruler(2000.0, 2002.0, 0.0, 4000.0, 100.0, 800.0, 2.0);
+        assert!((y1 - y0 - 2.0).abs() < 1e-3);
+        assert!((y0 - 499.2).abs() < 0.2);
+
+        // A mark at the very bottom stays clamped inside the ruler.
+        let (b0, b1) = map_mark_to_ruler(3999.0, 4000.0, 0.0, 4000.0, 100.0, 800.0, 2.0);
+        assert!((b1 - 900.0).abs() < 1e-3);
+        assert!((b0 - 898.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ruler_click_centers_clicked_position_and_clamps() {
+        // Not scrollable -> None.
+        assert_eq!(ruler_click_scroll_y(250.0, 50.0, 800.0, 400.0, 800.0), None);
+        // Middle of ruler on a 2000px doc in an 800px viewport -> doc_y = 1000, scroll = 600.
+        let mid = ruler_click_scroll_y(450.0, 50.0, 800.0, 2000.0, 800.0).unwrap();
+        assert!((mid - 600.0).abs() < 1e-3);
+        // Top clamps to 0, bottom clamps to max_scroll (1200).
+        assert_eq!(
+            ruler_click_scroll_y(50.0, 50.0, 800.0, 2000.0, 800.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            ruler_click_scroll_y(850.0, 50.0, 800.0, 2000.0, 800.0),
+            Some(1200.0)
+        );
+    }
 }

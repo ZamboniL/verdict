@@ -444,13 +444,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             path,
             review,
         }) => {
-            let opts = review.into_opts(
-                flag,
-                Input::Pair { left, right, name },
-                path,
-                None,
-                false,
-            );
+            let opts = review.into_opts(flag, Input::Pair { left, right, name }, path, None, false);
             run_manual(&[], opts)
         }
         Some(Command::Jj { rev, path, review }) => {
@@ -584,14 +578,29 @@ mod cli_tests {
     #[test]
     fn rejects_invalid_flag_combinations() {
         // Global UI conflicts hold across top-level and subcommand positions.
-        assert!(Cli::try_parse_from(["verdict", "--gui", "show", "--tui"]).unwrap().validate().is_err());
+        assert!(
+            Cli::try_parse_from(["verdict", "--gui", "show", "--tui"])
+                .unwrap()
+                .validate()
+                .is_err()
+        );
         assert!(Cli::try_parse_from(["verdict", "--gui", "--ui=tui"]).is_err());
         let c = Cli::try_parse_from(["verdict", "show", "--ui", "auto"]).unwrap();
         assert_eq!(c.ui.choice(), Some(ui::Choice::Auto));
 
         // Worktree-only flags don't combine with subcommands or --staged.
-        assert!(Cli::try_parse_from(["verdict", "--staged", "show"]).unwrap().validate().is_err());
-        assert!(Cli::try_parse_from(["verdict", "--watch", "show"]).unwrap().validate().is_err());
+        assert!(
+            Cli::try_parse_from(["verdict", "--staged", "show"])
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["verdict", "--watch", "show"])
+                .unwrap()
+                .validate()
+                .is_err()
+        );
         assert!(Cli::try_parse_from(["verdict", "show", "--watch"]).is_err());
         assert!(Cli::try_parse_from(["verdict", "pr", "42", "--session", "abc"]).is_err());
         assert!(Cli::try_parse_from(["verdict", "--staged", "--session", "abc"]).is_err());
@@ -600,7 +609,9 @@ mod cli_tests {
         // Note / notes / setup conflicts.
         assert!(Cli::try_parse_from(["verdict", "note", "--stdin", "a.rs", "hi"]).is_err());
         assert!(Cli::try_parse_from(["verdict", "note", "--summary", "--file", "hi"]).is_err());
-        assert!(Cli::try_parse_from(["verdict", "note", "--hunk", "1", "--old", "a.rs", "hi"]).is_err());
+        assert!(
+            Cli::try_parse_from(["verdict", "note", "--hunk", "1", "--old", "a.rs", "hi"]).is_err()
+        );
         assert!(Cli::try_parse_from(["verdict", "notes", "--reviewer", "clear"]).is_err());
         assert!(Cli::try_parse_from(["verdict", "setup", "--remove", "--no-skill"]).is_err());
     }

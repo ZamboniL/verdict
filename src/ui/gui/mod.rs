@@ -159,6 +159,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 hscroll_cmd: None,
                 expanded_gaps: HashMap::new(),
                 search: SearchState::default(),
+                ruler_scroll_y: None,
             }))
         }),
     )
@@ -212,6 +213,8 @@ struct App {
     expanded_gaps: HashMap<(usize, usize), ExpandedGap>,
     /// In-diff search (`Ctrl+F`).
     search: SearchState,
+    /// One-shot vertical scroll offset requested by clicking/dragging the overview ruler.
+    ruler_scroll_y: Option<f32>,
 }
 
 /// Text boxes to focus and scrolling to do on the next frame, asked for by a key or
@@ -766,6 +769,7 @@ mod tests {
             hscroll_cmd: None,
             expanded_gaps: HashMap::new(),
             search: SearchState::default(),
+            ruler_scroll_y: None,
         };
         let ctx = egui::Context::default();
         let press = |app: &mut App| {

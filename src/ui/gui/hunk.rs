@@ -3,7 +3,7 @@
 //! single-line collapsible context strip, and a single crisp code surface with
 //! an integrated left decision edge and attached note composer.
 
-use super::code::{HScrollCmd, paint_hscroll_fades, rows_ui};
+use super::code::{HScrollCmd, RulerMark, paint_hscroll_fades, rows_ui};
 use super::icons::{self, Icon};
 use super::theme::{Palette, mono_light, mono_medium, sans_semibold};
 use super::widgets::{
@@ -67,6 +67,8 @@ pub(super) struct HunkCtx<'a> {
     pub id_salt: (usize, usize),
     /// Active case-insensitive in-diff search query, if any.
     pub search_query: Option<&'a str>,
+    /// Sorted line indices within this hunk that match `search_query`.
+    pub search_lines: &'a [usize],
     /// Line index in this hunk of the currently focused search match, if any.
     pub active_match: Option<usize>,
     /// Scroll `active_match` into view on this frame.
@@ -103,6 +105,8 @@ pub(super) struct HunkOut {
     pub remove_comment: Option<usize>,
     /// Dragged or double-clicked the split-view divider to a new left-pane ratio.
     pub split_ratio: Option<f32>,
+    /// Exact vertical spans of changed/accented rows for the overview ruler.
+    pub ruler_marks: Vec<RulerMark>,
 }
 
 /// Actions from a pinned sticky hunk header (and its sticky note composer).
@@ -135,6 +139,7 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
         line_click: None,
         remove_comment: None,
         split_ratio: None,
+        ruler_marks: Vec::new(),
     };
 
     let inner = ui.scope(|ui| {
@@ -479,6 +484,7 @@ fn hunk_rows(ui: &mut egui::Ui, h: &mut Hunk, c: &HunkCtx, out: &mut HunkOut) {
         out.clicked |= rows_out.clicked;
         out.line_click = out.line_click.or(rows_out.line);
         out.split_ratio = out.split_ratio.or(rows_out.split_ratio);
+        out.ruler_marks.extend(rows_out.ruler_marks);
         start = r + 1;
         for ci in ends {
             if comment_ui(ui, h, ci, c) {

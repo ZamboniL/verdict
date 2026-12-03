@@ -288,6 +288,94 @@ pub(super) fn paint_hscroll_fades(
     }
 }
 
+/// Kind of tick painted on the vertical diff overview ruler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MarkKind {
+    Del,
+    Add,
+    /// Commented lines or in-diff search matches.
+    Accent,
+}
+
+/// Exact vertical span (in screen coordinates during the scroll pass) of a diff
+/// change or accent mark, collected during layout so the overview ruler aligns
+/// with the rendered diff.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct RulerMark {
+    pub y0: f32,
+    pub y1: f32,
+    pub kind: MarkKind,
+}
+
+/// Collect contiguous vertical spans of deleted, added, and accented (commented
+/// or search-matched) rows for the diff overview ruler.
+fn collect_row_marks(
+    block_top: f32,
+    lines: &[DLine],
+    rows: &[diff::Pair],
+    layout: &RowLayout,
+    split: bool,
+    commented: &[bool],
+    search_lines: &[usize],
+) -> Vec<RulerMark> {
+    let mut out = Vec::new();
+    let mut del_run: Option<(f32, f32)> = None;
+    let mut add_run: Option<(f32, f32)> = None;
+    let mut acc_run: Option<(f32, f32)> = None;
+
+    let push_run = |run: &mut Option<(f32, f32)>, kind: MarkKind, out: &mut Vec<RulerMark>| {
+        if let Some((y0, y1)) = run.take() {
+            out.push(RulerMark { y0, y1, kind });
+        }
+    };
+    let extend_or_push = |run: &mut Option<(f32, f32)>,
+                          active: bool,
+                          y0: f32,
+                          y1: f32,
+                          kind: MarkKind,
+                          out: &mut Vec<RulerMark>| {
+        if active {
+            match run {
+                Some((_, end)) if (y0 - *end).abs() < 0.5 => *end = y1,
+                _ => {
+                    push_run(run, kind, out);
+                    *run = Some((y0, y1));
+                }
+            }
+        } else {
+            push_run(run, kind, out);
+        }
+    };
+
+    for (r, &(left, right)) in rows.iter().enumerate() {
+        let y0 = block_top + layout.row_top(r);
+        let y1 = y0 + layout.row_height(r);
+        let (has_del, has_add) = if split {
+            (
+                left.is_some_and(|i| lines[i].kind == Kind::Del),
+                right.is_some_and(|i| lines[i].kind == Kind::Add),
+            )
+        } else {
+            (
+                left.is_some_and(|i| lines[i].kind == Kind::Del),
+                left.is_some_and(|i| lines[i].kind == Kind::Add),
+            )
+        };
+        let has_acc = [left, right].into_iter().flatten().any(|i| {
+            commented.get(i).copied().unwrap_or(false) || search_lines.binary_search(&i).is_ok()
+        });
+
+        extend_or_push(&mut del_run, has_del, y0, y1, MarkKind::Del, &mut out);
+        extend_or_push(&mut add_run, has_add, y0, y1, MarkKind::Add, &mut out);
+        extend_or_push(&mut acc_run, has_acc, y0, y1, MarkKind::Accent, &mut out);
+    }
+
+    push_run(&mut del_run, MarkKind::Del, &mut out);
+    push_run(&mut add_run, MarkKind::Add, &mut out);
+    push_run(&mut acc_run, MarkKind::Accent, &mut out);
+    out
+}
+
 /// What a block of rows reports back.
 #[derive(Default)]
 pub(super) struct RowsOut {
@@ -297,6 +385,8 @@ pub(super) struct RowsOut {
     pub line: Option<(usize, bool)>,
     /// Dragged or double-clicked the split-view divider to a new left-pane ratio.
     pub split_ratio: Option<f32>,
+    /// Exact vertical spans of changed/accented rows for the overview ruler.
+    pub ruler_marks: Vec<RulerMark>,
 }
 
 /// Some rows of a hunk: `rows` index into `lines`, the same line twice in the unified
@@ -609,6 +699,17 @@ fn diff_lines(
         && !gutter_range.contains(pos.x)
     {
         out.clicked = true;
+    }
+    if !c.gap {
+        out.ruler_marks = collect_row_marks(
+            rect.top(),
+            lines,
+            rows,
+            &layout,
+            false,
+            commented,
+            c.search_lines,
+        );
     }
     out
 }
@@ -1162,6 +1263,19 @@ fn split_lines(
 
     let mut out = RowsOut {
         split_ratio,
+        ruler_marks: if !c.gap {
+            collect_row_marks(
+                block_rect.top(),
+                lines,
+                pairs,
+                &layout,
+                true,
+                commented,
+                c.search_lines,
+            )
+        } else {
+            Vec::new()
+        },
         ..Default::default()
     };
     if divider_active {
@@ -1831,6 +1945,77 @@ mod tests {
         assert_eq!(
             super::drag_row_in_segment(300.0, 200.0, 260.0, &layout, 3, (false, true)),
             Some(2)
+        );
+    }
+
+    #[test]
+    fn collect_row_marks_merges_runs_and_skips_context() {
+        let lines = vec![
+            DLine::new(Kind::Ctx, Some(1), Some(1), "ctx".into()),
+            DLine::new(Kind::Del, Some(2), None, "old1".into()),
+            DLine::new(Kind::Del, Some(3), None, "old2".into()),
+            DLine::new(Kind::Add, None, Some(2), "new1".into()),
+            DLine::new(Kind::Ctx, Some(4), Some(3), "ctx2".into()),
+        ];
+        let layout = RowLayout::Uniform(20.0);
+
+        // Unified: rows 1..3 are Del (y = 120..160), row 3 is Add (y = 160..180),
+        // context rows 0 and 4 emit nothing; line 3 has a search match -> Accent.
+        let unified_rows: Vec<_> = (0..lines.len()).map(|i| (Some(i), Some(i))).collect();
+        let marks = super::collect_row_marks(
+            100.0,
+            &lines,
+            &unified_rows,
+            &layout,
+            false,
+            &[false; 5],
+            &[3],
+        );
+        assert_eq!(
+            marks,
+            vec![
+                super::RulerMark {
+                    y0: 120.0,
+                    y1: 160.0,
+                    kind: super::MarkKind::Del,
+                },
+                super::RulerMark {
+                    y0: 160.0,
+                    y1: 180.0,
+                    kind: super::MarkKind::Add,
+                },
+                super::RulerMark {
+                    y0: 160.0,
+                    y1: 180.0,
+                    kind: super::MarkKind::Accent,
+                },
+            ]
+        );
+
+        // Split: row 0 = ctx, row 1 = (Del 1, Add 3), row 2 = (Del 2, None), row 3 = ctx.
+        // Del spans rows 1..3 (120..160), Add spans row 1..2 (120..140).
+        let split_rows = vec![
+            (Some(0), Some(0)),
+            (Some(1), Some(3)),
+            (Some(2), None),
+            (Some(4), Some(4)),
+        ];
+        let marks =
+            super::collect_row_marks(100.0, &lines, &split_rows, &layout, true, &[false; 5], &[]);
+        assert_eq!(
+            marks,
+            vec![
+                super::RulerMark {
+                    y0: 120.0,
+                    y1: 140.0,
+                    kind: super::MarkKind::Add,
+                },
+                super::RulerMark {
+                    y0: 120.0,
+                    y1: 160.0,
+                    kind: super::MarkKind::Del,
+                },
+            ]
         );
     }
 }
