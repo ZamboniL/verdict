@@ -561,6 +561,15 @@ impl App {
             },
             Command::ToggleSplit => self.r.toggle_split(),
             Command::ToggleWrap => self.wrap = !self.wrap,
+            Command::ToggleSyncScroll => {
+                self.sync_scroll = !self.sync_scroll;
+                self.notice = Some(if self.sync_scroll {
+                    "Horizontal scroll sync enabled for split view.".into()
+                } else {
+                    "Horizontal scroll sync disabled.".into()
+                });
+            }
+            Command::ToggleTheme => self.toggle_theme(ctx),
             Command::ToggleWhitespace => {
                 self.r.toggle_ignore_ws();
                 self.expanded_gaps.clear();
@@ -688,6 +697,11 @@ impl App {
                 });
             }
             Command::Submit => self.submit(ctx),
+            Command::SkipReview => {
+                self.drafts.discard();
+                self.done = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Command::ToggleCommit => {
                 if self.r.toggle_commit() == crate::review::Effect::ReadOnly {
                     self.notice =

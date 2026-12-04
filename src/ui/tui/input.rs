@@ -130,7 +130,10 @@ impl App {
                 }
             }
             Command::ToggleSplit => self.r.toggle_split(),
-            Command::ToggleWrap => {}
+            Command::ToggleWrap
+            | Command::ToggleSyncScroll
+            | Command::ToggleTheme
+            | Command::SkipReview => {}
             Command::ToggleWhitespace => self.r.toggle_ignore_ws(),
             Command::ResizeSplit { wider_left } => {
                 if self.r.split {

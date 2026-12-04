@@ -10,8 +10,6 @@ pub(super) enum Icon {
     Bubble,
     /// A speech bubble with dots: what the agent said.
     Message,
-    /// Play-and-bar: skip the review.
-    Skip,
     Trash,
     /// Read-only: you look, nothing changes.
     Eye,
@@ -24,10 +22,8 @@ pub(super) enum Icon {
     Lines,
     /// A circular arrow: what you said last time.
     Again,
-    /// Switch to the light palette.
-    Sun,
-    /// Switch to the dark palette.
-    Moon,
+    /// A checkmark: approve.
+    Check,
 }
 
 /// Draw `icon` centered at `c`, in `color`.
@@ -62,10 +58,6 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
             for x in [-2.75, 0.0, 2.75] {
                 p.circle_filled(at(x, -1.25), 0.9, color);
             }
-        }
-        Icon::Skip => {
-            closed(&[(-4.5, -4.5), (2.0, 0.0), (-4.5, 4.5)]);
-            line(&[(4.5, -4.5), (4.5, 4.5)]);
         }
         Icon::Trash => {
             line(&[(-5.5, -3.5), (5.5, -3.5)]);
@@ -113,36 +105,8 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
             let (ex, ey) = arc[arc.len() - 1];
             line(&[(ex - 3.0, ey - 0.5), (ex, ey), (ex + 0.5, ey - 3.0)]);
         }
-        Icon::Sun => {
-            p.circle_stroke(c, 2.8, s);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                let (ca, sa) = (a.cos(), a.sin());
-                line(&[(ca * 4.5, sa * 4.5), (ca * 6.2, sa * 6.2)]);
-            }
-        }
-        Icon::Moon => {
-            // A crescent: the part of a disc a second, offset disc doesn't cover.
-            // The outline runs along the outer circle's uncovered side, then back
-            // along the inner circle's edge between the two points they cross.
-            use std::f32::consts::{PI, TAU};
-            let (big, small, (dx, dy)) = (5.6_f32, 4.6_f32, (3.0_f32, -2.6_f32));
-            let d = dx.hypot(dy);
-            let toward = dy.atan2(dx);
-            let a = (d * d + big * big - small * small) / (2.0 * d);
-            let outer_half = (a / big).acos();
-            let inner_half = ((d - a) / small).acos();
-            let mut pts: Vec<(f32, f32)> = (0..=24)
-                .map(|i| {
-                    let t = toward + outer_half + (TAU - 2.0 * outer_half) * i as f32 / 24.0;
-                    (big * t.cos(), big * t.sin())
-                })
-                .collect();
-            pts.extend((1..16).map(|i| {
-                let t = toward + PI + inner_half - 2.0 * inner_half * i as f32 / 16.0;
-                (dx + small * t.cos(), dy + small * t.sin())
-            }));
-            closed(&pts);
+        Icon::Check => {
+            line(&[(-4.2, 0.3), (-1.2, 3.3), (4.3, -3.2)]);
         }
     }
 }

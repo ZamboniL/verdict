@@ -42,7 +42,6 @@ struct Clicks {
     split_ratio: Option<f32>,
     expand_gap: Option<(usize, usize, ExpandDir)>,
     ruler_scroll: Option<f32>,
-    open_editor: Option<(usize, usize)>,
 }
 
 impl Clicks {
@@ -646,12 +645,6 @@ impl App {
             self.split_ratio_dirty = true;
             ctx.request_repaint();
         }
-        if let Some((fi, line)) = c.open_editor
-            && let Some(f) = self.r.files.get(fi)
-        {
-            let path = f.path.clone();
-            self.open_file_in_editor(&path, line);
-        }
         if self.split_ratio_dirty && !ctx.input(|i| i.pointer.any_down()) {
             self.split_ratio_dirty = false;
             if self.capture.is_none() {
@@ -871,17 +864,6 @@ fn file_header_row(
                 {
                     clicks.full = Some(fi);
                 }
-            }
-            if text_link(ui, "Open", pal.faint, pal.text)
-                .on_hover_text("Open file in external editor  (e / Ctrl+O)")
-                .clicked()
-            {
-                let line = f
-                    .hunks
-                    .first()
-                    .and_then(|h| crate::nav::first_change_line(&h.lines))
-                    .unwrap_or(1);
-                clicks.open_editor = Some((fi, line));
             }
             if let Some(mode) = f.file_mode
                 && sec.file_note_hidden

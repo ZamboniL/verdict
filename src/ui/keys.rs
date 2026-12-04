@@ -52,6 +52,8 @@ pub enum Command {
     ToggleFull,
     ToggleSplit,
     ToggleWrap,
+    ToggleSyncScroll,
+    ToggleTheme,
     ToggleWhitespace,
     /// Resize the split divider left or right (`<` / `>`).
     ResizeSplit {
@@ -119,6 +121,8 @@ pub enum Command {
     AskSubmit,
     /// Submit at once.
     Submit,
+    /// Close without applying anything and discard the saved draft (GUI).
+    SkipReview,
     Quit,
 }
 
@@ -566,6 +570,20 @@ pub const PALETTE: &[PaletteEntry] = {
         entry("View", "Toggle line wrapping", "W", Gui, C::ToggleWrap),
         entry(
             "View",
+            "Toggle sync horizontal scroll",
+            "",
+            Gui,
+            C::ToggleSyncScroll,
+        ),
+        entry(
+            "View",
+            "Toggle light / dark theme",
+            "",
+            Gui,
+            C::ToggleTheme,
+        ),
+        entry(
+            "View",
             "Toggle ignore whitespace changes",
             "b",
             Both,
@@ -630,6 +648,13 @@ pub const PALETTE: &[PaletteEntry] = {
             "Ctrl+S",
             Both,
             C::Submit,
+        ),
+        entry(
+            "Review",
+            "Skip & discard review",
+            "",
+            Gui,
+            C::SkipReview,
         ),
         entry(
             "Review",
@@ -743,6 +768,19 @@ mod tests {
         assert_eq!(hits[0].0.command, Command::ToggleWhitespace);
         let tree = filter_palette("tree", false);
         assert_eq!(tree[0].0.command, Command::ToggleFileTree);
+        assert_eq!(
+            filter_palette("theme", true)[0].0.command,
+            Command::ToggleTheme
+        );
+        assert!(filter_palette("theme", false).is_empty());
+        assert_eq!(
+            filter_palette("sync", true)[0].0.command,
+            Command::ToggleSyncScroll
+        );
+        assert_eq!(
+            filter_palette("skip", true)[0].0.command,
+            Command::SkipReview
+        );
     }
 
     #[test]

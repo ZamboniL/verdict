@@ -203,6 +203,8 @@ impl App {
                                     let row_w = ui.available_width();
                                     let (rect, row_resp) =
                                         ui.allocate_exact_size(vec2(row_w, 26.0), Sense::click());
+                                    let row_resp =
+                                        row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                     if is_sel {
                                         ui.painter().rect_filled(
                                             rect,
@@ -216,7 +218,11 @@ impl App {
                                         ui.painter().rect_filled(
                                             rect,
                                             CornerRadius::same(4),
-                                            pal.sidebar,
+                                            if pal.is_light {
+                                                pal.sidebar
+                                            } else {
+                                                pal.subtle
+                                            },
                                         );
                                     }
 
@@ -225,6 +231,7 @@ impl App {
                                             .max_rect(rect.shrink2(vec2(8.0, 0.0)))
                                             .layout(egui::Layout::left_to_right(Align::Center)),
                                     );
+                                    rui.style_mut().interaction.selectable_labels = false;
                                     rui.label(
                                         RichText::new(format!("{:<9}", entry.category))
                                             .font(mono_medium(10.5))
@@ -428,6 +435,8 @@ impl App {
                                     let row_w = ui.available_width();
                                     let (rect, row_resp) =
                                         ui.allocate_exact_size(vec2(row_w, 26.0), Sense::click());
+                                    let row_resp =
+                                        row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                     if is_sel {
                                         ui.painter().rect_filled(
                                             rect,
@@ -441,7 +450,11 @@ impl App {
                                         ui.painter().rect_filled(
                                             rect,
                                             CornerRadius::same(4),
-                                            pal.sidebar,
+                                            if pal.is_light {
+                                                pal.sidebar
+                                            } else {
+                                                pal.subtle
+                                            },
                                         );
                                     }
 
@@ -450,6 +463,7 @@ impl App {
                                             .max_rect(rect.shrink2(vec2(8.0, 0.0)))
                                             .layout(egui::Layout::left_to_right(Align::Center)),
                                     );
+                                    rui.style_mut().interaction.selectable_labels = false;
                                     match item {
                                         QuickItem::File {
                                             path,
@@ -779,6 +793,8 @@ impl App {
                                                     vec2(ui.available_width(), 38.0),
                                                     Sense::click(),
                                                 );
+                                                let resp = resp
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                                                 if is_sel {
                                                     ui.painter().rect_filled(
                                                         rect,
@@ -792,7 +808,11 @@ impl App {
                                                     ui.painter().rect_filled(
                                                         rect,
                                                         CornerRadius::same(4),
-                                                        pal.sidebar,
+                                                        if pal.is_light {
+                                                            pal.sidebar
+                                                        } else {
+                                                            pal.subtle
+                                                        },
                                                     );
                                                 }
                                                 let mut rui = ui.new_child(
@@ -800,6 +820,8 @@ impl App {
                                                         .max_rect(rect.shrink2(vec2(6.0, 3.0)))
                                                         .layout(egui::Layout::top_down(Align::Min)),
                                                 );
+                                                rui.style_mut().interaction.selectable_labels =
+                                                    false;
                                                 rui.spacing_mut().item_spacing.y = 1.0;
                                                 rui.horizontal(|ui| {
                                                     ui.label(
@@ -1064,6 +1086,7 @@ impl App {
                                         vec2(ui.available_width(), 24.0),
                                         Sense::click(),
                                     );
+                                    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                                     if is_sel {
                                         ui.painter().rect_filled(
                                             rect,
@@ -1073,12 +1096,23 @@ impl App {
                                         if up || down {
                                             r.scroll_to_me(None);
                                         }
+                                    } else if r.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            CornerRadius::same(4),
+                                            if pal.is_light {
+                                                pal.sidebar
+                                            } else {
+                                                pal.subtle
+                                            },
+                                        );
                                     }
                                     let mut rui = ui.new_child(
                                         egui::UiBuilder::new()
                                             .max_rect(rect.shrink2(vec2(8.0, 0.0)))
                                             .layout(egui::Layout::left_to_right(Align::Center)),
                                     );
+                                    rui.style_mut().interaction.selectable_labels = false;
                                     rui.label(highlighted_job(
                                         sym,
                                         pos,

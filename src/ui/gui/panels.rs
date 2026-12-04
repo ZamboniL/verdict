@@ -5,8 +5,7 @@
 
 use super::icons::{self, Icon};
 use super::theme::{
-    Palette, ThemeKind, mono_light, mono_medium, sans_light, sans_medium, sans_semibold,
-    serif_family,
+    Palette, mono_light, mono_medium, sans_light, sans_medium, sans_semibold, serif_family,
 };
 use super::widgets::{
     fit_end, fit_start, icon_button, line_stats, note_box, paint_progress_segments, pill,
@@ -42,8 +41,8 @@ impl App {
                 ui.add_space(self.frame.left_inset());
             }
 
-            // Right zone first: view controls + theme toggle + primary Send + window
-            // chrome. The left zone gets what they and the centered switcher leave.
+            // Right zone first: primary Send + window chrome. The left zone gets
+            // what they and the centered switcher leave.
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 if self.frame == chrome::Frame::Own {
@@ -71,28 +70,6 @@ impl App {
                     .clicked()
                 {
                     self.submit(ui.ctx());
-                }
-
-                let (theme_icon, theme_tip) = match self.theme {
-                    ThemeKind::Graphite => (Icon::Sun, "Switch to Stone Light theme"),
-                    ThemeKind::StoneLight => (Icon::Moon, "Switch to Graphite theme"),
-                };
-                if icon_button(ui, theme_icon, theme_tip, false, pal).clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.toggle_theme(&ctx);
-                }
-
-                if icon_button(
-                    ui,
-                    Icon::Skip,
-                    "Skip: close without changing anything, and forget this review",
-                    false,
-                    pal,
-                )
-                .clicked()
-                {
-                    self.drafts.discard();
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
 
                 // Left zone: Serif "Verdict" / repo (+ subtle read-only or warning pills)
@@ -361,58 +338,9 @@ impl App {
                         .on_hover_text(format!("Your feedback goes back to agent session {s}"));
                     }
 
-                    // Right: General note & rules, Commit after, ? keys
+                    // Right: General note & rules, Commit after
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
-
-                        let keys_open = self.drawer == Some(FooterDrawer::Keys);
-                        if toggle_button(ui, "?", None, keys_open, true, pal)
-                            .on_hover_text("Keyboard shortcuts  (?)")
-                            .clicked()
-                        {
-                            self.drawer = (!keys_open).then_some(FooterDrawer::Keys);
-                        }
-
-                        if toggle_button(ui, "Wrap", Some("W"), self.wrap, true, pal)
-                            .on_hover_text("Wrap long lines to fit the pane  (W)")
-                            .clicked()
-                        {
-                            self.wrap = !self.wrap;
-                        }
-
-                        if self.r.split
-                            && !self.wrap
-                            && toggle_button(ui, "Sync", None, self.sync_scroll, true, pal)
-                                .on_hover_text(
-                                    "Synchronize horizontal scroll across both panes and hunks of a file",
-                                )
-                                .clicked()
-                        {
-                            self.sync_scroll = !self.sync_scroll;
-                        }
-
-                        if toggle_button(
-                            ui,
-                            "Ignore ws",
-                            Some("b"),
-                            self.r.ignore_ws,
-                            true,
-                            pal,
-                        )
-                        .on_hover_text("Ignore whitespace-only changes  (b)")
-                        .clicked()
-                        {
-                            self.r.toggle_ignore_ws();
-                            self.expanded_gaps.clear();
-                            super::code::clear_galley_cache(ui.ctx());
-                        }
-
-                        if toggle_button(ui, "Split", Some("s"), self.r.split, true, pal)
-                            .on_hover_text("Toggle side-by-side split view  (s)")
-                            .clicked()
-                        {
-                            self.r.toggle_split();
-                        }
 
                         if !self.r.source.read_only() {
                             let mut commit = self.r.wants_commit();
@@ -776,8 +704,7 @@ impl App {
         );
 
         // Reserve bottom space for rail actions
-        let noise = self.r.noise_files();
-        let bottom_h = if noise > 0 { 74.0 } else { 42.0 };
+        let bottom_h = 42.0;
         let list_h = (ui.available_height() - bottom_h).max(80.0);
 
         let mut jump = None;
@@ -850,11 +777,10 @@ impl App {
                                     if bresp.hovered() {
                                         ui.painter().rect_filled(btn, 4, pal.green_bg);
                                     }
-                                    ui.painter().text(
+                                    icons::paint(
+                                        ui.painter(),
                                         btn.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        "✓",
-                                        mono_medium(11.0),
+                                        Icon::Check,
                                         if bresp.hovered() {
                                             pal.green
                                         } else {
@@ -1045,20 +971,6 @@ impl App {
             .clicked()
             {
                 self.r.approve_all_pending();
-            }
-            if noise > 0
-                && rail_action_button(ui, "Approve generated", "z", true, false, pal)
-                    .on_hover_text(format!(
-                        "Approve the {noise} lockfile(s) and generated file(s)"
-                    ))
-                    .clicked()
-            {
-                let n = self.r.approve_noise();
-                if n > 0 {
-                    self.notice = Some(format!(
-                        "Approved {n} hunk(s) of lockfiles and generated files."
-                    ));
-                }
             }
             let y = ui.cursor().bottom() - 4.0;
             ui.painter()
