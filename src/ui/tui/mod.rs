@@ -18,7 +18,6 @@ use crate::ui::{Mode, Outcome, hl_jobs, spawn_highlighter};
 use crossterm::event;
 use ratatui::layout::Rect;
 use ratatui::style::Color;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -57,60 +56,8 @@ struct Input {
     reason: Option<usize>,
 }
 
-/// State for the `Ctrl+P` / `@symbol` quick-open modal.
-struct QuickOpen {
-    query: String,
-    selected: usize,
-    items: Vec<crate::nav::QuickItem>,
-}
-
-use crate::nav::Peek;
-
-/// State for the `Ctrl+Shift+P` searchable Command Palette modal.
-struct CommandPalette {
-    query: String,
-    selected: usize,
-}
-
-/// In-diff search (`/` or `Ctrl+F`) state for the terminal interface.
-#[derive(Default)]
-struct TuiSearch {
-    query: String,
-    opts: crate::search::SearchOpts,
-    compiled: Option<crate::search::CompiledSearch>,
-    error: Option<String>,
-    matches: Vec<(usize, usize, usize)>,
-    current: usize,
-}
-
-impl TuiSearch {
-    fn recompute(&mut self, files: &[crate::diff::FileDiff]) {
-        match crate::search::CompiledSearch::compile(&self.query, self.opts) {
-            Ok(Some(c)) => {
-                self.matches = crate::search::collect_matches(files, &c);
-                self.compiled = Some(c);
-                self.error = None;
-                if self.matches.is_empty() {
-                    self.current = 0;
-                } else {
-                    self.current %= self.matches.len();
-                }
-            }
-            Ok(None) => {
-                self.compiled = None;
-                self.error = None;
-                self.matches.clear();
-                self.current = 0;
-            }
-            Err(e) => {
-                self.compiled = None;
-                self.error = Some(e);
-                self.matches.clear();
-                self.current = 0;
-            }
-        }
-    }
-}
+use crate::nav::{Peek, QuickOpen};
+use crate::ui::keys::CommandPalette;
 
 enum State {
     Normal,
@@ -162,14 +109,10 @@ struct App {
     /// Active gutter drag for multi-line selection: `(fi, hi, prefer_right)`.
     line_drag: Option<(usize, usize, bool)>,
     /// In-diff search (`/` or `Ctrl+F`).
-    search: TuiSearch,
-    search_active: bool,
-    /// One-shot scroll target `(fi, hi, li)` for search / symbol jumps.
-    scroll_to_line: Option<(usize, usize, usize)>,
+    search: crate::search::Search,
     /// File rail organization: tree view, collapsed dirs, quick filters, cached rows.
-    tree_view: bool,
-    collapsed_dirs: HashSet<String>,
-    rail_filter: crate::rail::RailFilter,
+    rail: crate::rail::Rail,
+    /// The file rail's rows as last drawn, for the mouse.
     rail_rows: Vec<crate::rail::RailRow>,
 }
 
@@ -203,12 +146,8 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         rows_cache: Vec::new(),
         rows_key: None,
         line_drag: None,
-        search: TuiSearch::default(),
-        search_active: false,
-        scroll_to_line: None,
-        tree_view: false,
-        collapsed_dirs: HashSet::new(),
-        rail_filter: crate::rail::RailFilter::default(),
+        search: crate::search::Search::default(),
+        rail: crate::rail::Rail::default(),
         rail_rows: Vec::new(),
     };
     if restored > 0 {
@@ -318,9 +257,7 @@ impl App {
                 self.r.start_risk(&self.repo, || {});
                 self.hl_rx = rx;
                 self.rows_key = None;
-                if self.search_active {
-                    self.search.recompute(&self.r.files);
-                }
+                self.search.recompute(&self.r.files);
                 self.info(msg);
                 true
             }

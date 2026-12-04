@@ -5,30 +5,12 @@
 
 use super::App;
 use super::theme::{Palette, mono_light, mono_medium, sans_semibold};
-use crate::nav::{self, Peek, PeekGo, PeekHit, PeekTab, QuickItem};
+use crate::nav::{Peek, PeekGo, PeekHit, PeekTab, QuickItem, QuickOpen};
+use crate::ui::keys::CommandPalette;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Key, Order, Rect, RichText, Sense, Stroke,
     TextFormat, pos2, text::LayoutJob, vec2,
 };
-
-/// State for the `Ctrl+P` / `@symbol` fuzzy Quick-Open palette.
-#[derive(Default)]
-pub(super) struct QuickOpenState {
-    pub open: bool,
-    pub query: String,
-    pub focus_input: bool,
-    pub selected: usize,
-    pub items: Vec<QuickItem>,
-}
-
-/// State for the `Ctrl+Shift+P` searchable Command Palette.
-#[derive(Default)]
-pub(super) struct CommandPaletteState {
-    pub open: bool,
-    pub query: String,
-    pub focus_input: bool,
-    pub selected: usize,
-}
 
 /// The Peek Definition & Find References popup, when it's open.
 #[derive(Default)]
@@ -42,29 +24,25 @@ impl App {
     /// Open the Quick-Open (`Ctrl+P`) palette, indexing the current diff's files and symbols.
     pub(super) fn open_quick_open(&mut self) {
         self.peek.popup = None;
-        self.cmd_palette.open = false;
-        self.quick_open.items = nav::collect_quick_items(&self.r.files);
-        self.quick_open.query.clear();
-        self.quick_open.selected = 0;
-        self.quick_open.focus_input = true;
-        self.quick_open.open = true;
+        self.cmd_palette = None;
+        self.quick_open = Some(QuickOpen::new(&self.r.files));
+        self.focus.picker = true;
     }
 
-    /// Open the Command Palette (`Ctrl+Shift+P`).
-    pub(super) fn open_command_palette(&mut self) {
+    /// Open the Command Palette (`Ctrl+Shift+P`), starting from `query`.
+    pub(super) fn open_command_palette(&mut self, query: &str) {
         self.peek.popup = None;
-        self.quick_open.open = false;
-        self.cmd_palette.query.clear();
-        self.cmd_palette.selected = 0;
-        self.cmd_palette.focus_input = true;
-        self.cmd_palette.open = true;
+        self.quick_open = None;
+        self.cmd_palette = Some(CommandPalette::new(true, query));
+        self.focus.picker = true;
     }
 
     /// Render the Command Palette (`Ctrl+Shift+P`) floating modal when open.
     pub(super) fn command_palette_overlay(&mut self, ctx: &egui::Context, pal: &Palette) {
-        if !self.cmd_palette.open {
+        let Some(mut cp) = self.cmd_palette.take() else {
             return;
-        }
+        };
+        let mut close = false;
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("cmd_palette_scrim"))
             .order(Order::Middle)
@@ -74,10 +52,10 @@ impl App {
                 ui.painter()
                     .rect_filled(screen, 0, Color32::from_black_alpha(110));
                 if resp.clicked() {
-                    self.cmd_palette.open = false;
+                    close = true;
                 }
             });
-        if !self.cmd_palette.open {
+        if close {
             return;
         }
 
@@ -93,36 +71,19 @@ impl App {
             (up, down, enter, esc)
         });
         if esc {
-            self.cmd_palette.open = false;
             return;
         }
 
-        let filtered = crate::ui::keys::filter_palette(&self.cmd_palette.query, true);
-        let count = filtered.len();
-        let mut run_cmd: Option<crate::ui::keys::Command> = None;
-        let mut close = false;
-
-        if count == 0 {
-            self.cmd_palette.selected = 0;
-        } else {
-            if self.cmd_palette.selected >= count {
-                self.cmd_palette.selected = count - 1;
-            }
-            if up {
-                self.cmd_palette.selected = if self.cmd_palette.selected == 0 {
-                    count - 1
-                } else {
-                    self.cmd_palette.selected - 1
-                };
-            }
-            if down {
-                self.cmd_palette.selected = (self.cmd_palette.selected + 1) % count;
-            }
-            if enter {
-                run_cmd = Some(filtered[self.cmd_palette.selected].0.command);
-                close = true;
-            }
+        if up {
+            cp.move_by(-1);
         }
+        if down {
+            cp.move_by(1);
+        }
+        let mut run_cmd = if enter { cp.picked() } else { None };
+        close = run_cmd.is_some();
+        let filtered = cp.matches();
+        let count = filtered.len();
 
         egui::Area::new(egui::Id::unique("cmd_palette_modal"))
             .order(Order::Foreground)
@@ -139,18 +100,17 @@ impl App {
 
                         let input_id = egui::Id::unique("cmd_palette_input");
                         let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.cmd_palette.query)
+                            egui::TextEdit::singleline(&mut cp.query)
                                 .id(input_id)
                                 .hint_text("Type a command…")
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::monospace(13.0)),
                         );
-                        if self.cmd_palette.focus_input {
+                        if std::mem::take(&mut self.focus.picker) {
                             resp.request_focus();
-                            self.cmd_palette.focus_input = false;
                         }
                         if resp.changed() {
-                            self.cmd_palette.selected = 0;
+                            cp.edited();
                         }
 
                         ui.horizontal(|ui| {
@@ -199,7 +159,7 @@ impl App {
                                     return;
                                 }
                                 for (idx, (entry, positions)) in filtered.iter().enumerate() {
-                                    let is_sel = idx == self.cmd_palette.selected;
+                                    let is_sel = idx == cp.selected();
                                     let row_w = ui.available_width();
                                     let (rect, row_resp) =
                                         ui.allocate_exact_size(vec2(row_w, 26.0), Sense::click());
@@ -267,8 +227,8 @@ impl App {
                     });
             });
 
-        if close {
-            self.cmd_palette.open = false;
+        if !close {
+            self.cmd_palette = Some(cp);
         }
         if let Some(cmd) = run_cmd {
             self.run(cmd, ctx);
@@ -277,9 +237,10 @@ impl App {
 
     /// Render the Quick-Open (`Ctrl+P`) floating modal when open.
     pub(super) fn quick_open_overlay(&mut self, ctx: &egui::Context, pal: &Palette) {
-        if !self.quick_open.open {
+        let Some(mut qo) = self.quick_open.take() else {
             return;
-        }
+        };
+        let mut close = false;
         let screen = ctx.content_rect();
         // Dim scrim; clicking outside closes the palette.
         egui::Area::new(egui::Id::unique("quick_open_scrim"))
@@ -290,10 +251,10 @@ impl App {
                 ui.painter()
                     .rect_filled(screen, 0, Color32::from_black_alpha(110));
                 if resp.clicked() {
-                    self.quick_open.open = false;
+                    close = true;
                 }
             });
-        if !self.quick_open.open {
+        if close {
             return;
         }
 
@@ -301,8 +262,10 @@ impl App {
         let x = screen.center().x - w / 2.0;
         let y = (screen.top() + 72.0).min(screen.bottom() - 260.0).max(24.0);
 
-        let mut jump_to: Option<QuickItem> = None;
-        let mut close = false;
+        // The match to go to: picked with Enter or a click.
+        let mut pick: Option<usize> = None;
+        // The palette's query, when one typed here asks for it with `>`.
+        let mut to_palette: Option<String> = None;
 
         // Keyboard navigation while open.
         let (up, down, enter, esc) = ctx.input(|i| {
@@ -313,32 +276,24 @@ impl App {
             (up, down, enter, esc)
         });
         if esc {
-            self.quick_open.open = false;
             return;
         }
 
-        let filtered = nav::filter_quick_items(&self.quick_open.items, &self.quick_open.query);
+        if up {
+            qo.move_by(-1);
+        }
+        if down {
+            qo.move_by(1);
+        }
+        // Owned, so the text box can edit the query while the list is drawn.
+        let filtered: Vec<(QuickItem, Vec<usize>)> = qo
+            .matches()
+            .into_iter()
+            .map(|(item, pos)| (item.clone(), pos))
+            .collect();
         let count = filtered.len();
-        if count == 0 {
-            self.quick_open.selected = 0;
-        } else {
-            if self.quick_open.selected >= count {
-                self.quick_open.selected = count - 1;
-            }
-            if up {
-                self.quick_open.selected = if self.quick_open.selected == 0 {
-                    count - 1
-                } else {
-                    self.quick_open.selected - 1
-                };
-            }
-            if down {
-                self.quick_open.selected = (self.quick_open.selected + 1) % count;
-            }
-            if enter {
-                jump_to = Some(filtered[self.quick_open.selected].0.clone());
-                close = true;
-            }
+        if enter && count > 0 {
+            pick = Some(qo.selected());
         }
 
         egui::Area::new(egui::Id::unique("quick_open_modal"))
@@ -357,33 +312,26 @@ impl App {
                         // Input row
                         let input_id = egui::Id::unique("quick_open_input");
                         let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.quick_open.query)
+                            egui::TextEdit::singleline(&mut qo.query)
                                 .id(input_id)
                                 .hint_text("Jump to changed file, or type @symbol…")
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::monospace(13.0)),
                         );
-                        if self.quick_open.focus_input {
+                        if std::mem::take(&mut self.focus.picker) {
                             resp.request_focus();
-                            self.quick_open.focus_input = false;
                         }
                         if resp.changed() {
-                            if let Some(rest) = self.quick_open.query.strip_prefix('>') {
-                                let q = rest.to_owned();
-                                self.quick_open.open = false;
-                                self.cmd_palette.open = true;
-                                self.cmd_palette.query = q;
-                                self.cmd_palette.selected = 0;
-                                self.cmd_palette.focus_input = true;
+                            qo.edited();
+                            if let Some(q) = qo.palette_query() {
+                                to_palette = Some(q.to_owned());
                                 return;
                             }
-                            self.quick_open.selected = 0;
                         }
 
                         // Mode hint strip
                         ui.horizontal(|ui| {
-                            let is_sym = self.quick_open.query.trim_start().starts_with('@');
-                            let mode = if is_sym {
+                            let mode = if qo.symbols() {
                                 format!("Symbols in diff ({count})")
                             } else {
                                 format!("Changed files ({count})  ·  type @ for symbols")
@@ -431,7 +379,7 @@ impl App {
                                     return;
                                 }
                                 for (idx, (item, positions)) in filtered.iter().enumerate() {
-                                    let is_sel = idx == self.quick_open.selected;
+                                    let is_sel = idx == qo.selected();
                                     let row_w = ui.available_width();
                                     let (rect, row_resp) =
                                         ui.allocate_exact_size(vec2(row_w, 26.0), Sense::click());
@@ -538,28 +486,30 @@ impl App {
                                         }
                                     }
                                     if row_resp.clicked() {
-                                        jump_to = Some((*item).clone());
-                                        close = true;
+                                        pick = Some(idx);
                                     }
                                 }
                             });
                     });
             });
 
-        if let Some(item) = jump_to {
-            item.go(&mut self.r);
-            self.follow_jump();
+        if let Some(q) = to_palette {
+            self.open_command_palette(&q);
+        } else if let Some(idx) = pick {
+            qo.select(idx);
+            if qo.go(&mut self.r) {
+                self.follow_jump();
+            }
             ctx.request_repaint();
-        }
-        if close {
-            self.quick_open.open = false;
+        } else {
+            self.quick_open = Some(qo);
         }
     }
 
     /// Open the Peek Definition & Find References popup for `symbol`.
     pub(super) fn open_peek(&mut self, symbol: &str, tab: PeekTab) {
-        self.quick_open.open = false;
-        self.cmd_palette.open = false;
+        self.quick_open = None;
+        self.cmd_palette = None;
         self.peek.popup = Some(Peek::search(&self.repo, &self.r, symbol.to_owned(), tab));
     }
 
@@ -585,7 +535,7 @@ impl App {
     pub(super) fn trigger_peek_key(&mut self) {
         match Peek::start(&self.repo, &self.r) {
             Ok(peek) => {
-                self.quick_open.open = false;
+                self.quick_open = None;
                 self.peek = PeekState {
                     focus_picker: matches!(peek, Peek::Pick(_)),
                     popup: Some(peek),
@@ -793,8 +743,9 @@ impl App {
                                                     vec2(ui.available_width(), 38.0),
                                                     Sense::click(),
                                                 );
-                                                let resp = resp
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                                let resp = resp.on_hover_cursor(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
                                                 if is_sel {
                                                     ui.painter().rect_filled(
                                                         rect,

@@ -575,13 +575,7 @@ pub const PALETTE: &[PaletteEntry] = {
             Gui,
             C::ToggleSyncScroll,
         ),
-        entry(
-            "View",
-            "Toggle light / dark theme",
-            "",
-            Gui,
-            C::ToggleTheme,
-        ),
+        entry("View", "Toggle light / dark theme", "", Gui, C::ToggleTheme),
         entry(
             "View",
             "Toggle ignore whitespace changes",
@@ -649,13 +643,7 @@ pub const PALETTE: &[PaletteEntry] = {
             Both,
             C::Submit,
         ),
-        entry(
-            "Review",
-            "Skip & discard review",
-            "",
-            Gui,
-            C::SkipReview,
-        ),
+        entry("Review", "Skip & discard review", "", Gui, C::SkipReview),
         entry(
             "Review",
             "Quit without applying",
@@ -665,6 +653,53 @@ pub const PALETTE: &[PaletteEntry] = {
         ),
     ]
 };
+
+/// The Command Palette (`Ctrl+Shift+P`) as both interfaces show it: the query typed
+/// so far and the selected entry.
+pub struct CommandPalette {
+    pub query: String,
+    /// Index into [`CommandPalette::matches`].
+    selected: usize,
+    /// List the window's entries (`true`) or the terminal's.
+    gui: bool,
+}
+
+impl CommandPalette {
+    /// The palette for the window (`gui`) or the terminal, starting from `query`.
+    pub fn new(gui: bool, query: &str) -> CommandPalette {
+        CommandPalette {
+            query: query.to_owned(),
+            selected: 0,
+            gui,
+        }
+    }
+
+    /// The entries the query matches, best first, with the matched title characters.
+    pub fn matches(&self) -> Vec<(&'static PaletteEntry, Vec<usize>)> {
+        filter_palette(&self.query, self.gui)
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    pub fn move_by(&mut self, delta: isize) {
+        self.selected = crate::nav::wrap_move(self.selected, delta, self.matches().len());
+    }
+
+    /// Call after changing `query`: the selection goes back to the first match.
+    pub fn edited(&mut self) {
+        self.selected = 0;
+    }
+
+    /// The command of the selected entry, if anything matches.
+    pub fn picked(&self) -> Option<Command> {
+        let matches = self.matches();
+        matches
+            .get(self.selected.min(matches.len().saturating_sub(1)))
+            .map(|(e, _)| e.command)
+    }
+}
 
 /// Filter and rank [`PALETTE`] entries for `query`, preferring contiguous substring
 /// matches on the title before falling back to fuzzy subsequence matching.
@@ -758,6 +793,25 @@ mod tests {
         );
         assert_eq!(command(Key::Char('P'), true, false), Some(Command::Palette));
         assert_eq!(command(Key::Char('/'), false, false), Some(Command::Search));
+    }
+
+    #[test]
+    fn command_palette_picks_the_selected_match() {
+        let mut cp = CommandPalette::new(false, "");
+        let n = cp.matches().len();
+        cp.move_by(-1);
+        assert_eq!(cp.selected(), n - 1);
+        assert_eq!(cp.picked(), Some(cp.matches()[n - 1].0.command));
+
+        cp.query = "quit".into();
+        cp.edited();
+        assert_eq!(cp.selected(), 0);
+        assert!(cp.matches()[0].0.title.contains("Quit"));
+        assert_eq!(cp.picked(), Some(cp.matches()[0].0.command));
+
+        cp.query = "zzzzqqqq".into();
+        cp.edited();
+        assert_eq!(cp.picked(), None);
     }
 
     #[test]

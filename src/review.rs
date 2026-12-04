@@ -1388,7 +1388,7 @@ fn flat_of(files: &[FileDiff]) -> Vec<(usize, usize)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::diff::{compute_hunks, split_lines};
     use crate::git::Status;
@@ -1419,7 +1419,7 @@ mod tests {
     const NEW: &str = "a\nB\nc\nd\ne\nf\ng\nh\ni\nj\nk\nL\nm\n";
 
     /// Two files: a.txt with two hunks, b.txt with one.
-    fn review() -> Review {
+    pub(crate) fn review() -> Review {
         Review::new(
             vec![file("a.txt", OLD, NEW), file("b.txt", "x\n", "y\n")],
             false,

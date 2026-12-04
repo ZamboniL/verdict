@@ -594,16 +594,14 @@ impl App {
     pub(super) fn file_list(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let c = self.r.counts();
         let decided = c.total - c.pending;
-        let visible_files = self
-            .rail_filter
-            .filter_files(&self.r.files, &self.r.insight);
-        let filtered = self.rail_filter.is_active();
+        let (rows, shown) = self.rail.rows(&self.r);
+        let filtered = self.rail.filter.is_active();
 
         // Top heading: Files count + Tree toggle + decided/total
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             let title = if filtered {
-                format!("Files ({}/{})", visible_files.len(), self.r.files.len())
+                format!("Files ({shown}/{})", self.r.files.len())
             } else {
                 format!("Files ({})", self.r.files.len())
             };
@@ -614,11 +612,11 @@ impl App {
             );
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(4.0);
-                if toggle_button(ui, "Tree", None, self.tree_view, true, pal)
+                if toggle_button(ui, "Tree", None, self.rail.tree, true, pal)
                     .on_hover_text("Toggle flat list / collapsible directory tree  (T)")
                     .clicked()
                 {
-                    self.tree_view = !self.tree_view;
+                    self.rail.tree = !self.rail.tree;
                 }
                 ui.label(
                     RichText::new(format!("{decided}/{}", c.total))
@@ -637,27 +635,27 @@ impl App {
                 ui,
                 "Undecided",
                 None,
-                self.rail_filter.undecided_only,
+                self.rail.filter.undecided_only,
                 true,
                 pal,
             )
             .on_hover_text("Show only files with pending hunks  (U)")
             .clicked()
             {
-                self.rail_filter.undecided_only = !self.rail_filter.undecided_only;
+                self.rail.filter.undecided_only = !self.rail.filter.undecided_only;
             }
             if toggle_button(
                 ui,
                 "Flagged",
                 None,
-                self.rail_filter.flagged_only,
+                self.rail.filter.flagged_only,
                 true,
                 pal,
             )
             .on_hover_text("Show only files with risk flags  (F)")
             .clicked()
             {
-                self.rail_filter.flagged_only = !self.rail_filter.flagged_only;
+                self.rail.filter.flagged_only = !self.rail.filter.flagged_only;
             }
             if filtered {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -666,7 +664,7 @@ impl App {
                         .on_hover_text("Clear all file rail filters")
                         .clicked()
                     {
-                        self.rail_filter.clear();
+                        self.rail.filter.clear();
                     }
                 });
             }
@@ -676,32 +674,23 @@ impl App {
         // Path / glob filter input
         let filter_id = egui::Id::unique("rail_path_filter");
         let filter_resp = ui.add(
-            egui::TextEdit::singleline(&mut self.rail_filter.path_query)
+            egui::TextEdit::singleline(&mut self.rail.filter.path_query)
                 .id(filter_id)
                 .hint_text("Filter path or glob (e.g. *.rs)…")
                 .desired_width(ui.available_width())
                 .font(mono_light(11.0)),
         );
-        if std::mem::take(&mut self.focus_rail_filter) {
+        if std::mem::take(&mut self.focus.rail_filter) {
             filter_resp.request_focus();
         }
         if filter_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if !self.rail_filter.path_query.is_empty() {
-                self.rail_filter.path_query.clear();
+            if !self.rail.filter.path_query.is_empty() {
+                self.rail.filter.path_query.clear();
             } else {
                 filter_resp.surrender_focus();
             }
         }
         ui.add_space(6.0);
-
-        let rows = crate::rail::build_rail_rows(
-            &self.r.files,
-            &self.r.insight,
-            &self.r.collapsed,
-            &visible_files,
-            self.tree_view,
-            &self.collapsed_dirs,
-        );
 
         // Reserve bottom space for rail actions
         let bottom_h = 42.0;
@@ -711,7 +700,7 @@ impl App {
         let mut toggle_dir: Option<String> = None;
         let mut fold_dir: Option<(String, Vec<usize>)> = None;
         let mut approve_dir: Option<(String, Vec<usize>)> = None;
-        let tree_mode = self.tree_view;
+        let tree_mode = self.rail.tree;
 
         egui::ScrollArea::vertical()
             .id_salt("file_rail_scroll")
@@ -930,10 +919,8 @@ impl App {
                 }
             });
 
-        if let Some(dir) = toggle_dir
-            && !self.collapsed_dirs.remove(&dir)
-        {
-            self.collapsed_dirs.insert(dir);
+        if let Some(dir) = toggle_dir {
+            self.rail.toggle_dir(&dir);
         }
         if let Some((path, indices)) = fold_dir {
             let folded = self.r.toggle_fold_files(&indices);

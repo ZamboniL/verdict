@@ -71,6 +71,8 @@ pub(super) struct HunkCtx<'a> {
     pub search_lines: &'a [usize],
     /// Line index in this hunk of the currently focused search match, if any.
     pub active_match: Option<usize>,
+    /// Which of `active_match`'s search matches is the current one.
+    pub active_nth: Option<usize>,
     /// Scroll `active_match` into view on this frame.
     pub scroll_to_match: bool,
     /// Identifier softly highlighted across this file (click or select).

@@ -614,7 +614,7 @@ fn paint_code_row(
             origin,
             &galley,
             search,
-            c.active_match == Some(at.li),
+            c.active_nth.filter(|_| c.active_match == Some(at.li)),
             pal,
         );
     }
@@ -1793,36 +1793,33 @@ fn paint_ident_occurrences(
     }
 }
 
-/// Paint amber highlights over every match of `search` in `galley`.
+/// Paint amber highlights over every match of `search` in `galley`, the `current`th
+/// one stronger and outlined.
 fn paint_search_matches(
     p: &egui::Painter,
     text_origin: egui::Pos2,
     galley: &egui::Galley,
     search: &crate::search::CompiledSearch,
-    is_active_line: bool,
+    current: Option<usize>,
     pal: &Palette,
 ) {
-    let ranges = search.find_char_ranges(galley.text());
-    if ranges.is_empty() {
-        return;
-    }
-    let fill = if is_active_line {
-        if pal.is_light {
-            Color32::from_rgba_unmultiplied(0xd9, 0x77, 0x06, 95)
+    for (i, (c0, c1)) in search
+        .find_char_ranges(galley.text())
+        .into_iter()
+        .enumerate()
+    {
+        let is_current = current == Some(i);
+        let fill = match (is_current, pal.is_light) {
+            (true, true) => Color32::from_rgba_unmultiplied(0xd9, 0x77, 0x06, 95),
+            (true, false) => Color32::from_rgba_unmultiplied(0xe2, 0xb3, 0x54, 115),
+            (false, true) => Color32::from_rgba_unmultiplied(0xd9, 0x77, 0x06, 45),
+            (false, false) => Color32::from_rgba_unmultiplied(0xe2, 0xb3, 0x54, 52),
+        };
+        let border = if is_current {
+            Stroke::new(1.0, pal.amber)
         } else {
-            Color32::from_rgba_unmultiplied(0xe2, 0xb3, 0x54, 115)
-        }
-    } else if pal.is_light {
-        Color32::from_rgba_unmultiplied(0xd9, 0x77, 0x06, 45)
-    } else {
-        Color32::from_rgba_unmultiplied(0xe2, 0xb3, 0x54, 52)
-    };
-    let border = if is_active_line {
-        Stroke::new(1.0, pal.amber)
-    } else {
-        Stroke::NONE
-    };
-    for (c0, c1) in ranges {
+            Stroke::NONE
+        };
         let mut row_start = 0usize;
         for placed in &galley.rows {
             let row_end = row_start + placed.row.glyphs.len();

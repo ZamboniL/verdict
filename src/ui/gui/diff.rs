@@ -91,7 +91,9 @@ struct View<'a> {
     lines: Option<LineSel>,
     search: Option<&'a crate::search::CompiledSearch>,
     search_by_hunk: &'a HashMap<(usize, usize), Vec<usize>>,
-    active_match: Option<(usize, usize, usize)>,
+    /// The line to mark and scroll to (file, hunk, line), and which of its search
+    /// matches is the current one.
+    active_match: Option<((usize, usize, usize), Option<usize>)>,
     scroll_to_match: bool,
     highlighted_ident: Option<(usize, &'a str)>,
 }
@@ -229,40 +231,13 @@ impl App {
         let row_h = ui.text_style_height(&TextStyle::Monospace) + 7.5;
         let mut clicks = Clicks::default();
 
-        // Collect in-diff search matches and render the search bar when open.
-        let (compiled_search, search_err) = if self.search.open {
-            match crate::search::CompiledSearch::compile(&self.search.query, self.search.opts) {
-                Ok(c) => (c, None),
-                Err(e) => (None, Some(e)),
-            }
-        } else {
-            (None, None)
-        };
-        let search_matches = match &compiled_search {
-            Some(c) => crate::search::collect_matches(&self.r.files, c),
-            None => Vec::new(),
-        };
-        if self.search.open {
-            if !search_matches.is_empty() {
-                self.search.current %= search_matches.len();
-            } else {
-                self.search.current = 0;
-            }
-            self.search_bar(ui, pal, search_matches.len(), search_err.as_deref());
-            if self.search.jump
-                && let Some(&(fi, hi, _)) = search_matches.get(self.search.current)
-            {
-                if self.r.collapsed.remove(&fi) {
-                    self.r.touch_view();
-                }
-                self.r.select_quietly(fi, hi);
-            }
+        // The search bar, when open, then its matches as they stand after any edit there.
+        if self.search.is_active() {
+            self.search_bar(ui, pal);
         }
-        let active_match = if self.search.open {
-            search_matches.get(self.search.current).copied()
-        } else {
-            None
-        };
+        // Owned, so the view can hold it while the review's files are drawn.
+        let compiled_search = self.search.compiled().cloned();
+        let current = self.search.current_match();
         // Owned, so the view can borrow it while the review's files are drawn.
         let highlight = self.r.highlight.clone();
         // Frames a line jump may wait for its row to be laid out before it's dropped.
@@ -278,11 +253,21 @@ impl App {
         } else {
             self.focus.scroll_to_line_age = 0;
         }
-        let active_match = scroll_line_jump.or(active_match);
-        let scroll_to_match = std::mem::take(&mut self.search.jump) || scroll_line_jump.is_some();
+        // The line to mark and scroll to: a pending jump's, else the current match's,
+        // with which of the line's matches is the current one.
+        let current_line = current.map(|m| ((m.fi, m.hi, m.li), m.nth));
+        let active_match = match scroll_line_jump {
+            Some(line) => Some((line, current_line.filter(|c| c.0 == line).map(|c| c.1))),
+            None => current_line.map(|(line, nth)| (line, Some(nth))),
+        };
+        let scroll_to_match = scroll_line_jump.is_some();
         let mut search_by_hunk: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-        for &(fi, hi, li) in &search_matches {
-            search_by_hunk.entry((fi, hi)).or_default().push(li);
+        for m in self.search.matches() {
+            let lines = search_by_hunk.entry((m.fi, m.hi)).or_default();
+            // One entry per line, though a line can hold several matches.
+            if lines.last() != Some(&m.li) {
+                lines.push(m.li);
+            }
         }
 
         let sel_pair = self.r.sel_pair();
@@ -424,16 +409,12 @@ impl App {
     }
 
     /// Slim top bar for in-diff search (`Ctrl+F`).
-    fn search_bar(
-        &mut self,
-        ui: &mut egui::Ui,
-        pal: &Palette,
-        match_count: usize,
-        err: Option<&str>,
-    ) {
+    fn search_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let match_count = self.search.matches().len();
+        let err = self.search.error().map(str::to_owned);
         let mut close = false;
         let mut step: isize = 0;
-        let mut opts_changed = false;
+        let mut edited = false;
         egui::Frame::new()
             .fill(pal.sidebar)
             .inner_margin(egui::Margin::symmetric(18, 6))
@@ -452,15 +433,16 @@ impl App {
                             .id(id)
                             .hint_text("Search in diff…")
                             .desired_width(240.0)
-                            .font(FontId::monospace(12.0)),
+                            .font(FontId::monospace(12.0))
+                            // Enter steps to the next match below. By default a
+                            // one-line box drops focus on Enter, before that check.
+                            .return_key(None),
                     );
-                    if self.search.focus_input {
+                    if std::mem::take(&mut self.focus.search) {
                         resp.request_focus();
-                        self.search.focus_input = false;
                     }
                     if resp.changed() {
-                        self.search.current = 0;
-                        self.search.jump = true;
+                        edited = true;
                     }
                     if resp.has_focus() {
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -470,13 +452,13 @@ impl App {
                             step = if back { -1 } else { 1 };
                         } else if ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::C)) {
                             self.search.opts.case_sensitive = !self.search.opts.case_sensitive;
-                            opts_changed = true;
+                            edited = true;
                         } else if ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::W)) {
                             self.search.opts.whole_word = !self.search.opts.whole_word;
-                            opts_changed = true;
+                            edited = true;
                         } else if ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::R)) {
                             self.search.opts.regex = !self.search.opts.regex;
-                            opts_changed = true;
+                            edited = true;
                         }
                     }
 
@@ -485,24 +467,24 @@ impl App {
                         .clicked()
                     {
                         self.search.opts.case_sensitive = !self.search.opts.case_sensitive;
-                        opts_changed = true;
+                        edited = true;
                     }
                     if toggle_button(ui, "\\b", None, self.search.opts.whole_word, true, pal)
                         .on_hover_text("Match whole word  (Alt+W)")
                         .clicked()
                     {
                         self.search.opts.whole_word = !self.search.opts.whole_word;
-                        opts_changed = true;
+                        edited = true;
                     }
                     if toggle_button(ui, ".*", None, self.search.opts.regex, true, pal)
                         .on_hover_text("Use regular expression  (Alt+R)")
                         .clicked()
                     {
                         self.search.opts.regex = !self.search.opts.regex;
-                        opts_changed = true;
+                        edited = true;
                     }
 
-                    if let Some(e) = err {
+                    if let Some(e) = &err {
                         ui.label(
                             RichText::new(format!("Regex error: {e}"))
                                 .font(mono_light(11.0))
@@ -514,7 +496,7 @@ impl App {
                         } else if match_count == 0 {
                             "No matches".into()
                         } else {
-                            format!("{} / {match_count}", self.search.current + 1)
+                            format!("{} / {match_count}", self.search.current() + 1)
                         };
                         if !count_text.is_empty() {
                             let col = if match_count == 0 { pal.red } else { pal.muted };
@@ -549,14 +531,12 @@ impl App {
             .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.border));
 
         if close {
-            self.search.open = false;
-        } else if opts_changed {
-            self.search.current = 0;
-            self.search.jump = true;
-        } else if step != 0 && match_count > 0 {
-            let len = match_count as isize;
-            self.search.current = (self.search.current as isize + step).rem_euclid(len) as usize;
-            self.search.jump = true;
+            self.search.close();
+        } else if edited {
+            self.search.edited(&self.r.files);
+            self.go_to_search_match();
+        } else if step != 0 && self.search.step(step) {
+            self.go_to_search_match();
         }
     }
 
@@ -1159,6 +1139,7 @@ fn file_hunks(
         search: view.search,
         search_lines: &[],
         active_match: None,
+        active_nth: None,
         scroll_to_match: false,
         highlight_ident: view
             .highlighted_ident
@@ -1176,10 +1157,10 @@ fn file_hunks(
         let selected = view.sel == Some((fi, hi));
         let here = view.lines.filter(|l| (l.fi, l.hi) == (fi, hi));
         let scroll_to_cursor = here.is_some() && selected && focus.scroll_to_sel;
-        let hunk_active_match = view
+        let hunk_active = view
             .active_match
-            .filter(|&(mf, mh, _)| (mf, mh) == (fi, hi))
-            .map(|(_, _, ml)| ml);
+            .filter(|&((mf, mh, _), _)| (mf, mh) == (fi, hi));
+        let hunk_active_match = hunk_active.map(|((_, _, ml), _)| ml);
         let focus_comment = match focus.line {
             Some((f2, h2, ci)) if (f2, h2) == (fi, hi) => {
                 focus.line = None;
@@ -1212,6 +1193,7 @@ fn file_hunks(
             hscroll_cmd: selected.then_some(view.hscroll_cmd).flatten(),
             search_lines,
             active_match: hunk_active_match,
+            active_nth: hunk_active.and_then(|(_, nth)| nth),
             scroll_to_match: view.scroll_to_match && hunk_active_match.is_some(),
             ..base_ctx.clone()
         };

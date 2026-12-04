@@ -740,11 +740,77 @@ impl PeekTab {
 }
 
 /// `selected` moved by `delta` in a list of `n`, wrapping at both ends.
-fn wrap_move(selected: usize, delta: isize, n: usize) -> usize {
+pub(crate) fn wrap_move(selected: usize, delta: isize, n: usize) -> usize {
     if n == 0 {
         return 0;
     }
     (selected.min(n - 1) as isize + delta).rem_euclid(n as isize) as usize
+}
+
+/// Quick-Open (`Ctrl+P`) as both interfaces show it: the changed files and the
+/// diff's symbols, the query typed so far, and the selected match.
+pub struct QuickOpen {
+    pub query: String,
+    /// Index into [`QuickOpen::matches`].
+    selected: usize,
+    items: Vec<QuickItem>,
+}
+
+impl QuickOpen {
+    /// Quick-Open over `files` as they are now, with an empty query.
+    pub fn new(files: &[FileDiff]) -> QuickOpen {
+        QuickOpen {
+            query: String::new(),
+            selected: 0,
+            items: collect_quick_items(files),
+        }
+    }
+
+    /// The items the query matches, best first, with the matched characters.
+    pub fn matches(&self) -> Vec<(&QuickItem, Vec<usize>)> {
+        filter_quick_items(&self.items, &self.query)
+    }
+
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
+    /// Select `idx` in [`QuickOpen::matches`], e.g. for a click.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn select(&mut self, idx: usize) {
+        self.selected = idx;
+    }
+
+    pub fn move_by(&mut self, delta: isize) {
+        self.selected = wrap_move(self.selected, delta, self.matches().len());
+    }
+
+    /// Call after changing `query`: the selection goes back to the first match.
+    pub fn edited(&mut self) {
+        self.selected = 0;
+    }
+
+    /// The Command Palette's query, when the one typed here asks for the palette
+    /// by starting with `>`.
+    pub fn palette_query(&self) -> Option<&str> {
+        self.query.strip_prefix('>')
+    }
+
+    /// Whether the query looks for symbols (`@name`) rather than files.
+    pub fn symbols(&self) -> bool {
+        self.query.trim_start().starts_with('@')
+    }
+
+    /// Go to the selected match ([`QuickItem::go`]). False when nothing matches.
+    pub fn go(&self, r: &mut crate::review::Review) -> bool {
+        let matches = self.matches();
+        let Some((item, _)) = matches.get(self.selected.min(matches.len().saturating_sub(1)))
+        else {
+            return false;
+        };
+        item.go(r);
+        true
+    }
 }
 
 /// Picking which identifier to peek at, when `d` has no identifier to go on.
@@ -1488,6 +1554,29 @@ mod tests {
             locs,
             [Some((0, 1, Some(0))), Some((0, 0, Some(1))), None, None]
         );
+    }
+
+    #[test]
+    fn quick_open_selects_goes_and_hands_off_to_the_palette() {
+        let mut r = crate::review::tests::review();
+        let mut qo = QuickOpen::new(&r.files);
+        assert_eq!(qo.matches().len(), 2, "both files");
+        qo.move_by(-1);
+        assert_eq!(qo.selected(), 1);
+        qo.query = "b.txt".into();
+        qo.edited();
+        assert_eq!(qo.selected(), 0);
+        assert!(qo.go(&mut r));
+        assert_eq!(r.cur_file(), Some(1));
+
+        qo.query = "zzz".into();
+        qo.edited();
+        assert!(!qo.go(&mut r));
+        assert_eq!(qo.palette_query(), None);
+        qo.query = ">quit".into();
+        assert_eq!(qo.palette_query(), Some("quit"));
+        qo.query = " @x".into();
+        assert!(qo.symbols());
     }
 
     #[test]

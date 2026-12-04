@@ -4,6 +4,7 @@
 //! byte/char span extraction for highlighting.
 
 use crate::diff::FileDiff;
+use crate::review::Review;
 use regex::{Regex, RegexBuilder};
 use std::ops::Range;
 
@@ -45,9 +46,13 @@ impl CompiledSearch {
         Ok(Some(Self { re }))
     }
 
-    /// Whether `line` contains at least one non-empty match.
-    pub fn is_match(&self, line: &str) -> bool {
-        self.re.find_iter(line).any(|m| m.start() < m.end())
+    /// How many non-empty matches `line` holds. The ranges functions below return
+    /// the same matches in the same order, so a match's index works with either.
+    pub fn count(&self, line: &str) -> usize {
+        self.re
+            .find_iter(line)
+            .filter(|m| m.start() < m.end())
+            .count()
     }
 
     /// Non-overlapping byte ranges of non-empty matches in `line`.
@@ -93,22 +98,132 @@ fn short_regex_err(e: &regex::Error) -> String {
     }
 }
 
-/// Collect `(fi, hi, li)` for every diff line matching `compiled`.
-pub fn collect_matches(
-    files: &[FileDiff],
-    compiled: &CompiledSearch,
-) -> Vec<(usize, usize, usize)> {
+/// Every match of `compiled` in the diff's lines, one per occurrence.
+fn collect_matches(files: &[FileDiff], compiled: &CompiledSearch) -> Vec<Match> {
     let mut out = Vec::new();
     for (fi, f) in files.iter().enumerate() {
         for (hi, h) in f.hunks.iter().enumerate() {
             for (li, l) in h.lines.iter().enumerate() {
-                if compiled.is_match(&l.text) {
-                    out.push((fi, hi, li));
-                }
+                let n = compiled.count(&l.text);
+                out.extend((0..n).map(|nth| Match { fi, hi, li, nth }));
             }
         }
     }
     out
+}
+
+/// One occurrence of the query: its file, hunk and line within the hunk, and which
+/// of that line's matches it is, counting from 0 in
+/// [`CompiledSearch::find_byte_ranges`] order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Match {
+    pub fi: usize,
+    pub hi: usize,
+    pub li: usize,
+    pub nth: usize,
+}
+
+/// The in-diff search both interfaces keep: the query, its options, and the lines
+/// it matches. After changing `query` or `opts`, call [`Search::edited`] so the
+/// matches follow.
+#[derive(Default)]
+pub struct Search {
+    /// Whether the search shows: its matches are highlighted and counted.
+    active: bool,
+    pub query: String,
+    pub opts: SearchOpts,
+    compiled: Option<CompiledSearch>,
+    error: Option<String>,
+    matches: Vec<Match>,
+    current: usize,
+}
+
+impl Search {
+    /// Show the search, matched against `files` as they are now.
+    pub fn open(&mut self, files: &[FileDiff]) {
+        self.active = true;
+        self.recompute(files);
+    }
+
+    /// Stop showing the search. The query and options stay for next time.
+    pub fn close(&mut self) {
+        self.active = false;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Call after changing `query` or `opts`: the matches are found again, and the
+    /// current one goes back to the first.
+    pub fn edited(&mut self, files: &[FileDiff]) {
+        self.current = 0;
+        self.recompute(files);
+    }
+
+    /// Match against `files` again, e.g. after a reload, keeping the current match
+    /// in range.
+    pub fn recompute(&mut self, files: &[FileDiff]) {
+        self.matches.clear();
+        self.compiled = None;
+        self.error = None;
+        match CompiledSearch::compile(&self.query, self.opts) {
+            Ok(Some(c)) => {
+                self.matches = collect_matches(files, &c);
+                self.compiled = Some(c);
+            }
+            Ok(None) => {}
+            Err(e) => self.error = Some(e),
+        }
+        self.current = match self.matches.len() {
+            0 => 0,
+            n => self.current % n,
+        };
+    }
+
+    /// Move `delta` matches on, wrapping at either end. False when nothing matches.
+    pub fn step(&mut self, delta: isize) -> bool {
+        let n = self.matches().len();
+        if n == 0 {
+            return false;
+        }
+        self.current = (self.current as isize + delta).rem_euclid(n as isize) as usize;
+        true
+    }
+
+    /// Select the current match's hunk and ask for its line to be scrolled to
+    /// ([`Review::jump_to`]). False when there is no current match.
+    pub fn go(&self, r: &mut Review) -> bool {
+        let Some(m) = self.current_match() else {
+            return false;
+        };
+        r.jump_to(m.fi, m.hi, Some(m.li), None);
+        true
+    }
+
+    /// The compiled query, while the search shows and the query is valid.
+    pub fn compiled(&self) -> Option<&CompiledSearch> {
+        self.compiled.as_ref().filter(|_| self.active)
+    }
+
+    /// Every occurrence, in diff order; none while the search is hidden.
+    pub fn matches(&self) -> &[Match] {
+        if self.active { &self.matches } else { &[] }
+    }
+
+    /// Index of the current match in [`Search::matches`].
+    pub fn current(&self) -> usize {
+        self.current
+    }
+
+    pub fn current_match(&self) -> Option<Match> {
+        self.matches().get(self.current).copied()
+    }
+
+    /// Why the query doesn't compile, when it's an invalid regex.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
 }
 
 #[cfg(test)]
@@ -120,8 +235,8 @@ mod tests {
         let s = CompiledSearch::compile("foo.bar", SearchOpts::default())
             .unwrap()
             .unwrap();
-        assert!(s.is_match("x Foo.Bar y"));
-        assert!(!s.is_match("x fooXbar y"));
+        assert_eq!(s.count("x Foo.Bar y"), 1);
+        assert_eq!(s.count("x fooXbar y"), 0);
         assert_eq!(s.find_char_ranges("a FOO.bar b"), vec![(2, 9)]);
     }
 
@@ -132,8 +247,8 @@ mod tests {
             ..Default::default()
         };
         let s = CompiledSearch::compile("Foo", opts).unwrap().unwrap();
-        assert!(s.is_match("let Foo = 1;"));
-        assert!(!s.is_match("let foo = 1;"));
+        assert_eq!(s.count("let Foo = 1;"), 1);
+        assert_eq!(s.count("let foo = 1;"), 0);
     }
 
     #[test]
@@ -143,9 +258,9 @@ mod tests {
             ..Default::default()
         };
         let s = CompiledSearch::compile("run", opts).unwrap().unwrap();
-        assert!(s.is_match("fn run() {}"));
-        assert!(!s.is_match("fn runner() {}"));
-        assert!(!s.is_match("let overrun = 1;"));
+        assert_eq!(s.count("fn run() {}"), 1);
+        assert_eq!(s.count("fn runner() {}"), 0);
+        assert_eq!(s.count("let overrun = 1;"), 0);
         assert_eq!(s.find_byte_ranges("runner run()"), vec![7..10]);
     }
 
@@ -156,11 +271,77 @@ mod tests {
             ..Default::default()
         };
         let s = CompiledSearch::compile(r"fn\s+\w+", opts).unwrap().unwrap();
-        assert!(s.is_match("pub fn hello_world()"));
+        assert_eq!(s.count("pub fn hello_world()"), 1);
         assert_eq!(s.find_char_ranges("pub fn hello()"), vec![(4, 12)]);
 
         let err = CompiledSearch::compile("[unclosed", opts).unwrap_err();
         assert!(!err.is_empty());
+    }
+
+    fn at(fi: usize, hi: usize, li: usize, nth: usize) -> Match {
+        Match { fi, hi, li, nth }
+    }
+
+    #[test]
+    fn search_steps_through_matches_and_jumps_to_them() {
+        let mut r = crate::review::tests::review();
+        let mut s = Search {
+            query: "L".into(),
+            ..Default::default()
+        };
+        s.open(&r.files);
+        // a.txt's second hunk: the removed `l` and the added `L`, case-insensitively.
+        assert_eq!(s.matches(), &[at(0, 1, 3, 0), at(0, 1, 4, 0)]);
+        assert!(s.go(&mut r));
+        assert_eq!(r.sel_pair(), Some((0, 1)));
+        assert_eq!(r.jump_line, Some((0, 1, 3)));
+        assert!(s.step(1));
+        assert_eq!(s.current_match(), Some(at(0, 1, 4, 0)));
+        assert!(s.step(1));
+        assert_eq!(s.current(), 0);
+        assert!(s.step(-1));
+        assert_eq!(s.current(), 1);
+
+        // Closing hides the matches but keeps the query for next time.
+        s.close();
+        assert!(s.matches().is_empty() && s.compiled().is_none());
+        assert!(!s.step(1));
+        s.open(&r.files);
+        assert_eq!(s.current_match(), Some(at(0, 1, 4, 0)));
+
+        // An edit starts over from the first match, and a bad regex says why.
+        s.opts.case_sensitive = true;
+        s.edited(&r.files);
+        assert_eq!(s.matches(), &[at(0, 1, 4, 0)]);
+        s.opts.regex = true;
+        s.query = "[".into();
+        s.edited(&r.files);
+        assert!(s.error().is_some());
+        assert!(s.matches().is_empty() && !s.go(&mut r));
+    }
+
+    #[test]
+    fn each_occurrence_on_a_line_is_its_own_match() {
+        let mut r = crate::review::tests::review();
+        // b.txt's one hunk is `-x` and `+y`; give `+y` three `y`s.
+        r.files[1].hunks[0].lines[1].text = "y-y-y".into();
+        let mut s = Search {
+            query: "y".into(),
+            ..Default::default()
+        };
+        s.open(&r.files);
+        assert_eq!(
+            s.matches(),
+            &[at(1, 0, 1, 0), at(1, 0, 1, 1), at(1, 0, 1, 2)]
+        );
+        // Next stays on the line, moving through its occurrences, then wraps.
+        assert!(s.step(1));
+        assert_eq!(s.current_match(), Some(at(1, 0, 1, 1)));
+        assert!(s.step(1));
+        assert!(s.step(1));
+        assert_eq!(s.current_match(), Some(at(1, 0, 1, 0)));
+        let ranges = s.compiled().unwrap().find_byte_ranges("y-y-y");
+        assert_eq!(ranges.len(), s.matches().len());
     }
 
     #[test]

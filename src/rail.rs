@@ -5,9 +5,43 @@
 //!   progress/risk summaries for folder-level fold and approve actions.
 
 use crate::diff::{Decision, FileDiff};
+use crate::review::Review;
 use crate::risk::Insight;
 use globset::GlobBuilder;
 use std::collections::{BTreeMap, HashSet};
+
+/// The file rail's layout and filters, kept the same way by both interfaces.
+#[derive(Default)]
+pub struct Rail {
+    /// A collapsible directory tree (`true`) or a flat list in review order.
+    pub tree: bool,
+    pub filter: RailFilter,
+    /// Directories closed in the tree, by full path.
+    collapsed_dirs: HashSet<String>,
+}
+
+impl Rail {
+    /// The rows to show for `r`'s files, and how many files pass the filters.
+    pub fn rows(&self, r: &Review) -> (Vec<RailRow>, usize) {
+        let visible = self.filter.filter_files(&r.files, &r.insight);
+        let rows = build_rail_rows(
+            &r.files,
+            &r.insight,
+            &r.collapsed,
+            &visible,
+            self.tree,
+            &self.collapsed_dirs,
+        );
+        (rows, visible.len())
+    }
+
+    /// Open the directory at `path` in the tree if it's closed, or close it.
+    pub fn toggle_dir(&mut self, path: &str) {
+        if !self.collapsed_dirs.remove(path) {
+            self.collapsed_dirs.insert(path.to_owned());
+        }
+    }
+}
 
 /// Quick filters applied to the file rail.
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -165,7 +199,7 @@ impl TreeNode {
 /// In flat mode (`tree_mode == false`), returns one [`RailRow::File`] per visible file
 /// in its original review order. In tree mode, groups visible files into a sorted
 /// collapsible directory tree with single-child directory compaction.
-pub fn build_rail_rows(
+fn build_rail_rows(
     files: &[FileDiff],
     insight: &[Insight],
     folded_files: &HashSet<usize>,
@@ -380,6 +414,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(f_sub.filter_files(&files, &insights), vec![1]);
+    }
+
+    #[test]
+    fn rail_rows_follow_its_tree_mode_filters_and_closed_dirs() {
+        let r = Review::new(
+            vec![
+                fake_file("src/a.rs", &[Decision::Pending]),
+                fake_file("src/b.rs", &[Decision::Approve]),
+                fake_file("README.md", &[Decision::Pending]),
+            ],
+            false,
+            crate::git::Source::Worktree,
+        );
+        let mut rail = Rail::default();
+        assert_eq!(rail.rows(&r), (rows_of(&[0, 1, 2]), 3));
+
+        rail.tree = true;
+        let (rows, shown) = rail.rows(&r);
+        assert_eq!((rows.len(), shown), (4, 3), "src/, its two files, README");
+        rail.toggle_dir("src");
+        assert_eq!(rail.rows(&r).0.len(), 2);
+        rail.toggle_dir("src");
+        assert_eq!(rail.rows(&r).0.len(), 4);
+
+        rail.filter.undecided_only = true;
+        assert_eq!(rail.rows(&r).1, 2);
+    }
+
+    fn rows_of(fis: &[usize]) -> Vec<RailRow> {
+        fis.iter()
+            .map(|&fi| RailRow::File { fi, depth: 0 })
+            .collect()
     }
 
     #[test]

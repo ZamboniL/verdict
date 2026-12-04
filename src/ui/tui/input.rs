@@ -47,13 +47,12 @@ impl App {
             return self.modal_key(k);
         }
         // Esc in normal mode dismisses an active in-diff search.
-        if k.code == KeyCode::Esc && self.search_active && self.r.lines.is_none() {
-            self.search_active = false;
-            self.search.compiled = None;
+        if k.code == KeyCode::Esc && self.search.is_active() && self.r.lines.is_none() {
+            self.search.close();
             return Action::None;
         }
         // N steps through active search matches in normal mode.
-        if k.code == KeyCode::Char('N') && !ctrl && self.search_active {
+        if k.code == KeyCode::Char('N') && !ctrl && self.search.is_active() {
             self.step_search(1);
             return Action::None;
         }
@@ -204,52 +203,36 @@ impl App {
             }
             Command::Help => self.state = State::Help,
             Command::Search => {
-                self.search_active = true;
-                self.search.recompute(&self.r.files);
+                self.search.open(&self.r.files);
                 self.state = State::Search;
             }
             Command::SearchMatch { forward } => {
-                if self.search_active && !self.search.matches.is_empty() {
-                    self.step_search(if forward { 1 } else { -1 });
-                } else {
-                    self.search_active = true;
-                    self.search.recompute(&self.r.files);
+                if !self.step_search(if forward { 1 } else { -1 }) {
+                    self.search.open(&self.r.files);
                     self.state = State::Search;
                 }
             }
-            Command::QuickOpen => {
-                let items = crate::nav::collect_quick_items(&self.r.files);
-                self.state = State::QuickOpen(QuickOpen {
-                    query: String::new(),
-                    selected: 0,
-                    items,
-                });
-            }
-            Command::Palette => {
-                self.state = State::CommandPalette(CommandPalette {
-                    query: String::new(),
-                    selected: 0,
-                });
-            }
+            Command::QuickOpen => self.state = State::QuickOpen(QuickOpen::new(&self.r.files)),
+            Command::Palette => self.state = State::CommandPalette(CommandPalette::new(false, "")),
             Command::ToggleFileTree => {
-                self.tree_view = !self.tree_view;
-                self.info(if self.tree_view {
+                self.rail.tree = !self.rail.tree;
+                self.info(if self.rail.tree {
                     "file rail: directory tree (click dir to collapse · Shift+click fold · right-click approve)"
                 } else {
                     "file rail: flat list"
                 });
             }
             Command::FilterUndecided => {
-                self.rail_filter.undecided_only = !self.rail_filter.undecided_only;
-                self.info(if self.rail_filter.undecided_only {
+                self.rail.filter.undecided_only = !self.rail.filter.undecided_only;
+                self.info(if self.rail.filter.undecided_only {
                     "file rail filter: undecided files only"
                 } else {
                     "file rail filter: showing all decision states"
                 });
             }
             Command::FilterFlagged => {
-                self.rail_filter.flagged_only = !self.rail_filter.flagged_only;
-                self.info(if self.rail_filter.flagged_only {
+                self.rail.filter.flagged_only = !self.rail.filter.flagged_only;
+                self.info(if self.rail.filter.flagged_only {
                     "file rail filter: flagged files only"
                 } else {
                     "file rail filter: showing flagged and unflagged files"
@@ -259,7 +242,7 @@ impl App {
                 self.state = State::FilterPath;
             }
             Command::ClearFilters => {
-                self.rail_filter.clear();
+                self.rail.filter.clear();
                 self.info("cleared all file rail filters");
             }
             Command::PeekSymbol => self.open_peek(),
@@ -362,8 +345,8 @@ impl App {
                                         if folded { "folded" } else { "unfolded" },
                                         file_indices.len()
                                     ));
-                                } else if !self.collapsed_dirs.remove(&path) {
-                                    self.collapsed_dirs.insert(path);
+                                } else {
+                                    self.rail.toggle_dir(&path);
                                 }
                             }
                         }
@@ -567,65 +550,25 @@ impl App {
         };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
-            KeyCode::Esc => {
-                self.state = State::Normal;
-                return Action::None;
-            }
-            KeyCode::Up => {
-                let n = crate::nav::filter_quick_items(&qo.items, &qo.query).len();
-                if n > 0 {
-                    qo.selected = if qo.selected == 0 {
-                        n - 1
-                    } else {
-                        qo.selected - 1
-                    };
-                }
-            }
-            KeyCode::Down => {
-                let n = crate::nav::filter_quick_items(&qo.items, &qo.query).len();
-                if n > 0 {
-                    qo.selected = (qo.selected + 1) % n;
-                }
-            }
-            KeyCode::Char('p') if ctrl => {
-                let n = crate::nav::filter_quick_items(&qo.items, &qo.query).len();
-                if n > 0 {
-                    qo.selected = if qo.selected == 0 {
-                        n - 1
-                    } else {
-                        qo.selected - 1
-                    };
-                }
-            }
-            KeyCode::Char('n') if ctrl => {
-                let n = crate::nav::filter_quick_items(&qo.items, &qo.query).len();
-                if n > 0 {
-                    qo.selected = (qo.selected + 1) % n;
-                }
-            }
+            KeyCode::Esc => self.state = State::Normal,
+            KeyCode::Up => qo.move_by(-1),
+            KeyCode::Down => qo.move_by(1),
+            KeyCode::Char('p') if ctrl => qo.move_by(-1),
+            KeyCode::Char('n') if ctrl => qo.move_by(1),
             KeyCode::Enter => {
-                let filtered = crate::nav::filter_quick_items(&qo.items, &qo.query);
-                let target = filtered.get(qo.selected).map(|(it, _)| (*it).clone());
+                qo.go(&mut self.r);
                 self.state = State::Normal;
-                if let Some(item) = target {
-                    item.go(&mut self.r);
-                }
-                return Action::None;
             }
             KeyCode::Backspace => {
                 qo.query.pop();
-                qo.selected = 0;
+                qo.edited();
             }
             KeyCode::Char(c) if !ctrl => {
-                if qo.query.is_empty() && c == '>' {
-                    self.state = State::CommandPalette(CommandPalette {
-                        query: String::new(),
-                        selected: 0,
-                    });
-                    return Action::None;
-                }
                 qo.query.push(c);
-                qo.selected = 0;
+                qo.edited();
+                if let Some(q) = qo.palette_query() {
+                    self.state = State::CommandPalette(CommandPalette::new(false, q));
+                }
             }
             _ => {}
         }
@@ -638,44 +581,13 @@ impl App {
         };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
-            KeyCode::Esc => {
-                self.state = State::Normal;
-            }
-            KeyCode::Up => {
-                let n = keys::filter_palette(&cp.query, false).len();
-                if n > 0 {
-                    cp.selected = if cp.selected == 0 {
-                        n - 1
-                    } else {
-                        cp.selected - 1
-                    };
-                }
-            }
-            KeyCode::Down => {
-                let n = keys::filter_palette(&cp.query, false).len();
-                if n > 0 {
-                    cp.selected = (cp.selected + 1) % n;
-                }
-            }
-            KeyCode::Char('p') if ctrl => {
-                let n = keys::filter_palette(&cp.query, false).len();
-                if n > 0 {
-                    cp.selected = if cp.selected == 0 {
-                        n - 1
-                    } else {
-                        cp.selected - 1
-                    };
-                }
-            }
-            KeyCode::Char('n') if ctrl => {
-                let n = keys::filter_palette(&cp.query, false).len();
-                if n > 0 {
-                    cp.selected = (cp.selected + 1) % n;
-                }
-            }
+            KeyCode::Esc => self.state = State::Normal,
+            KeyCode::Up => cp.move_by(-1),
+            KeyCode::Down => cp.move_by(1),
+            KeyCode::Char('p') if ctrl => cp.move_by(-1),
+            KeyCode::Char('n') if ctrl => cp.move_by(1),
             KeyCode::Enter => {
-                let filtered = keys::filter_palette(&cp.query, false);
-                let cmd = filtered.get(cp.selected).map(|(e, _)| e.command);
+                let cmd = cp.picked();
                 self.state = State::Normal;
                 if let Some(cmd) = cmd {
                     return self.run(cmd);
@@ -683,15 +595,15 @@ impl App {
             }
             KeyCode::Char('u') if ctrl => {
                 cp.query.clear();
-                cp.selected = 0;
+                cp.edited();
             }
             KeyCode::Backspace => {
                 cp.query.pop();
-                cp.selected = 0;
+                cp.edited();
             }
             KeyCode::Char(c) if !ctrl => {
                 cp.query.push(c);
-                cp.selected = 0;
+                cp.edited();
             }
             _ => {}
         }
@@ -702,102 +614,77 @@ impl App {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        let opts = &mut self.search.opts;
         match k.code {
             KeyCode::Esc => {
-                self.search_active = false;
-                self.search.compiled = None;
+                self.search.close();
                 self.state = State::Normal;
+                return Action::None;
             }
             KeyCode::Enter => {
                 if shift {
                     self.step_search(-1);
                 } else {
-                    self.jump_to_current_search();
+                    self.search.go(&mut self.r);
                     self.state = State::Normal;
                 }
+                return Action::None;
             }
-            KeyCode::Down => self.step_search(1),
-            KeyCode::Up => self.step_search(-1),
-            KeyCode::Char('n') if ctrl => self.step_search(1),
-            KeyCode::Char('p') if ctrl => self.step_search(-1),
-            KeyCode::Char('c' | 'C') if alt => {
-                self.search.opts.case_sensitive = !self.search.opts.case_sensitive;
-                self.search.current = 0;
-                self.search.recompute(&self.r.files);
-                self.jump_to_current_search();
+            KeyCode::Down => {
+                self.step_search(1);
+                return Action::None;
             }
-            KeyCode::Char('w' | 'W') if alt => {
-                self.search.opts.whole_word = !self.search.opts.whole_word;
-                self.search.current = 0;
-                self.search.recompute(&self.r.files);
-                self.jump_to_current_search();
+            KeyCode::Up => {
+                self.step_search(-1);
+                return Action::None;
             }
-            KeyCode::Char('r' | 'R') if alt => {
-                self.search.opts.regex = !self.search.opts.regex;
-                self.search.current = 0;
-                self.search.recompute(&self.r.files);
-                self.jump_to_current_search();
+            KeyCode::Char('n') if ctrl => {
+                self.step_search(1);
+                return Action::None;
             }
-            KeyCode::Char('u') if ctrl => {
-                self.search.query.clear();
-                self.search.current = 0;
-                self.search.recompute(&self.r.files);
+            KeyCode::Char('p') if ctrl => {
+                self.step_search(-1);
+                return Action::None;
             }
+            KeyCode::Char('c' | 'C') if alt => opts.case_sensitive = !opts.case_sensitive,
+            KeyCode::Char('w' | 'W') if alt => opts.whole_word = !opts.whole_word,
+            KeyCode::Char('r' | 'R') if alt => opts.regex = !opts.regex,
+            KeyCode::Char('u') if ctrl => self.search.query.clear(),
             KeyCode::Backspace => {
                 self.search.query.pop();
-                self.search.current = 0;
-                self.search.recompute(&self.r.files);
-                self.jump_to_current_search();
             }
-            KeyCode::Char(c) if !ctrl && !alt => {
-                self.search.query.push(c);
-                self.search.current = 0;
-                self.search.recompute(&self.r.files);
-                self.jump_to_current_search();
-            }
-            _ => {}
+            KeyCode::Char(c) if !ctrl && !alt => self.search.query.push(c),
+            _ => return Action::None,
         }
+        // The query or its options changed: search again and show the first match.
+        self.search.edited(&self.r.files);
+        self.search.go(&mut self.r);
         Action::None
     }
 
-    fn step_search(&mut self, delta: isize) {
-        let len = self.search.matches.len();
-        if len == 0 {
-            return;
-        }
-        self.search.current =
-            (self.search.current as isize + delta).rem_euclid(len as isize) as usize;
-        self.jump_to_current_search();
-    }
-
-    fn jump_to_current_search(&mut self) {
-        if let Some(&(fi, hi, li)) = self.search.matches.get(self.search.current) {
-            if self.r.collapsed.remove(&fi) {
-                self.r.touch_view();
-            }
-            self.r.select_hunk(fi, hi);
-            self.scroll_to_line = Some((fi, hi, li));
-        }
+    /// Move `delta` search matches on and show it. False when nothing matches.
+    fn step_search(&mut self, delta: isize) -> bool {
+        self.search.step(delta) && self.search.go(&mut self.r)
     }
 
     fn filter_path_key(&mut self, k: KeyEvent) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
             KeyCode::Esc => {
-                self.rail_filter.path_query.clear();
+                self.rail.filter.path_query.clear();
                 self.state = State::Normal;
             }
             KeyCode::Enter => {
                 self.state = State::Normal;
             }
             KeyCode::Char('u') if ctrl => {
-                self.rail_filter.path_query.clear();
+                self.rail.filter.path_query.clear();
             }
             KeyCode::Backspace => {
-                self.rail_filter.path_query.pop();
+                self.rail.filter.path_query.pop();
             }
             KeyCode::Char(c) if !ctrl => {
-                self.rail_filter.path_query.push(c);
+                self.rail.filter.path_query.push(c);
             }
             _ => {}
         }
@@ -966,12 +853,8 @@ pub(super) mod tests {
             rows_cache: Vec::new(),
             rows_key: None,
             line_drag: None,
-            search: super::super::TuiSearch::default(),
-            search_active: false,
-            scroll_to_line: None,
-            tree_view: false,
-            collapsed_dirs: std::collections::HashSet::new(),
-            rail_filter: crate::rail::RailFilter::default(),
+            search: crate::search::Search::default(),
+            rail: crate::rail::Rail::default(),
             rail_rows: Vec::new(),
         }
     }

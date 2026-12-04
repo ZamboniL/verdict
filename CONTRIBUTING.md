@@ -55,7 +55,9 @@ when it isn't the `verdict` on your `PATH`.
 | `src/base.rs` | what the working tree is compared with: the base commit (`.git/verdict/base.json`), when it moves, and the approved versions of files (`.git/verdict/approved.json`) |
 | `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), recording approvals (`apply.rs`), the feedback message (`feedback.rs`) |
 | `src/review.rs` | review state shared by both interfaces: decisions, selection, folds, line mode, submitting |
-| `src/nav.rs` | code navigation shared by both interfaces: the identifiers in a line or hunk, Quick-Open's index and matching, the Peek popup's state and the search behind it, and how to launch the external editor |
+| `src/nav.rs` | code navigation shared by both interfaces: the identifiers in a line or hunk, Quick-Open's items, query and selection, the Peek popup's state and the search behind it, and how to launch the external editor |
+| `src/search.rs` | the in-diff search shared by both interfaces: compiling the query, finding the matching lines, and the current match |
+| `src/rail.rs` | the file rail shared by both interfaces: its filters, tree mode and closed directories, and the rows it shows |
 | `src/draft.rs` | saving unsubmitted reviews and restoring them |
 | `src/session.rs` | per-session turn snapshots, and what a session's transcript says it touched |
 | `src/turn.rs` | reading a Claude Code transcript: the prompt, the commands the agent ran and whether they passed, sub-agents |
@@ -74,7 +76,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/highlight.rs` | the language and theme registry, and user grammars, themes and extensions |
 | `src/langs.rs` | which file gets which grammar, beyond what giallo knows |
 | `src/tm.rs` | reading TextMate grammars and VS Code themes |
-| `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap and help (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
+| `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap, help and Command Palette (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
 | `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `theme.rs` the Graphite and Stone Light palettes and bundled Geist fonts, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
 | `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, and `workflows.rs` checks the actions lockfile |

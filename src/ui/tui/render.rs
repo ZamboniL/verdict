@@ -23,6 +23,9 @@ struct Code<'a> {
     digits: usize,
     /// The identifier highlighted in this file.
     ident: Option<&'a str>,
+    /// The line holding the search's current match, if it's in this file, and which
+    /// of that line's matches it is. Lines are told apart by address.
+    current: Option<(&'a DLine, usize)>,
 }
 
 /// Line-number width for file `f`: wide enough for its longest side, and at least 3.
@@ -48,16 +51,8 @@ impl App {
         }
         let rows = std::mem::take(&mut self.rows_cache);
         let h = area.height as usize;
-        let line_jump = self.scroll_to_line.take();
         if self.r.take_moved() {
             self.scroll_into_view(&rows, h);
-        }
-        if let Some((fi, hi, li)) = line_jump
-            && let Some(at) = rows.iter().position(|r| {
-                (r.fi, r.hi) == (fi, Some(hi)) && [r.lines().0, r.lines().1].contains(&Some(li))
-            })
-        {
-            self.scroll = top_for(&rows, at, h);
         }
         self.scroll = self.scroll.min(rows.len().saturating_sub(1));
         self.visible.clear();
@@ -156,6 +151,11 @@ impl App {
             hl: f.hl.as_ref(),
             digits: digits(f),
             ident: self.r.highlight_in(r.fi),
+            current: self
+                .search
+                .current_match()
+                .filter(|m| m.fi == r.fi)
+                .map(|m| (&f.hunks[m.hi].lines[m.li], m.nth)),
         };
         let hi = r.hi.unwrap_or(0);
         match &r.kind {
@@ -429,15 +429,17 @@ impl App {
             .ident
             .map(|ident| crate::nav::find_occurrences(&l.text, ident))
             .unwrap_or_default();
-        let search_ranges = if self.search_active {
-            self.search
-                .compiled
-                .as_ref()
-                .map(|c| c.find_byte_ranges(&l.text))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let search_ranges = self
+            .search
+            .compiled()
+            .map(|c| c.find_byte_ranges(&l.text))
+            .unwrap_or_default();
+        let current_range: Vec<std::ops::Range<usize>> = c
+            .current
+            .filter(|(cl, _)| std::ptr::eq(*cl, l))
+            .and_then(|(_, nth)| search_ranges.get(nth).cloned())
+            .into_iter()
+            .collect();
         let emphasized = diff::cut_emph(raw, &l.emph)
             .into_iter()
             .map(|(text, st, inside)| (text, if inside { st.bg(emph) } else { st }));
@@ -463,6 +465,13 @@ impl App {
                 } else {
                     st
                 };
+                (text, st)
+            });
+        // The current match, drawn over the other matches in the accent color.
+        let segs = diff::cut_emph(segs, &current_range)
+            .into_iter()
+            .map(|(text, st, current)| {
+                let st = if current { st.bg(pal::ACCENT) } else { st };
                 (text.replace('\t', "    "), st)
             });
         let mut skip = hscroll;
@@ -618,6 +627,42 @@ mod tests {
     }
 
     #[test]
+    fn marks_only_the_current_occurrence_of_the_search_in_the_accent_color() {
+        let mut app = super::super::input::tests::test_app();
+        app.search.query = "c".into();
+        app.search.open(&app.r.files);
+        let l = DLine::new(Kind::Add, None, Some(2), "c = c2 + c;".into());
+        let other = DLine::new(Kind::Add, None, Some(3), "c = c2 + c;".into());
+        let code = Code {
+            hl: None,
+            digits: 3,
+            ident: None,
+            current: Some((&l, 1)),
+        };
+        let spans = app.code_spans(&l, code, 0);
+        let with = |bg| -> Vec<(String, usize)> {
+            let mut col = 0;
+            spans
+                .iter()
+                .filter_map(|s| {
+                    let at = col;
+                    col += s.content.chars().count();
+                    (s.style.bg == Some(bg)).then(|| (s.content.to_string(), at))
+                })
+                .collect()
+        };
+        // After the two-cell sign, `c2`'s `c` (column 6) is the second match.
+        assert_eq!(with(pal::ACCENT), [("c".to_string(), 6)]);
+        assert_eq!(with(pal::AMBER).len(), 2);
+        // The same text on another line isn't the current match.
+        assert!(
+            app.code_spans(&other, code, 0)
+                .iter()
+                .all(|s| s.style.bg != Some(pal::ACCENT))
+        );
+    }
+
+    #[test]
     fn marks_each_occurrence_of_the_highlighted_identifier() {
         let app = super::super::input::tests::test_app();
         let l = DLine::new(Kind::Add, None, Some(2), "c = c2 + c;".into());
@@ -625,6 +670,7 @@ mod tests {
             hl: None,
             digits: 3,
             ident: Some("c"),
+            current: None,
         };
         let marked: Vec<String> = app
             .code_spans(&l, code, 0)
