@@ -3786,7 +3786,7 @@ dependencies = [
 
 [[package]]
 name = "verdict"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anstyle-parse",
  "clap",
