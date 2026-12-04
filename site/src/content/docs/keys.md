@@ -63,6 +63,10 @@ Pressing the key of a hunk's current decision clears it.
 | `b` | ignore whitespace-only changes | |
 | `<` / `>` | resize split view panes | |
 | `Ctrl+F` | find text in the diff | window |
+| `Ctrl+P` | quick-open a changed file, or type `@symbol` to jump to a diff symbol | |
+| `d` | peek definition & find references (`Ctrl+Click` or right-click an identifier in the window) | |
+| `e`, `Ctrl+O` | open the selected file and line in your external editor | |
+| click / select identifier | softly highlight every matching occurrence in the current file | window |
 | `Space` | fold or unfold the file | |
 | `t` | switch to the Turn overview tab (or open the turn panel in the terminal) | |
 | `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks | |

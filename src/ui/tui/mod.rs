@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 use theme::pal;
-use tty::{Tty, install_panic_hook, run_editor};
+use tty::{Tty, install_panic_hook, run_editor, run_editor_plan};
 
 /// `n` as a terminal coordinate, held at `u16::MAX` instead of wrapping around.
 fn cells(n: usize) -> u16 {
@@ -56,6 +56,41 @@ struct Input {
     reason: Option<usize>,
 }
 
+/// State for the `Ctrl+P` / `@symbol` quick-open modal.
+struct QuickOpen {
+    query: String,
+    selected: usize,
+    items: Vec<crate::nav::QuickItem>,
+}
+
+/// Active tab in the TUI Peek popup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeekTab {
+    Definitions,
+    References,
+}
+
+/// State for the TUI Peek Definition & Find References popup.
+enum Peek {
+    /// Pick an identifier from the current hunk/line (or type one).
+    Pick {
+        query: String,
+        selected: usize,
+        candidates: Vec<String>,
+    },
+    /// The repo-wide search for `symbol` is still running; its result arrives on `rx`.
+    Searching {
+        symbol: String,
+        rx: mpsc::Receiver<crate::nav::PeekResult>,
+    },
+    /// View definitions & references with a code snippet preview.
+    View {
+        tab: PeekTab,
+        selected: usize,
+        result: crate::nav::PeekResult,
+    },
+}
+
 enum State {
     Normal,
     Input(Input),
@@ -64,11 +99,14 @@ enum State {
     Help,
     /// The agent's last message, scrolled down this many lines.
     Agent(u16),
+    QuickOpen(QuickOpen),
+    Peek(Peek),
 }
 
 enum Action {
     None,
     EditInput,
+    OpenEditor(crate::nav::EditorPlan),
 }
 
 struct App {
@@ -149,6 +187,9 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         if app.r.poll() {
             needs_draw = true;
         }
+        if app.poll_peek() {
+            needs_draw = true;
+        }
         if matches!(app.state, State::Normal) && app.reload(false) {
             needs_draw = true;
         }
@@ -164,6 +205,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         match app.handle(event::read().map_err(io)?) {
             Action::None => {}
             Action::EditInput => app.edit_input(&mut tty),
+            Action::OpenEditor(plan) => app.launch_editor(&mut tty, &plan),
         }
     }
     app.drafts.save(&app.r);
@@ -183,6 +225,38 @@ impl App {
             Err(e) => {
                 self.error(e);
                 self.state = State::Input(inp);
+            }
+        }
+    }
+
+    /// Launch an external editor for a source file at `file:line`.
+    fn launch_editor(&mut self, tty: &mut Tty, plan: &crate::nav::EditorPlan) {
+        let res = if plan.is_terminal {
+            run_editor_plan(tty, plan)
+        } else {
+            crate::nav::spawn_editor_detached(plan, &[])
+        };
+        match res {
+            Ok(()) => {
+                if !plan.is_terminal {
+                    self.info(format!("opened in {}", plan.name));
+                }
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn editor_action_for(&mut self, target: crate::nav::EditorTarget) -> Action {
+        let cfg = crate::ui::ui_config();
+        let Some(spec) = crate::nav::resolve_editor_spec(cfg.editor.as_deref()) else {
+            self.error("set [ui] editor in config.toml or $EDITOR to open files".into());
+            return Action::None;
+        };
+        match crate::nav::build_editor_plan(&spec, &target) {
+            Some(plan) => Action::OpenEditor(plan),
+            None => {
+                self.error("configured editor command is empty".into());
+                Action::None
             }
         }
     }

@@ -3,7 +3,7 @@
 //! and the help and agent-message boxes over the review.
 
 use super::theme::{fg, pal, severity_color, status_color, tone_color};
-use super::{App, Input, State, Target, cells};
+use super::{App, Input, Peek, PeekTab, QuickOpen, State, Target, cells};
 use crate::brief;
 use crate::diff::Decision;
 use crate::ui::keys::{HELP, Where};
@@ -69,6 +69,12 @@ impl App {
         if let State::Agent(scroll) = &mut self.state {
             let sections = brief::sections(&self.r);
             turn_box(f, area, &sections, scroll);
+        }
+        if let State::QuickOpen(qo) = &self.state {
+            quick_open_box(f, area, qo);
+        }
+        if let State::Peek(peek) = &self.state {
+            peek_box(f, area, peek);
         }
     }
 
@@ -247,7 +253,11 @@ impl App {
             State::ConfirmSubmit => {
                 f.render_widget(question(self.submit_question(), pal::ACCENT), status);
             }
-            State::Normal | State::Help | State::Agent(_) => {
+            State::Normal
+            | State::Help
+            | State::Agent(_)
+            | State::QuickOpen(_)
+            | State::Peek(_) => {
                 f.render_widget(self.status_line(), status);
                 f.render_widget(self.key_line(), keys);
             }
@@ -351,7 +361,7 @@ impl App {
     fn key_line(&self) -> Line<'static> {
         let Some(l) = self.r.lines else {
             return hint(
-                " j/k move · a/r/c/w hunk · A/R/C file · x clear · Enter note · ! rule · v lines · f full · s split · t turn · z noise · o commit · ? help · S submit · q quit",
+                " j/k move · Ctrl+P jump · d peek · e editor · a/r/c/w hunk · A/R/C file · x clear · v lines · f full · s split · t turn · ? help · S submit · q quit",
             );
         };
         let (a, b) = l.range();
@@ -519,6 +529,339 @@ fn help(f: &mut Frame, area: Rect) {
         ),
         rect,
     );
+}
+
+fn quick_open_box(f: &mut Frame, area: Rect, qo: &QuickOpen) {
+    use crate::nav::QuickItem;
+    let w = 74.min(area.width.saturating_sub(2)).max(24).min(area.width);
+    let h = 18
+        .min(area.height.saturating_sub(2))
+        .max(8)
+        .min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 4,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    let is_sym = qo.query.trim_start().starts_with('@');
+    let title = if is_sym {
+        " Quick Open: @symbol (↑↓ move · Enter jump · Esc close) "
+    } else {
+        " Quick Open: file or @symbol (↑↓ move · Enter jump · Esc close) "
+    };
+    let block = Block::bordered()
+        .title(title)
+        .border_style(fg(pal::ACCENT))
+        .style(Style::new().bg(pal::PANEL));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    let [input_row, list_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    f.render_widget(
+        Line::from(vec![
+            Span::styled(
+                " > ",
+                Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(&qo.query, fg(pal::TEXT)),
+        ]),
+        input_row,
+    );
+    f.set_cursor_position(Position {
+        x: input_row
+            .x
+            .saturating_add(3)
+            .saturating_add(cells(qo.query.width()))
+            .min(input_row.right().saturating_sub(1)),
+        y: input_row.y,
+    });
+
+    let filtered = crate::nav::filter_quick_items(&qo.items, &qo.query);
+    if filtered.is_empty() {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " No matching files or symbols in this diff.",
+                fg(pal::DIM),
+            ))),
+            list_area,
+        );
+        return;
+    }
+    let visible_rows = list_area.height as usize;
+    let sel = qo.selected.min(filtered.len() - 1);
+    let start = sel.saturating_sub(visible_rows.saturating_sub(1));
+    for (row, (item, _pos)) in filtered.iter().skip(start).take(visible_rows).enumerate() {
+        let idx = start + row;
+        let row_rect = Rect {
+            y: list_area.y.saturating_add(cells(row)),
+            height: 1,
+            ..list_area
+        };
+        if idx == sel {
+            f.buffer_mut()
+                .set_style(row_rect, Style::new().bg(pal::SEL));
+        }
+        let max_w = row_rect.width.saturating_sub(2) as usize;
+        let line = match item {
+            QuickItem::File {
+                path,
+                added,
+                removed,
+                ..
+            } => {
+                let stats = format!(" +{added} -{removed}");
+                let room = max_w.saturating_sub(stats.len());
+                Line::from(vec![
+                    Span::styled(format!(" {}", truncate_left(path, room)), fg(pal::TEXT)),
+                    Span::styled(format!(" +{added}"), fg(pal::GREEN)),
+                    Span::styled(format!(" -{removed}"), fg(pal::RED)),
+                ])
+            }
+            QuickItem::Symbol {
+                name,
+                kind,
+                path,
+                line_no,
+                ..
+            } => {
+                let loc = match line_no {
+                    Some(n) => format!(" {path}:{n}"),
+                    None => format!(" {path}"),
+                };
+                Line::from(vec![
+                    Span::styled(format!(" {kind:<6} "), fg(pal::ACCENT)),
+                    Span::styled(
+                        name.as_str(),
+                        Style::new().fg(pal::TEXT).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        truncate_left(&loc, max_w.saturating_sub(name.len() + 9)),
+                        fg(pal::DIM),
+                    ),
+                ])
+            }
+        };
+        f.render_widget(line, row_rect);
+    }
+}
+
+fn peek_box(f: &mut Frame, area: Rect, peek: &Peek) {
+    match peek {
+        Peek::Searching { symbol, .. } => {
+            let w = 52.min(area.width.saturating_sub(2)).max(24).min(area.width);
+            let h = 3.min(area.height);
+            let rect = Rect {
+                x: area.x + (area.width.saturating_sub(w)) / 2,
+                y: area.y + (area.height.saturating_sub(h)) / 4,
+                width: w,
+                height: h,
+            };
+            f.render_widget(Clear, rect);
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!(" searching for `{symbol}`…"),
+                    fg(pal::DIM),
+                )))
+                .block(
+                    Block::bordered()
+                        .title(" Peek (Esc cancel) ")
+                        .border_style(fg(pal::ACCENT))
+                        .style(Style::new().bg(pal::PANEL)),
+                ),
+                rect,
+            );
+        }
+        Peek::Pick {
+            query,
+            selected,
+            candidates,
+        } => {
+            let w = 52.min(area.width.saturating_sub(2)).max(24).min(area.width);
+            let h = 16
+                .min(area.height.saturating_sub(2))
+                .max(7)
+                .min(area.height);
+            let rect = Rect {
+                x: area.x + (area.width.saturating_sub(w)) / 2,
+                y: area.y + (area.height.saturating_sub(h)) / 4,
+                width: w,
+                height: h,
+            };
+            f.render_widget(Clear, rect);
+            let block = Block::bordered()
+                .title(" Peek symbol (Enter lookup · Esc close) ")
+                .border_style(fg(pal::ACCENT))
+                .style(Style::new().bg(pal::PANEL));
+            let inner = block.inner(rect);
+            f.render_widget(block, rect);
+            let [input_row, list_area] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+            f.render_widget(
+                Line::from(vec![
+                    Span::styled(
+                        " ? ",
+                        Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(query.as_str(), fg(pal::TEXT)),
+                ]),
+                input_row,
+            );
+            f.set_cursor_position(Position {
+                x: input_row
+                    .x
+                    .saturating_add(3)
+                    .saturating_add(cells(query.width()))
+                    .min(input_row.right().saturating_sub(1)),
+                y: input_row.y,
+            });
+            let filtered: Vec<&String> = candidates
+                .iter()
+                .filter(|c| crate::nav::fuzzy_score(c, query).is_some())
+                .collect();
+            let visible_rows = list_area.height as usize;
+            let sel = if filtered.is_empty() {
+                0
+            } else {
+                (*selected).min(filtered.len() - 1)
+            };
+            let start = sel.saturating_sub(visible_rows.saturating_sub(1));
+            for (row, sym) in filtered.iter().skip(start).take(visible_rows).enumerate() {
+                let row_rect = Rect {
+                    y: list_area.y.saturating_add(cells(row)),
+                    height: 1,
+                    ..list_area
+                };
+                if start + row == sel {
+                    f.buffer_mut()
+                        .set_style(row_rect, Style::new().bg(pal::SEL));
+                }
+                f.render_widget(
+                    Line::from(Span::styled(format!(" {sym}"), fg(pal::TEXT))),
+                    row_rect,
+                );
+            }
+        }
+        Peek::View {
+            tab,
+            selected,
+            result,
+        } => {
+            let w = (area.width * 9 / 10).clamp(40, 110).min(area.width);
+            let h = (area.height * 4 / 5).clamp(10, 28).min(area.height);
+            let rect = Rect {
+                x: area.x + (area.width.saturating_sub(w)) / 2,
+                y: area.y + (area.height.saturating_sub(h)) / 2,
+                width: w,
+                height: h,
+            };
+            f.render_widget(Clear, rect);
+            let active = match tab {
+                PeekTab::Definitions => format!(
+                    " [Defs: {}]  Refs: {} ",
+                    result.defs.len(),
+                    result.refs.len()
+                ),
+                PeekTab::References => format!(
+                    " Defs: {}  [Refs: {}] ",
+                    result.defs.len(),
+                    result.refs.len()
+                ),
+            };
+            let title = format!(
+                " Peek `{}`{active}(Tab switch · e editor · Enter open · Esc close) ",
+                result.symbol
+            );
+            let block = Block::bordered()
+                .title(title)
+                .border_style(fg(pal::ACCENT))
+                .style(Style::new().bg(pal::PANEL));
+            let inner = block.inner(rect);
+            f.render_widget(block, rect);
+
+            let hits = match tab {
+                PeekTab::Definitions => &result.defs,
+                PeekTab::References => &result.refs,
+            };
+            if hits.is_empty() {
+                f.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        format!(" No matches for `{}` in this tab.", result.symbol),
+                        fg(pal::DIM),
+                    ))),
+                    inner,
+                );
+                return;
+            }
+            let sel = (*selected).min(hits.len() - 1);
+            let [list_area, preview_area] =
+                Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)])
+                    .areas(inner);
+
+            let visible_rows = list_area.height as usize;
+            let start = sel.saturating_sub(visible_rows.saturating_sub(1));
+            for (row, hit) in hits.iter().skip(start).take(visible_rows).enumerate() {
+                let row_rect = Rect {
+                    y: list_area.y.saturating_add(cells(row)),
+                    height: 1,
+                    ..list_area
+                };
+                if start + row == sel {
+                    f.buffer_mut()
+                        .set_style(row_rect, Style::new().bg(pal::SEL));
+                }
+                let loc = format!(" {}:{} ", hit.path, hit.line);
+                let tag = if hit.diff_loc.is_some() {
+                    "[diff] "
+                } else {
+                    ""
+                };
+                f.render_widget(
+                    Line::from(vec![
+                        Span::styled(loc, fg(pal::ACCENT)),
+                        Span::styled(tag, fg(pal::GREEN)),
+                        Span::styled(hit.text.trim(), fg(pal::TEXT)),
+                    ]),
+                    row_rect,
+                );
+            }
+
+            if let Some(hit) = hits.get(sel) {
+                let preview_lines: Vec<Line> = hit
+                    .snippet
+                    .iter()
+                    .map(|(lno, text)| {
+                        let is_target = *lno == hit.line;
+                        let style = if is_target {
+                            Style::new()
+                                .fg(pal::TEXT)
+                                .bg(pal::SEL)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            fg(pal::DIM)
+                        };
+                        Line::from(vec![
+                            Span::styled(
+                                format!("{lno:>5} │ "),
+                                fg(if is_target { pal::ACCENT } else { pal::DIM }),
+                            ),
+                            Span::styled(text.as_str(), style),
+                        ])
+                    })
+                    .collect();
+                f.render_widget(
+                    Paragraph::new(preview_lines).block(
+                        Block::bordered()
+                            .title(format!(" {}:{} ", hit.path, hit.line))
+                            .border_style(fg(pal::DIM)),
+                    ),
+                    preview_area,
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

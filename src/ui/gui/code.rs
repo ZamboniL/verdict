@@ -101,6 +101,49 @@ fn set_code_sel(ctx: &egui::Context, sel: Option<CodeSelection>) {
     ctx.data_mut(|d| d.insert_temp(code_sel_id(), sel));
 }
 
+/// Code navigation action triggered from a code row (click, Ctrl+Click, selection, or context menu).
+#[derive(Clone, Debug)]
+pub(super) enum CodeNavAction {
+    /// Highlight occurrences of an identifier in file `fi` (`None` clears highlight).
+    HighlightIdent(usize, Option<String>),
+    /// Peek definition for `symbol`.
+    PeekDef(String),
+    /// Find references for `symbol`.
+    PeekRefs(String),
+    /// Open file `fi` at 1-based `line` in external editor.
+    OpenEditor(usize, usize),
+}
+
+fn code_nav_id() -> egui::Id {
+    egui::Id::unique("verdict_code_nav_action")
+}
+
+fn push_code_nav(ctx: &egui::Context, action: CodeNavAction) {
+    ctx.data_mut(|d| d.insert_temp(code_nav_id(), Some(action)));
+}
+
+pub(super) fn take_code_nav(ctx: &egui::Context) -> Option<CodeNavAction> {
+    ctx.data_mut(|d| {
+        let cur = d.get_temp::<Option<CodeNavAction>>(code_nav_id()).flatten();
+        if cur.is_some() {
+            d.insert_temp::<Option<CodeNavAction>>(code_nav_id(), None);
+        }
+        cur
+    })
+}
+
+/// Remembered right-click target for the code context menu.
+#[derive(Clone, Debug)]
+struct ContextTarget {
+    fi: usize,
+    line: Option<usize>,
+    ident: Option<String>,
+}
+
+fn context_target_id(block_id: egui::Id, pane: u8) -> egui::Id {
+    block_id.with(("ctx_target", pane))
+}
+
 /// Active gutter drag for multi-line comment selection within a single hunk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct GutterDrag {
@@ -387,6 +430,8 @@ pub(super) struct RowsOut {
     pub split_ratio: Option<f32>,
     /// Exact vertical spans of changed/accented rows for the overview ruler.
     pub ruler_marks: Vec<RulerMark>,
+    /// Target row rect to scroll into view in the outer vertical diff ScrollArea.
+    pub scroll_target: Option<(Rect, Option<egui::Align>)>,
 }
 
 /// Some rows of a hunk: `rows` index into `lines`, the same line twice in the unified
@@ -547,6 +592,7 @@ fn diff_lines(
         resp.on_hover_cursor(egui::CursorIcon::Default)
     };
 
+    let mut scroll_target = None;
     if c.scroll_to_cursor
         && let Some(cur) = c.cursor
         && let Some(i) = rows.iter().position(|&(li, _)| li == Some(cur))
@@ -554,7 +600,7 @@ fn diff_lines(
         let top = rect.top() + layout.row_top(i);
         let row_rect =
             Rect::from_min_size(pos2(rect.left(), top), vec2(width, layout.row_height(i)));
-        ui.scroll_to_rect(row_rect.with_min_y(row_rect.top() - c.pinned_h), None);
+        scroll_target = Some((row_rect.with_min_y(row_rect.top() - c.pinned_h), None));
     } else if c.scroll_to_match
         && let Some(m) = c.active_match
         && let Some(i) = rows.iter().position(|&(li, _)| li == Some(m))
@@ -562,7 +608,10 @@ fn diff_lines(
         let top = rect.top() + layout.row_top(i);
         let row_rect =
             Rect::from_min_size(pos2(rect.left(), top), vec2(width, layout.row_height(i)));
-        ui.scroll_to_rect(row_rect.with_min_y(row_rect.top() - c.pinned_h), None);
+        scroll_target = Some((
+            row_rect.with_min_y(row_rect.top() - c.pinned_h),
+            Some(egui::Align::Center),
+        ));
     }
 
     if ui.is_rect_visible(rect) {
@@ -609,6 +658,9 @@ fn diff_lines(
             }
             let galley = shape_line(&painter, l, c, &cache, wrap_w);
             let code_y = first_line_code_y(top, c);
+            if let Some(ident) = c.highlight_ident {
+                paint_ident_occurrences(&painter, pos2(text_left, code_y), &galley, ident, pal);
+            }
             if let Some(q) = c.search_query {
                 paint_search_matches(
                     &painter,
@@ -652,7 +704,10 @@ fn diff_lines(
         left.or(right).filter(|&li| lines[li].is_code() && !c.gap)
     };
 
-    let mut out = RowsOut::default();
+    let mut out = RowsOut {
+        scroll_target,
+        ..RowsOut::default()
+    };
     let mut gutter_active = false;
     if !c.gap
         && resp.drag_started_by(PointerButton::Primary)
@@ -950,6 +1005,9 @@ fn split_pane(
                 }
                 let galley = shape_line(&p, l, c, cache, wrap_w);
                 let code_y = first_line_code_y(top, c);
+                if let Some(ident) = c.highlight_ident {
+                    paint_ident_occurrences(&p, pos2(text_left, code_y), &galley, ident, pal);
+                }
                 if let Some(q) = c.search_query {
                     paint_search_matches(
                         &p,
@@ -1157,6 +1215,7 @@ fn split_lines(
     let block_rect = row_group.response.rect;
     let (left_out, right_out) = row_group.inner;
 
+    let mut scroll_target = None;
     if c.scroll_to_cursor
         && let Some(cur) = c.cursor
         && let Some(i) = pairs
@@ -1168,7 +1227,7 @@ fn split_lines(
             pos2(block_rect.left(), top),
             vec2(view_w, layout.row_height(i)),
         );
-        ui.scroll_to_rect(row.with_min_y(top - c.pinned_h), None);
+        scroll_target = Some((row.with_min_y(top - c.pinned_h), None));
     } else if c.scroll_to_match
         && let Some(m) = c.active_match
         && let Some(i) = pairs
@@ -1180,7 +1239,7 @@ fn split_lines(
             pos2(block_rect.left(), top),
             vec2(view_w, layout.row_height(i)),
         );
-        ui.scroll_to_rect(row.with_min_y(top - c.pinned_h), None);
+        scroll_target = Some((row.with_min_y(top - c.pinned_h), Some(egui::Align::Center)));
     }
 
     let mid = block_rect.left() + left_w;
@@ -1263,6 +1322,7 @@ fn split_lines(
 
     let mut out = RowsOut {
         split_ratio,
+        scroll_target,
         ruler_marks: if !c.gap {
             collect_row_marks(
                 block_rect.top(),
@@ -1409,6 +1469,10 @@ fn handle_code_selection(
                     head: (row, b),
                 }),
             );
+            let word: String = galley.text().chars().skip(a).take(b - a).collect();
+            if crate::nav::is_ident(&word) {
+                push_code_nav(ctx, CodeNavAction::HighlightIdent(c.id_salt.0, Some(word)));
+            }
             consumed = true;
         }
     } else if resp.drag_started_by(PointerButton::Primary)
@@ -1434,9 +1498,108 @@ fn handle_code_selection(
         sel.head = hit(pos);
         set_code_sel(ctx, Some(sel));
         consumed = true;
-    } else if resp.clicked() && get_code_sel(ctx).is_some() {
-        set_code_sel(ctx, None);
+    } else if resp.drag_stopped_by(PointerButton::Primary)
+        && let Some(sel) = get_code_sel(ctx)
+        && sel.block_id == block_id
+        && sel.pane == pane
+        && !sel.is_empty()
+    {
+        let ((r0, _), (r1, _)) = sel.ordered();
+        if r0 == r1 {
+            let text = extract_selected_text(lines, row_count, &row_line, sel, |l| {
+                shape_line(ui.painter(), l, c, cache, wrap_w)
+                    .text()
+                    .to_owned()
+            });
+            let trimmed = text.trim();
+            if crate::nav::is_ident(trimmed) {
+                push_code_nav(
+                    ctx,
+                    CodeNavAction::HighlightIdent(c.id_salt.0, Some(trimmed.to_owned())),
+                );
+            }
+        }
+    } else if resp.clicked() {
+        if get_code_sel(ctx).is_some() {
+            set_code_sel(ctx, None);
+        }
+        if let Some(pos) = resp.interact_pointer_pos().filter(|&p| in_code(p)) {
+            let (row, ch) = hit(pos);
+            if let Some(li) = row_line(row) {
+                let galley = shape_line(ui.painter(), &lines[li], c, cache, wrap_w);
+                let ident = crate::nav::ident_at_char(galley.text(), ch);
+                let cmd_held = ui.input(|i| i.modifiers.command);
+                if cmd_held && let Some(sym) = ident {
+                    push_code_nav(ctx, CodeNavAction::PeekDef(sym));
+                    consumed = true;
+                } else {
+                    push_code_nav(ctx, CodeNavAction::HighlightIdent(c.id_salt.0, ident));
+                }
+            }
+        }
     }
+
+    // Record right-click target for the context menu, replacing the last one even when
+    // this click missed the code, so the menu never offers a stale identifier or line.
+    if resp.secondary_clicked() {
+        let (line, ident) = match resp
+            .interact_pointer_pos()
+            .filter(|&p| in_code(p))
+            .map(hit)
+            .and_then(|(row, ch)| Some((row_line(row)?, ch)))
+        {
+            Some((li, ch)) => {
+                let galley = shape_line(ui.painter(), &lines[li], c, cache, wrap_w);
+                (
+                    crate::nav::working_line(lines, li),
+                    crate::nav::ident_at_char(galley.text(), ch),
+                )
+            }
+            None => (None, None),
+        };
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                context_target_id(block_id, pane),
+                ContextTarget {
+                    fi: c.id_salt.0,
+                    line,
+                    ident,
+                },
+            );
+        });
+    }
+
+    resp.context_menu(|ui| {
+        let target = ctx.data(|d| d.get_temp::<ContextTarget>(context_target_id(block_id, pane)));
+        if let Some(t) = target {
+            if let Some(sym) = t.ident {
+                if ui
+                    .button(format!("Peek Definition `{sym}`  (Ctrl+Click / d)"))
+                    .clicked()
+                {
+                    push_code_nav(ctx, CodeNavAction::PeekDef(sym.clone()));
+                    ui.close();
+                }
+                if ui.button(format!("Find References `{sym}`")).clicked() {
+                    push_code_nav(ctx, CodeNavAction::PeekRefs(sym.clone()));
+                    ui.close();
+                }
+                if ui.button(format!("Highlight `{sym}` in file")).clicked() {
+                    push_code_nav(ctx, CodeNavAction::HighlightIdent(t.fi, Some(sym)));
+                    ui.close();
+                }
+                ui.separator();
+            }
+            if let Some(lno) = t.line
+                && ui
+                    .button(format!("Open in external editor (:{lno})  (e)"))
+                    .clicked()
+            {
+                push_code_nav(ctx, CodeNavAction::OpenEditor(t.fi, lno));
+                ui.close();
+            }
+        }
+    });
 
     // Copy active selection in this pane on Ctrl+C / Cmd+C.
     if !ctx.text_edit_focused()
@@ -1457,6 +1620,61 @@ fn handle_code_selection(
     }
 
     consumed
+}
+
+/// Softly highlight every whole-word occurrence of `ident` in `galley`.
+fn paint_ident_occurrences(
+    p: &egui::Painter,
+    text_origin: egui::Pos2,
+    galley: &egui::Galley,
+    ident: &str,
+    pal: &Palette,
+) {
+    if ident.is_empty() {
+        return;
+    }
+    let text = galley.text();
+    let byte_ranges = crate::nav::find_occurrences(text, ident);
+    if byte_ranges.is_empty() {
+        return;
+    }
+    let fill = if pal.is_light {
+        Color32::from_rgba_unmultiplied(0x25, 0x63, 0xeb, 28)
+    } else {
+        Color32::from_rgba_unmultiplied(0x60, 0xa5, 0xfa, 34)
+    };
+    let border = Stroke::new(
+        1.0,
+        if pal.is_light {
+            Color32::from_rgba_unmultiplied(0x25, 0x63, 0xeb, 85)
+        } else {
+            Color32::from_rgba_unmultiplied(0x60, 0xa5, 0xfa, 90)
+        },
+    );
+    for br in byte_ranges {
+        let c0 = text[..br.start].chars().count();
+        let c1 = c0 + text[br].chars().count();
+        let mut row_start = 0usize;
+        for placed in &galley.rows {
+            let row_end = row_start + placed.row.glyphs.len();
+            let s0 = c0.max(row_start);
+            let s1 = c1.min(row_end);
+            if s0 < s1 {
+                let x0 = galley.pos_from_cursor(CCursor::new(s0)).left();
+                let x1 = if s1 == row_end {
+                    placed.rect().right()
+                } else {
+                    galley.pos_from_cursor(CCursor::new(s1)).left()
+                };
+                let hl = Rect::from_min_max(
+                    text_origin + vec2(x0, placed.rect().top()),
+                    text_origin + vec2(x1, placed.rect().bottom()),
+                );
+                p.rect(hl, 2.0, fill, border, egui::StrokeKind::Inside);
+            }
+            row_start = row_end;
+        }
+    }
 }
 
 /// Paint amber highlights over every case-insensitive match of `query` in `galley`.

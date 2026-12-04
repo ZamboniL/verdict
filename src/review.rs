@@ -606,6 +606,15 @@ impl Review {
         }
     }
 
+    /// Select hunk `(fi, hi)`, unfolding its file and scrolling it into view.
+    pub fn select_hunk(&mut self, fi: usize, hi: usize) {
+        if let Some(i) = self.flat.iter().position(|&p| p == (fi, hi)) {
+            self.select(i);
+        } else {
+            self.select_file(fi);
+        }
+    }
+
     /// Select the next hunk.
     pub fn next(&mut self) {
         self.select(self.sel + 1);

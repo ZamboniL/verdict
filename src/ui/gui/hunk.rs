@@ -73,6 +73,8 @@ pub(super) struct HunkCtx<'a> {
     pub active_match: Option<usize>,
     /// Scroll `active_match` into view on this frame.
     pub scroll_to_match: bool,
+    /// Identifier softly highlighted across this file (click or select).
+    pub highlight_ident: Option<&'a str>,
 }
 
 /// A piece of context attached to a hunk or file (agent note, flag, prior feedback).
@@ -107,6 +109,8 @@ pub(super) struct HunkOut {
     pub split_ratio: Option<f32>,
     /// Exact vertical spans of changed/accented rows for the overview ruler.
     pub ruler_marks: Vec<RulerMark>,
+    /// Target row rect to scroll into view in the outer vertical diff ScrollArea.
+    pub scroll_target: Option<(Rect, Option<Align>)>,
 }
 
 /// Actions from a pinned sticky hunk header (and its sticky note composer).
@@ -140,6 +144,7 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
         remove_comment: None,
         split_ratio: None,
         ruler_marks: Vec::new(),
+        scroll_target: None,
     };
 
     let inner = ui.scope(|ui| {
@@ -485,6 +490,7 @@ fn hunk_rows(ui: &mut egui::Ui, h: &mut Hunk, c: &HunkCtx, out: &mut HunkOut) {
         out.line_click = out.line_click.or(rows_out.line);
         out.split_ratio = out.split_ratio.or(rows_out.split_ratio);
         out.ruler_marks.extend(rows_out.ruler_marks);
+        out.scroll_target = out.scroll_target.or(rows_out.scroll_target);
         start = r + 1;
         for ci in ends {
             if comment_ui(ui, h, ci, c) {

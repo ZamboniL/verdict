@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Keys and the mouse.
 
-use super::{Action, App, Input, State, Target};
+use super::{Action, App, Input, Peek, PeekTab, QuickOpen, State, Target};
 use crate::diff;
 use crate::ui::keys::{self, Command, Key};
 use crossterm::event::{
@@ -81,6 +81,8 @@ impl App {
                 }
                 _ => {}
             },
+            State::QuickOpen(_) => return self.quick_open_key(k),
+            State::Peek(_) => return self.peek_key(k),
             State::Normal => {}
         }
         Action::None
@@ -181,6 +183,19 @@ impl App {
             }
             Command::Help => self.state = State::Help,
             Command::Search => {}
+            Command::QuickOpen => {
+                let items = crate::nav::collect_quick_items(&self.r.files);
+                self.state = State::QuickOpen(QuickOpen {
+                    query: String::new(),
+                    selected: 0,
+                    items,
+                });
+            }
+            Command::PeekSymbol => self.open_peek_picker(),
+            Command::OpenEditor => match crate::nav::current_editor_target(&self.repo, &self.r) {
+                Ok(target) => return self.editor_action_for(target),
+                Err(e) => self.error(e),
+            },
             Command::AskSubmit => self.state = State::ConfirmSubmit,
             Command::Submit => self.submit(),
             Command::Quit => self.ask_quit(),
@@ -389,6 +404,254 @@ impl Input {
             KeyCode::End => self.cur = self.buf.len(),
             _ => {}
         }
+    }
+}
+
+impl App {
+    fn quick_open_key(&mut self, k: KeyEvent) -> Action {
+        let State::QuickOpen(qo) = &mut self.state else {
+            return Action::None;
+        };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Esc => {
+                self.state = State::Normal;
+                return Action::None;
+            }
+            KeyCode::Up => {
+                let n = crate::nav::filter_quick_items(&qo.items, &qo.query).len();
+                if n > 0 {
+                    qo.selected = if qo.selected == 0 {
+                        n - 1
+                    } else {
+                        qo.selected - 1
+                    };
+                }
+            }
+            KeyCode::Down => {
+                let n = crate::nav::filter_quick_items(&qo.items, &qo.query).len();
+                if n > 0 {
+                    qo.selected = (qo.selected + 1) % n;
+                }
+            }
+            KeyCode::Char('p') if ctrl => {
+                let n = crate::nav::filter_quick_items(&qo.items, &qo.query).len();
+                if n > 0 {
+                    qo.selected = if qo.selected == 0 {
+                        n - 1
+                    } else {
+                        qo.selected - 1
+                    };
+                }
+            }
+            KeyCode::Char('n') if ctrl => {
+                let n = crate::nav::filter_quick_items(&qo.items, &qo.query).len();
+                if n > 0 {
+                    qo.selected = (qo.selected + 1) % n;
+                }
+            }
+            KeyCode::Enter => {
+                let filtered = crate::nav::filter_quick_items(&qo.items, &qo.query);
+                let target = filtered
+                    .get(qo.selected)
+                    .map(|(it, _)| (it.file_index(), it.hunk_index()));
+                self.state = State::Normal;
+                if let Some((fi, hi)) = target {
+                    self.r.select_hunk(fi, hi);
+                }
+                return Action::None;
+            }
+            KeyCode::Backspace => {
+                qo.query.pop();
+                qo.selected = 0;
+            }
+            KeyCode::Char(c) if !ctrl => {
+                qo.query.push(c);
+                qo.selected = 0;
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    /// Show the background Peek search's result once it arrives. True when the screen changed.
+    pub(super) fn poll_peek(&mut self) -> bool {
+        let State::Peek(Peek::Searching { rx, .. }) = &self.state else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(mut result) => {
+                crate::nav::locate_in_diff(&mut result, &self.r.files);
+                let tab = if result.defs.is_empty() && !result.refs.is_empty() {
+                    PeekTab::References
+                } else {
+                    PeekTab::Definitions
+                };
+                self.state = State::Peek(Peek::View {
+                    tab,
+                    selected: 0,
+                    result,
+                });
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.state = State::Normal;
+                self.error("symbol search failed".into());
+                true
+            }
+        }
+    }
+
+    fn open_peek_picker(&mut self) {
+        let Some((fi, hi)) = self.r.sel_pair() else {
+            return;
+        };
+        let hunk = &self.r.files[fi].hunks[hi];
+        let pref = self
+            .r
+            .lines
+            .filter(|ls| ls.fi == fi && ls.hi == hi)
+            .map(|ls| ls.cursor);
+        let candidates = crate::nav::identifiers_in_hunk(hunk, pref);
+        if candidates.is_empty() {
+            self.info("no identifiers found in this hunk");
+            return;
+        }
+        self.state = State::Peek(Peek::Pick {
+            query: String::new(),
+            selected: 0,
+            candidates,
+        });
+    }
+
+    fn peek_key(&mut self, k: KeyEvent) -> Action {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let mut open_symbol: Option<String> = None;
+        let mut jump_to: Option<(usize, usize)> = None;
+        let mut open_editor: Option<(String, usize)> = None;
+        let mut close = false;
+
+        match &mut self.state {
+            State::Peek(Peek::Pick {
+                query,
+                selected,
+                candidates,
+            }) => {
+                let filtered: Vec<&String> = candidates
+                    .iter()
+                    .filter(|c| crate::nav::fuzzy_score(c, query).is_some())
+                    .collect();
+                let n = filtered.len();
+                match k.code {
+                    KeyCode::Esc => close = true,
+                    KeyCode::Up => {
+                        if n > 0 {
+                            *selected = if *selected == 0 { n - 1 } else { *selected - 1 };
+                        }
+                    }
+                    KeyCode::Down => {
+                        if n > 0 {
+                            *selected = (*selected + 1) % n;
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(sym) = filtered.get(*selected) {
+                            open_symbol = Some((*sym).clone());
+                        } else if crate::nav::is_ident(query) {
+                            open_symbol = Some(query.trim().to_owned());
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        *selected = 0;
+                    }
+                    KeyCode::Char(c) if !ctrl => {
+                        query.push(c);
+                        *selected = 0;
+                    }
+                    _ => {}
+                }
+            }
+            State::Peek(Peek::Searching { .. }) => {
+                if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
+                    close = true;
+                }
+            }
+            State::Peek(Peek::View {
+                tab,
+                selected,
+                result,
+            }) => {
+                let hits = match *tab {
+                    PeekTab::Definitions => &result.defs,
+                    PeekTab::References => &result.refs,
+                };
+                let n = hits.len();
+                match k.code {
+                    KeyCode::Esc | KeyCode::Char('q') => close = true,
+                    KeyCode::Tab => {
+                        *tab = match *tab {
+                            PeekTab::Definitions => PeekTab::References,
+                            PeekTab::References => PeekTab::Definitions,
+                        };
+                        *selected = 0;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        if n > 0 {
+                            *selected = if *selected == 0 { n - 1 } else { *selected - 1 };
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if n > 0 {
+                            *selected = (*selected + 1) % n;
+                        }
+                    }
+                    KeyCode::Char('e') => {
+                        if let Some(hit) = hits.get(*selected) {
+                            open_editor = Some((hit.path.clone(), hit.line));
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(hit) = hits.get(*selected) {
+                            if let Some((fi, hi, _li)) = hit.diff_loc {
+                                jump_to = Some((fi, hi));
+                                close = true;
+                            } else {
+                                open_editor = Some((hit.path.clone(), hit.line));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+
+        if close {
+            self.state = State::Normal;
+        }
+        if let Some(sym) = open_symbol {
+            let ext = self
+                .r
+                .cur_file()
+                .and_then(|fi| self.r.files.get(fi))
+                .map(|f| f.ext().to_owned());
+            let rx = crate::nav::spawn_peek(self.repo.clone(), sym.clone(), ext);
+            self.state = State::Peek(Peek::Searching { symbol: sym, rx });
+        }
+        if let Some((fi, hi)) = jump_to {
+            self.r.select_hunk(fi, hi);
+        }
+        if let Some((path, line)) = open_editor {
+            let abs = self.repo.join(&path);
+            if abs.exists() {
+                return self.editor_action_for(crate::nav::EditorTarget { path: abs, line });
+            } else {
+                self.error(format!("{path} is not in the working tree"));
+            }
+        }
+        Action::None
     }
 }
 

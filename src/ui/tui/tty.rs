@@ -152,6 +152,25 @@ pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String,
     }
 }
 
+/// Open a source file at `file:line` in a terminal editor, suspending the TUI until it exits.
+pub(super) fn run_editor_plan(tty: &mut Tty, plan: &crate::nav::EditorPlan) -> Result<(), String> {
+    tty.leave();
+    let status = (|| {
+        std::process::Command::new(&plan.program)
+            .args(&plan.args)
+            .stdin(terminal_file(false)?)
+            .stdout(terminal_file(true)?)
+            .stderr(terminal_file(true)?)
+            .status()
+    })();
+    let _ = tty.enter();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("{} exited with {s}", plan.name)),
+        Err(e) => Err(format!("could not run {}: {e}", plan.name)),
+    }
+}
+
 /// `editor` on `path`, through the shell so the editor may carry arguments
 /// ("code --wait"), as git allows.
 #[cfg(not(windows))]

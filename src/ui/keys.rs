@@ -89,6 +89,12 @@ pub enum Command {
     Help,
     /// In-diff search (`Ctrl+F`).
     Search,
+    /// Quick-open fuzzy file & symbol jump (`Ctrl+P`).
+    QuickOpen,
+    /// Peek definition & find references (`d`).
+    PeekSymbol,
+    /// Open the selected file & line in an external editor (`e` / `Ctrl+O`).
+    OpenEditor,
     /// Read the diff again (watch mode does it by itself).
     Reload,
     /// Submit, asking first.
@@ -111,6 +117,8 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
             K::Char('u') => Some(C::ScrollPage { down: false }),
             K::Char('c') => Some(C::Quit),
             K::Char('f') => Some(C::Search),
+            K::Char('p') => Some(C::QuickOpen),
+            K::Char('o') => Some(C::OpenEditor),
             K::Char('r') => Some(C::Reload),
             _ => None,
         };
@@ -175,6 +183,8 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Enter | K::Char('i') => C::Note,
         K::Char('m') => C::GeneralNote,
         K::Char('o') => C::ToggleCommit,
+        K::Char('e') => C::OpenEditor,
+        K::Char('d') => C::PeekSymbol,
         K::Char('h') | K::Left => C::ScrollSideways { right: false },
         K::Char('l') | K::Right => C::ScrollSideways { right: true },
         K::Char('0') => C::ScrollHome,
@@ -275,6 +285,9 @@ pub const HELP: &[HelpRow] = {
         row("b", "ignore whitespace-only changes", Both),
         row("< / >", "resize split view panes", Both),
         row("Ctrl+F", "find text in the diff", Gui),
+        row("Ctrl+P", "quick-open file or @symbol in the diff", Both),
+        row("d", "peek definition & find references", Both),
+        row("e, Ctrl+O", "open file at line in external editor", Both),
         row("Space", "fold / unfold the file", Both),
         row("h / l, ← / →, 0", "scroll sideways / back", Both),
         row("Ctrl+D / Ctrl+U", "scroll half a page", Tui),

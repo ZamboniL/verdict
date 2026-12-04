@@ -8,6 +8,7 @@ mod code;
 mod diff;
 mod hunk;
 mod icons;
+mod overlays;
 mod panels;
 mod theme;
 mod widgets;
@@ -159,6 +160,9 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 hscroll_cmd: None,
                 expanded_gaps: HashMap::new(),
                 search: SearchState::default(),
+                quick_open: overlays::QuickOpenState::default(),
+                peek: overlays::PeekState::default(),
+                highlighted_ident: None,
                 ruler_scroll_y: None,
             }))
         }),
@@ -213,6 +217,12 @@ struct App {
     expanded_gaps: HashMap<(usize, usize), ExpandedGap>,
     /// In-diff search (`Ctrl+F`).
     search: SearchState,
+    /// Quick-open fuzzy file & `@symbol` jump (`Ctrl+P`).
+    quick_open: overlays::QuickOpenState,
+    /// Unified Peek Definition & Find References popup (`d` / `Ctrl+Click`).
+    peek: overlays::PeekState,
+    /// Identifier currently highlighted across the active file `(fi, ident)` (click or select).
+    highlighted_ident: Option<(usize, String)>,
     /// One-shot vertical scroll offset requested by clicking/dragging the overview ruler.
     ruler_scroll_y: Option<f32>,
 }
@@ -223,6 +233,12 @@ struct App {
 struct Focus {
     /// Scroll the selection into view.
     scroll_to_sel: bool,
+    /// Scroll a specific hunk line `(fi, hi, li)` into view (takes priority over `scroll_to_sel`).
+    /// Kept until the row is laid out and scrolled to, which can take a few frames when
+    /// the jump just unfolded its file; `scroll_to_sel` brings the hunk close meanwhile.
+    scroll_to_line: Option<(usize, usize, usize)>,
+    /// Frames `scroll_to_line` has waited, so a row that never appears can't pin the view.
+    scroll_to_line_age: u8,
     /// The selected hunk's note.
     hunk_note: bool,
     /// This file's note.
@@ -247,6 +263,40 @@ impl Focus {
 }
 
 impl App {
+    /// Open `target` in the user's configured external editor (`[ui] editor`, `$VISUAL`, `$EDITOR`).
+    pub(super) fn open_editor_target(&mut self, target: crate::nav::EditorTarget) {
+        let cfg = crate::ui::ui_config();
+        let Some(spec) = crate::nav::resolve_editor_spec(cfg.editor.as_deref()) else {
+            self.notice = Some("Set [ui] editor in config.toml or $EDITOR to open files.".into());
+            return;
+        };
+        let Some(plan) = crate::nav::build_editor_plan(&spec, &target) else {
+            self.notice = Some("Configured editor command is empty.".into());
+            return;
+        };
+        match crate::nav::spawn_editor_detached(&plan, &cfg.terminal) {
+            Ok(()) => {
+                let rel = target
+                    .path
+                    .strip_prefix(&self.repo)
+                    .unwrap_or(&target.path)
+                    .display();
+                self.notice = Some(format!("Opened {rel}:{} in {}.", target.line, plan.name));
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    /// Open repo-relative `path` at 1-based `line` in the external editor.
+    pub(super) fn open_file_in_editor(&mut self, path: &str, line: usize) {
+        let abs = self.repo.join(path);
+        if !abs.exists() {
+            self.notice = Some(format!("{path} is not in the working tree."));
+            return;
+        }
+        self.open_editor_target(crate::nav::EditorTarget { path: abs, line });
+    }
+
     /// Switch between Graphite (dark) and Stone Light (light), updating egui
     /// visuals and re-highlighting files with a matching syntax theme. The next
     /// window opens in the theme picked here.
@@ -344,15 +394,22 @@ impl App {
     /// The first key press this frame that's a shortcut, carried out. While a text
     /// box has focus only submitting counts: every other key is typing.
     fn keyboard(&mut self, ctx: &egui::Context) {
+        if self.quick_open.open || self.peek.open {
+            return;
+        }
         let typing = ctx.text_edit_focused();
         let line_mode = self.r.lines.is_some();
 
-        // Esc outside a text box closes search, an open footer drawer, or returns from Turn tab.
+        // Esc outside a text box closes search, clears highlighted identifier, closes an open footer drawer, or returns from Turn tab.
         if !typing && !line_mode {
             let esc = ctx.input(|i| i.key_pressed(Key::Escape));
             if esc {
                 if self.search.open {
                     self.search.open = false;
+                    return;
+                }
+                if self.highlighted_ident.is_some() {
+                    self.highlighted_ident = None;
                     return;
                 }
                 if self.drawer.is_some() {
@@ -382,7 +439,8 @@ impl App {
                 }
                 let k = key_of(*key, modifiers.shift)?;
                 let cmd = keys::command(k, modifiers.command, line_mode)?;
-                (!typing || matches!(cmd, Command::Submit | Command::Search)).then_some((n, cmd))
+                (!typing || matches!(cmd, Command::Submit | Command::Search | Command::QuickOpen))
+                    .then_some((n, cmd))
             })
         });
         let Some((n, cmd)) = found else {
@@ -533,6 +591,12 @@ impl App {
                 self.search.open = true;
                 self.search.focus_input = true;
             }
+            Command::QuickOpen => self.open_quick_open(),
+            Command::PeekSymbol => self.trigger_peek_key(),
+            Command::OpenEditor => match crate::nav::current_editor_target(&self.repo, &self.r) {
+                Ok(target) => self.open_editor_target(target),
+                Err(e) => self.notice = Some(e),
+            },
             Command::AddRule => {
                 self.drawer = Some(FooterDrawer::Feedback);
                 let i = self.r.add_rule();
@@ -688,6 +752,29 @@ impl eframe::App for App {
                 Tab::Turn => self.turn_view(ui, &sections, &pal),
             });
 
+        if let Some(action) = code::take_code_nav(&ctx) {
+            match action {
+                code::CodeNavAction::HighlightIdent(fi, ident) => {
+                    self.highlighted_ident = ident.map(|s| (fi, s));
+                }
+                code::CodeNavAction::PeekDef(sym) => {
+                    self.open_peek(&sym, overlays::PeekTab::Definitions);
+                }
+                code::CodeNavAction::PeekRefs(sym) => {
+                    self.open_peek(&sym, overlays::PeekTab::References);
+                }
+                code::CodeNavAction::OpenEditor(fi, line) => {
+                    if let Some(f) = self.r.files.get(fi) {
+                        let path = f.path.clone();
+                        self.open_file_in_editor(&path, line);
+                    }
+                }
+            }
+        }
+
+        self.quick_open_overlay(&ctx, &pal);
+        self.peek_overlay(&ctx, &pal);
+
         if self.frame == chrome::Frame::Own {
             chrome::edges(&ctx, &pal);
         }
@@ -769,6 +856,9 @@ mod tests {
             hscroll_cmd: None,
             expanded_gaps: HashMap::new(),
             search: SearchState::default(),
+            quick_open: overlays::QuickOpenState::default(),
+            peek: overlays::PeekState::default(),
+            highlighted_ident: None,
             ruler_scroll_y: None,
         };
         let ctx = egui::Context::default();

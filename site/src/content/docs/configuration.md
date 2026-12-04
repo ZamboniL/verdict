@@ -30,6 +30,7 @@ mode = "auto"
 layout = "unified"
 tmux = "popup"
 terminal = ["wezterm", "start", "--"]
+editor = "code"
 
 [review]
 order = "risk"
@@ -102,7 +103,30 @@ terminal = ["wezterm", "start", "--"]
 # terminal = ["gnome-terminal", "--wait", "--"]
 ```
 
-A string is split on spaces, so `terminal = "wezterm start --"` works too.
+A string is split on spaces, so `terminal = "wezterm start --"` works too. When
+you press `e` in the window and your editor is a terminal editor (`nvim`, `vim`,
+`hx`), verdict also uses `terminal` to launch it.
+
+### `editor`
+
+External editor used when you press `e` or `Ctrl+O` (outside a text box) to open
+the current file at its exact line. Falls back to `$VISUAL`, then `$EDITOR`.
+
+verdict automatically passes the right line-number flag for common editors
+(`code`, `cursor`, `zed`, `subl`, `nvim`, `vim`, `hx`, `nano`, `emacs`, `idea`,
+`rustrover`, and other JetBrains IDEs). You can also write a custom template
+using `{file}` and `{line}`:
+
+```toml
+editor = "code"
+# editor = "my-editor --open {file} --line {line}"
+```
+
+If your template has `{line}` but no `{file}`, verdict adds the file path as the
+last argument.
+
+On a removed line, the editor opens at the spot where that line used to be in
+the current file, since the line itself no longer exists there.
 
 ## `[review]`
 

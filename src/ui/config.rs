@@ -36,6 +36,8 @@ pub struct UiConfig {
     pub auto_split: bool,
     /// Where the hook opens the terminal interface inside tmux.
     pub tmux: TmuxPlace,
+    /// External editor command for opening a file at `file:line`, e.g. `"code"` or `"nvim"`.
+    pub editor: Option<String>,
 }
 
 /// `[ui] tmux = "popup" | "split" | "window"`.
@@ -83,6 +85,12 @@ pub fn ui_config() -> UiConfig {
             Some("window") => TmuxPlace::Window,
             _ => TmuxPlace::Popup,
         },
+        editor: ui
+            .get("editor")
+            .and_then(|e| e.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
     }
 }
 

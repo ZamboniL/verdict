@@ -12,6 +12,7 @@ mod github;
 mod handoff;
 mod highlight;
 mod langs;
+mod nav;
 mod notes;
 mod packs;
 mod plugins;

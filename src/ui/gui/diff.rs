@@ -42,6 +42,7 @@ struct Clicks {
     split_ratio: Option<f32>,
     expand_gap: Option<(usize, usize, ExpandDir)>,
     ruler_scroll: Option<f32>,
+    open_editor: Option<(usize, usize)>,
 }
 
 /// Measurements and review state shared by every file section.
@@ -62,6 +63,7 @@ struct View<'a> {
     search_by_hunk: &'a HashMap<(usize, usize), Vec<usize>>,
     active_match: Option<(usize, usize, usize)>,
     scroll_to_match: bool,
+    highlighted_ident: Option<(usize, &'a str)>,
 }
 
 /// One file's context in the review.
@@ -224,7 +226,21 @@ impl App {
         } else {
             None
         };
-        let scroll_to_match = std::mem::take(&mut self.search.jump);
+        // Frames a line jump may wait for its row to be laid out before it's dropped.
+        const LINE_JUMP_FRAMES: u8 = 30;
+        let scroll_line_jump = self.focus.scroll_to_line;
+        if scroll_line_jump.is_some() {
+            self.focus.scroll_to_line_age += 1;
+            if self.focus.scroll_to_line_age > LINE_JUMP_FRAMES {
+                self.focus.scroll_to_line = None;
+            } else {
+                ui.ctx().request_repaint();
+            }
+        } else {
+            self.focus.scroll_to_line_age = 0;
+        }
+        let active_match = scroll_line_jump.or(active_match);
+        let scroll_to_match = std::mem::take(&mut self.search.jump) || scroll_line_jump.is_some();
         let search_query =
             (self.search.open && !self.search.query.is_empty()).then(|| self.search.query.clone());
         let mut search_by_hunk: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
@@ -294,6 +310,10 @@ impl App {
                 search_by_hunk: &search_by_hunk,
                 active_match,
                 scroll_to_match,
+                highlighted_ident: self
+                    .highlighted_ident
+                    .as_ref()
+                    .map(|(fi, s)| (*fi, s.as_str())),
             };
 
             let Review {
@@ -548,6 +568,12 @@ impl App {
             self.split_ratio_dirty = true;
             ctx.request_repaint();
         }
+        if let Some((fi, line)) = c.open_editor
+            && let Some(f) = self.r.files.get(fi)
+        {
+            let path = f.path.clone();
+            self.open_file_in_editor(&path, line);
+        }
         if self.split_ratio_dirty && !ctx.input(|i| i.pointer.any_down()) {
             self.split_ratio_dirty = false;
             if self.capture.is_none() {
@@ -789,6 +815,17 @@ fn file_header_row(
                 {
                     clicks.full = Some(fi);
                 }
+            }
+            if text_link(ui, "Open", pal.faint, pal.text)
+                .on_hover_text("Open file in external editor  (e / Ctrl+O)")
+                .clicked()
+            {
+                let line = f
+                    .hunks
+                    .first()
+                    .and_then(|h| crate::nav::first_change_line(&h.lines))
+                    .unwrap_or(1);
+                clicks.open_editor = Some((fi, line));
             }
             if let Some(mode) = f.file_mode
                 && sec.file_note_hidden
@@ -1090,6 +1127,9 @@ fn file_hunks(
         search_lines: &[],
         active_match: None,
         scroll_to_match: false,
+        highlight_ident: view
+            .highlighted_ident
+            .and_then(|(hfi, s)| (hfi == fi).then_some(s)),
     };
 
     for (hi, h) in hunks.iter_mut().enumerate() {
@@ -1180,6 +1220,17 @@ fn file_hunks(
             }
             if pinned.toggle_note_hide {
                 clicks.toggle_hunk_note_hide = Some((fi, hi));
+            }
+        }
+        if let Some((target, align)) = out.scroll_target {
+            ui.scroll_to_rect(target, align);
+            focus.scroll_to_sel = false;
+            // The line jump has reached its row; stop asking for it.
+            if focus
+                .scroll_to_line
+                .is_some_and(|(lf, lh, _)| (lf, lh) == (fi, hi))
+            {
+                focus.scroll_to_line = None;
             }
         }
         if scroll_to_cursor {
