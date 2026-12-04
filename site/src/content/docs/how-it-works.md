@@ -52,7 +52,7 @@ whether it's committed or not, until you approve it.
 
 ## When the base moves
 
-The base commit moves to HEAD in three cases:
+The base commit moves in four cases. In the first three, it moves to HEAD:
 
 1. A new turn starts, and the last review approved everything it showed. Commits
    made between turns, your own and the ones a `git pull` brings in, are taken as
@@ -66,6 +66,13 @@ The base commit moves to HEAD in three cases:
    to review. This also holds in the middle of a turn: if the agent switches
    branches, the review shows its edits on top of the new branch, and leaves out
    the differences between the two branches.
+4. Someone merges another branch in, as `git merge origin/main` does. The base
+   moves to the merge commit, so the review leaves out what the merge brought in.
+   You won't see how the merge resolved conflicts, or commits made before it.
+
+The fourth case applies when the merged branch came from a fetch, or doesn't
+contain the base commit. A local branch the agent started during the review
+stays under review when it's merged.
 
 While a review has left something unapproved, new turns keep the same base
 commit, so a change the agent committed stays in front of you until you approve

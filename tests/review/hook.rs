@@ -220,6 +220,82 @@ fn hook_branch_switch_mid_turn_shows_only_the_agents_edits() {
 }
 
 #[test]
+fn hook_merging_main_mid_turn_shows_only_the_agents_edits() {
+    let w = World::with("hook-merge", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    w.git(&["checkout", "-qb", "feature"]);
+    w.write("f.txt", "feature\n");
+    w.commit_all("feature work");
+    // Someone else's work lands on main after feature forked.
+    w.git(&["checkout", "-q", "main"]);
+    w.write("a.txt", "a on main\n");
+    w.write("m.txt", "main file\n");
+    w.commit_all("main work");
+    w.git(&["checkout", "-q", "feature"]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("merge main and edit b");
+    agent.git(&["merge", "-q", "--no-edit", "main"]);
+    agent.edit("b.txt", "b by agent\n");
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["b.txt"]);
+    assert_eq!(s.changes("b.txt"), ["-b", "+b by agent"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+}
+
+#[test]
+fn hook_merging_main_into_unreviewed_commits_drops_what_came_in() {
+    let w = World::with("hook-merge-pending", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    w.git(&["checkout", "-qb", "feature"]);
+    w.git(&["checkout", "-q", "main"]);
+    w.write("m.txt", "main file\n");
+    w.commit_all("main work");
+    // As a fetch would leave it: main's new work is on the remote.
+    w.git(&["update-ref", "refs/remotes/origin/main", "main"]);
+    w.git(&["checkout", "-q", "feature"]);
+    // A turn whose commit the reviewer leaves unapproved, so the base stays put.
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a and commit");
+    agent.edit("a.txt", "a by agent\n");
+    agent.git(&["commit", "-qam", "agent"]);
+    let mut r = agent.stop();
+    r.open().unwrap();
+    assert_eq!(r.submit(), None);
+    r.finish();
+    // The next turn merges main, then edits b.
+    agent.prompt("merge main and edit b");
+    agent.git(&["merge", "-q", "--no-edit", "origin/main"]);
+    agent.edit("b.txt", "b by agent\n");
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["b.txt"]);
+    r.quit();
+    r.finish();
+}
+
+#[test]
+fn hook_merging_the_agents_own_branch_keeps_it_in_review() {
+    let w = World::with("hook-merge-own", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("work on a branch and merge it");
+    agent.git(&["checkout", "-qb", "topic"]);
+    agent.edit("t.txt", "topic\n");
+    agent.git(&["add", "t.txt"]);
+    agent.git(&["commit", "-qm", "topic"]);
+    agent.git(&["checkout", "-q", "main"]);
+    agent.edit("a.txt", "a by agent\n");
+    agent.git(&["commit", "-qam", "main side"]);
+    agent.git(&["merge", "-q", "--no-edit", "topic"]);
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["a.txt", "t.txt"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+}
+
+#[test]
 fn hook_asks_for_a_commit_when_told_to() {
     let w = World::with("hook-commit-ask", &[("a.txt", "a\n")]);
     let agent = Agent::new(&w, "s1");
