@@ -99,6 +99,12 @@ pub struct Review {
     moved: bool,
     /// Line mode: lines picked for a comment, in the selected hunk.
     pub lines: Option<LineSel>,
+    /// The identifier highlighted wherever it appears in one file's code, as
+    /// `(fi, identifier)`. See [`Review::highlight_in`].
+    pub highlight: Option<(usize, String)>,
+    /// A line a jump asked to bring into view, as `(fi, hi, li)`. The interface
+    /// scrolls to it once the line is laid out, and then clears it.
+    pub jump_line: Option<(usize, usize, usize)>,
     /// What the agent's transcript says about the turn, when known.
     pub turn: Option<TurnInfo>,
     /// Flags, noise and authorship, one per file.
@@ -181,6 +187,8 @@ impl Review {
             dirty: false,
             moved: true,
             lines: None,
+            highlight: None,
+            jump_line: None,
         }
     }
 
@@ -506,6 +514,13 @@ impl Review {
                 new.select_quietly(nfi, nhi);
             }
         }
+        // The highlight stays on its file, by path.
+        if let Some((fi, ident)) = self.highlight.take()
+            && let Some(path) = path_of(self, fi)
+            && let Some(nfi) = new.files.iter().position(|f| f.path == path)
+        {
+            new.highlight = Some((nfi, ident));
+        }
         new
     }
 
@@ -806,6 +821,43 @@ impl Review {
         });
         self.moved = true;
         Effect::None
+    }
+
+    /// Go to line `li` of hunk `(fi, hi)`, highlighting `ident` in that file when
+    /// given. The hunk is selected and the line is scrolled into view (see
+    /// [`Review::jump_line`]); without a line, or past the hunk's end, the hunk alone
+    /// is. Peek and Quick-Open jump here.
+    pub fn jump_to(&mut self, fi: usize, hi: usize, li: Option<usize>, ident: Option<String>) {
+        self.select_hunk(fi, hi);
+        if self.sel_pair() != Some((fi, hi)) {
+            return;
+        }
+        if ident.is_some() {
+            self.set_highlight(fi, ident);
+        }
+        self.jump_line = li
+            .filter(|&li| li < self.files[fi].hunks[hi].lines.len())
+            .map(|li| (fi, hi, li));
+    }
+
+    /// Highlight `ident` wherever it appears in file `fi`'s code, or with `None`,
+    /// stop highlighting. Anything that isn't an identifier also stops it.
+    pub fn set_highlight(&mut self, fi: usize, ident: Option<String>) {
+        self.highlight = ident.filter(|s| crate::nav::is_ident(s)).map(|s| (fi, s));
+    }
+
+    /// Stop highlighting. Whether anything was highlighted.
+    pub fn clear_highlight(&mut self) -> bool {
+        self.highlight.take().is_some()
+    }
+
+    /// The identifier highlighted in file `fi`, if any. A highlight belongs to one
+    /// file: the same name elsewhere may mean something else.
+    pub fn highlight_in(&self, fi: usize) -> Option<&str> {
+        self.highlight
+            .as_ref()
+            .filter(|(hfi, _)| *hfi == fi)
+            .map(|(_, s)| s.as_str())
     }
 
     /// Move the line cursor. Extending grows the selection within the hunk; otherwise
@@ -1519,6 +1571,43 @@ mod tests {
         // Selecting another hunk leaves line mode.
         r.next_file();
         assert!(r.lines.is_none());
+    }
+
+    #[test]
+    fn jump_to_selects_the_hunk_asks_for_the_line_and_highlights_the_symbol() {
+        let mut r = review();
+        // a.txt's second hunk: lines i, j, k as context, then -l, +L, then m.
+        r.jump_to(0, 1, Some(4), Some("L".into()));
+        assert_eq!(r.sel_pair(), Some((0, 1)));
+        assert_eq!(r.jump_line, Some((0, 1, 4)));
+        assert_eq!(r.highlight_in(0), Some("L"));
+        assert_eq!(r.highlight_in(1), None);
+        assert!(r.take_moved());
+        // Line mode is left alone: a jump doesn't start it.
+        assert!(r.lines.is_none());
+        // Without a symbol the highlight stays; no line, or one past the hunk, asks for none.
+        r.jump_to(1, 0, None, None);
+        assert_eq!(r.sel_pair(), Some((1, 0)));
+        assert_eq!(r.jump_line, None);
+        assert_eq!(r.highlight_in(0), Some("L"));
+        r.jump_to(0, 0, Some(99), None);
+        assert_eq!(r.jump_line, None);
+    }
+
+    #[test]
+    fn highlight_takes_only_identifiers_and_follows_its_file_on_reload() {
+        let mut r = review();
+        r.set_highlight(1, Some("not one".into()));
+        assert_eq!(r.highlight, None);
+        r.set_highlight(1, Some("y".into()));
+        assert_eq!(r.highlight_in(1), Some("y"));
+        // b.txt is now the first file.
+        let repo = crate::testutil::temp_dir("highlight-reload");
+        let new = r.reloaded(&repo, vec![file("b.txt", "x\n", "y\n")]);
+        assert_eq!(new.highlight_in(0), Some("y"));
+        let mut new = new;
+        assert!(new.clear_highlight());
+        assert!(!new.clear_highlight());
     }
 
     #[test]

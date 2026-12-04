@@ -162,7 +162,6 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 search: SearchState::default(),
                 quick_open: overlays::QuickOpenState::default(),
                 peek: overlays::PeekState::default(),
-                highlighted_ident: None,
                 ruler_scroll_y: None,
             }))
         }),
@@ -221,8 +220,6 @@ struct App {
     quick_open: overlays::QuickOpenState,
     /// Unified Peek Definition & Find References popup (`d` / `Ctrl+Click`).
     peek: overlays::PeekState,
-    /// Identifier currently highlighted across the active file `(fi, ident)` (click or select).
-    highlighted_ident: Option<(usize, String)>,
     /// One-shot vertical scroll offset requested by clicking/dragging the overview ruler.
     ruler_scroll_y: Option<f32>,
 }
@@ -263,6 +260,15 @@ impl Focus {
 }
 
 impl App {
+    /// Show where [`Review::jump_to`] went: the Review tab, scrolled to the hunk now
+    /// and to the line once its row is laid out.
+    pub(super) fn follow_jump(&mut self) {
+        self.tab = Tab::Review;
+        self.focus.scroll_to_sel = true;
+        self.focus.scroll_to_line = self.r.jump_line.take();
+        self.focus.scroll_to_line_age = 0;
+    }
+
     /// Open `target` in the user's configured external editor (`[ui] editor`, `$VISUAL`, `$EDITOR`).
     pub(super) fn open_editor_target(&mut self, target: crate::nav::EditorTarget) {
         let cfg = crate::ui::ui_config();
@@ -394,22 +400,19 @@ impl App {
     /// The first key press this frame that's a shortcut, carried out. While a text
     /// box has focus only submitting counts: every other key is typing.
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if self.quick_open.open || self.peek.open {
+        if self.quick_open.open || self.peek.popup.is_some() {
             return;
         }
         let typing = ctx.text_edit_focused();
         let line_mode = self.r.lines.is_some();
 
-        // Esc outside a text box closes search, clears highlighted identifier, closes an open footer drawer, or returns from Turn tab.
+        // Esc outside a text box closes search, closes an open footer drawer, or returns from
+        // the Turn tab. Otherwise it's a shortcut: it stops highlighting the identifier.
         if !typing && !line_mode {
             let esc = ctx.input(|i| i.key_pressed(Key::Escape));
             if esc {
                 if self.search.open {
                     self.search.open = false;
-                    return;
-                }
-                if self.highlighted_ident.is_some() {
-                    self.highlighted_ident = None;
                     return;
                 }
                 if self.drawer.is_some() {
@@ -566,6 +569,9 @@ impl App {
                 self.effect(e);
             }
             Command::LeaveLines => self.r.lines = None,
+            Command::ClearHighlight => {
+                self.r.clear_highlight();
+            }
             Command::Reload => self.reload(ctx, true),
             Command::AgentMessage => {
                 if !crate::brief::sections(&self.r).is_empty() {
@@ -755,13 +761,13 @@ impl eframe::App for App {
         if let Some(action) = code::take_code_nav(&ctx) {
             match action {
                 code::CodeNavAction::HighlightIdent(fi, ident) => {
-                    self.highlighted_ident = ident.map(|s| (fi, s));
+                    self.r.set_highlight(fi, ident);
                 }
                 code::CodeNavAction::PeekDef(sym) => {
-                    self.open_peek(&sym, overlays::PeekTab::Definitions);
+                    self.open_peek(&sym, crate::nav::PeekTab::Definitions);
                 }
                 code::CodeNavAction::PeekRefs(sym) => {
-                    self.open_peek(&sym, overlays::PeekTab::References);
+                    self.open_peek(&sym, crate::nav::PeekTab::References);
                 }
                 code::CodeNavAction::OpenEditor(fi, line) => {
                     if let Some(f) = self.r.files.get(fi) {
@@ -858,7 +864,6 @@ mod tests {
             search: SearchState::default(),
             quick_open: overlays::QuickOpenState::default(),
             peek: overlays::PeekState::default(),
-            highlighted_ident: None,
             ruler_scroll_y: None,
         };
         let ctx = egui::Context::default();

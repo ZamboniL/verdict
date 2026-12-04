@@ -3,9 +3,9 @@
 //! - Quick-Open fuzzy file & `@symbol` jump (`Ctrl+P`).
 //! - Peek Definition & Find References popup (`d` / `Ctrl+Click` / right-click).
 
+use super::App;
 use super::theme::{Palette, mono_light, mono_medium, sans_semibold};
-use super::{App, Tab};
-use crate::nav::{self, PeekHit, PeekResult, QuickItem};
+use crate::nav::{self, Peek, PeekGo, PeekHit, PeekTab, QuickItem};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Key, Order, Rect, RichText, Sense, Stroke,
     TextFormat, pos2, text::LayoutJob, vec2,
@@ -21,35 +21,18 @@ pub(super) struct QuickOpenState {
     pub items: Vec<QuickItem>,
 }
 
-/// Which tab is active in the Peek popup.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum PeekTab {
-    #[default]
-    Definitions,
-    References,
-}
-
-/// State for the unified Peek Definition & Find References popup.
+/// The Peek Definition & Find References popup, when it's open.
 #[derive(Default)]
 pub(super) struct PeekState {
-    pub open: bool,
-    pub tab: PeekTab,
-    pub selected: usize,
-    pub result: PeekResult,
-    /// The repo-wide search still running for `result.symbol`, and the tab it opens on.
-    pub pending: Option<(std::sync::mpsc::Receiver<PeekResult>, PeekTab)>,
-    /// Optional candidate list when triggered via keyboard (`d`) without a clicked identifier.
-    pub picker_open: bool,
-    pub candidates: Vec<String>,
-    pub picker_query: String,
-    pub picker_sel: usize,
+    pub popup: Option<Peek>,
+    /// Give the picker's text box the keyboard on the next frame.
     pub focus_picker: bool,
 }
 
 impl App {
     /// Open the Quick-Open (`Ctrl+P`) palette, indexing the current diff's files and symbols.
     pub(super) fn open_quick_open(&mut self) {
-        self.peek.open = false;
+        self.peek.popup = None;
         self.quick_open.items = nav::collect_quick_items(&self.r.files);
         self.quick_open.query.clear();
         self.quick_open.selected = 0;
@@ -83,7 +66,7 @@ impl App {
         let x = screen.center().x - w / 2.0;
         let y = (screen.top() + 72.0).min(screen.bottom() - 260.0).max(24.0);
 
-        let mut jump_to: Option<(usize, usize, Option<usize>, Option<String>)> = None;
+        let mut jump_to: Option<QuickItem> = None;
         let mut close = false;
 
         // Keyboard navigation while open.
@@ -118,12 +101,7 @@ impl App {
                 self.quick_open.selected = (self.quick_open.selected + 1) % count;
             }
             if enter {
-                let (item, _) = &filtered[self.quick_open.selected];
-                let sym = match item {
-                    QuickItem::Symbol { name, .. } => Some(name.clone()),
-                    QuickItem::File { .. } => None,
-                };
-                jump_to = Some((item.file_index(), item.hunk_index(), item.line_index(), sym));
+                jump_to = Some(filtered[self.quick_open.selected].0.clone());
                 close = true;
             }
         }
@@ -309,16 +287,7 @@ impl App {
                                         }
                                     }
                                     if row_resp.clicked() {
-                                        let sym = match item {
-                                            QuickItem::Symbol { name, .. } => Some(name.clone()),
-                                            QuickItem::File { .. } => None,
-                                        };
-                                        jump_to = Some((
-                                            item.file_index(),
-                                            item.hunk_index(),
-                                            item.line_index(),
-                                            sym,
-                                        ));
+                                        jump_to = Some((*item).clone());
                                         close = true;
                                     }
                                 }
@@ -326,16 +295,9 @@ impl App {
                     });
             });
 
-        if let Some((fi, hi, li, sym)) = jump_to {
-            self.tab = Tab::Review;
-            self.r.select_hunk(fi, hi);
-            if let Some(name) = sym {
-                self.highlighted_ident = Some((fi, name));
-            }
-            // Bring the hunk into view now; the line jump follows once its row is laid out.
-            self.focus.scroll_to_sel = true;
-            self.focus.scroll_to_line = li.map(|li| (fi, hi, li));
-            self.focus.scroll_to_line_age = 0;
+        if let Some(item) = jump_to {
+            item.go(&mut self.r);
+            self.follow_jump();
             ctx.request_repaint();
         }
         if close {
@@ -346,89 +308,44 @@ impl App {
     /// Open the Peek Definition & Find References popup for `symbol`.
     pub(super) fn open_peek(&mut self, symbol: &str, tab: PeekTab) {
         self.quick_open.open = false;
-        let origin_ext = self
-            .r
-            .cur_file()
-            .and_then(|fi| self.r.files.get(fi))
-            .map(|f| f.ext().to_owned());
-        let rx = nav::spawn_peek(self.repo.clone(), symbol.to_owned(), origin_ext);
-        self.peek = PeekState {
-            open: true,
-            tab,
-            result: PeekResult {
-                symbol: symbol.to_owned(),
-                ..Default::default()
-            },
-            pending: Some((rx, tab)),
-            ..Default::default()
-        };
+        self.peek.popup = Some(Peek::search(&self.repo, &self.r, symbol.to_owned(), tab));
     }
 
     /// Take the background search's result once it arrives; until then keep repainting.
     fn poll_peek(&mut self, ctx: &egui::Context) {
-        let Some((rx, tab)) = &self.peek.pending else {
+        let Some(peek) = self.peek.popup.as_mut() else {
             return;
         };
-        let tab = *tab;
-        match rx.try_recv() {
-            Ok(mut result) => {
-                nav::locate_in_diff(&mut result, &self.r.files);
-                self.peek.tab = match tab {
-                    PeekTab::Definitions if result.defs.is_empty() && !result.refs.is_empty() => {
-                        PeekTab::References
-                    }
-                    other => other,
-                };
-                self.peek.selected = 0;
-                self.peek.result = result;
-                self.peek.pending = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
+        match peek.poll(&self.r.files) {
+            Ok(_) if matches!(peek, Peek::Searching { .. }) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.peek.pending = None,
+            Ok(_) => {}
+            Err(e) => {
+                self.peek.popup = None;
+                self.notice = Some(format!("Peek: {e}."));
+            }
         }
     }
 
     /// Trigger Peek from keyboard (`d`): uses the highlighted identifier if one is active,
     /// otherwise opens a quick symbol picker pre-populated from the current line/hunk.
     pub(super) fn trigger_peek_key(&mut self) {
-        let Some((fi, hi)) = self.r.sel_pair() else {
-            return;
-        };
-        // A highlight left behind in another file is stale: offer this hunk's symbols.
-        if let Some((hfi, ident)) = self.highlighted_ident.clone()
-            && hfi == fi
-        {
-            self.open_peek(&ident, PeekTab::Definitions);
-            return;
+        match Peek::start(&self.repo, &self.r) {
+            Ok(peek) => {
+                self.quick_open.open = false;
+                self.peek = PeekState {
+                    focus_picker: matches!(peek, Peek::Pick(_)),
+                    popup: Some(peek),
+                };
+            }
+            Err(e) => self.notice = Some(format!("Peek: {e}.")),
         }
-        let hunk = &self.r.files[fi].hunks[hi];
-        let pref = self
-            .r
-            .lines
-            .filter(|ls| ls.fi == fi && ls.hi == hi)
-            .map(|ls| ls.cursor);
-        let candidates = nav::identifiers_in_hunk(hunk, pref);
-        if candidates.is_empty() {
-            self.notice = Some("No identifiers found in this hunk.".into());
-            return;
-        }
-        self.quick_open.open = false;
-        self.peek = PeekState {
-            open: true,
-            picker_open: true,
-            candidates,
-            picker_query: String::new(),
-            picker_sel: 0,
-            focus_picker: true,
-            ..Default::default()
-        };
     }
 
     /// Render the Peek Definition & Find References floating modal when open.
     pub(super) fn peek_overlay(&mut self, ctx: &egui::Context, pal: &Palette) {
-        if !self.peek.open {
+        if self.peek.popup.is_none() {
             return;
         }
         let screen = ctx.content_rect();
@@ -440,19 +357,18 @@ impl App {
                 ui.painter()
                     .rect_filled(screen, 0, Color32::from_black_alpha(110));
                 if resp.clicked() {
-                    self.peek.open = false;
+                    self.peek.popup = None;
                 }
             });
-        if !self.peek.open {
-            return;
-        }
-
-        if self.peek.picker_open {
+        if matches!(self.peek.popup, Some(Peek::Pick(_))) {
             self.peek_picker_modal(ctx, screen, pal);
             return;
         }
         self.poll_peek(ctx);
-        let searching = self.peek.pending.is_some();
+        let Some(peek) = self.peek.popup.as_mut() else {
+            return;
+        };
+        let searching = matches!(peek, Peek::Searching { .. });
 
         let (up, down, tab_key, enter, esc, open_ed) = ctx.input(|i| {
             let up = i.key_pressed(Key::ArrowUp) || i.key_pressed(Key::K);
@@ -464,70 +380,41 @@ impl App {
             (up, down, tab_key, enter, esc, open_ed)
         });
         if esc {
-            self.peek.open = false;
+            self.peek.popup = None;
             return;
         }
         if tab_key {
-            self.peek.tab = match self.peek.tab {
-                PeekTab::Definitions => PeekTab::References,
-                PeekTab::References => PeekTab::Definitions,
-            };
-            self.peek.selected = 0;
+            peek.switch_tab();
+        }
+        if up {
+            peek.move_by(-1);
+        }
+        if down {
+            peek.move_by(1);
         }
 
-        let hits: &[PeekHit] = match self.peek.tab {
-            PeekTab::Definitions => &self.peek.result.defs,
-            PeekTab::References => &self.peek.result.refs,
-        };
-        let count = hits.len();
-        if count == 0 {
-            self.peek.selected = 0;
+        // `Enter` on the selected hit; `Some(true)` asks for the editor, as `e` does.
+        let mut enter_req: Option<bool> = if open_ed {
+            Some(true)
         } else {
-            if self.peek.selected >= count {
-                self.peek.selected = count - 1;
-            }
-            if up {
-                self.peek.selected = if self.peek.selected == 0 {
-                    count - 1
-                } else {
-                    self.peek.selected - 1
-                };
-            }
-            if down {
-                self.peek.selected = (self.peek.selected + 1) % count;
-            }
-        }
-
-        let mut action_jump: Option<(usize, usize, Option<usize>)> = None;
-        let mut action_open: Option<(String, usize)> = None;
+            enter.then_some(false)
+        };
         let mut switch_tab: Option<PeekTab> = None;
         let mut select_idx: Option<usize> = None;
         let mut close = false;
-
-        if let Some(hit) = hits.get(self.peek.selected) {
-            if open_ed {
-                action_open = Some((hit.path.clone(), hit.line));
-            } else if enter {
-                if let Some(loc) = hit.diff_loc {
-                    action_jump = Some(loc);
-                    close = true;
-                } else {
-                    action_open = Some((hit.path.clone(), hit.line));
-                }
-            }
-        }
+        let hits: &[PeekHit] = peek.hits();
 
         let w = (screen.width() - 72.0).clamp(520.0, 900.0);
         let h = (screen.height() - 120.0).clamp(320.0, 560.0);
         let x = screen.center().x - w / 2.0;
         let y = screen.center().y - h / 2.0;
 
-        let symbol = self.peek.result.symbol.clone();
-        let defs_len = self.peek.result.defs.len();
-        let refs_len = self.peek.result.refs.len();
-        let truncated = self.peek.result.truncated;
-        let active_tab = self.peek.tab;
-        let sel_idx = self.peek.selected;
+        let symbol = peek.symbol().unwrap_or_default().to_owned();
+        let (defs_len, refs_len, truncated) = peek
+            .result()
+            .map_or((0, 0, false), |r| (r.defs.len(), r.refs.len(), r.truncated));
+        let active_tab = peek.tab();
+        let sel_idx = peek.selected();
         let hits_owned: Vec<PeekHit> = hits.to_vec();
 
         egui::Area::new(egui::Id::unique("peek_modal"))
@@ -709,13 +596,8 @@ impl App {
                                                     select_idx = Some(idx);
                                                 }
                                                 if resp.double_clicked() {
-                                                    if let Some(loc) = hit.diff_loc {
-                                                        action_jump = Some(loc);
-                                                        close = true;
-                                                    } else {
-                                                        action_open =
-                                                            Some((hit.path.clone(), hit.line));
-                                                    }
+                                                    select_idx = Some(idx);
+                                                    enter_req = Some(false);
                                                 }
                                             }
                                         });
@@ -748,10 +630,9 @@ impl App {
                                                         )
                                                         .clicked()
                                                     {
-                                                        action_open =
-                                                            Some((hit.path.clone(), hit.line));
+                                                        enter_req = Some(true);
                                                     }
-                                                    if let Some(loc) = hit.diff_loc
+                                                    if hit.diff_loc.is_some()
                                                         && ui
                                                             .add(
                                                                 egui::Label::new(
@@ -765,8 +646,7 @@ impl App {
                                                             )
                                                             .clicked()
                                                     {
-                                                        action_jump = Some(loc);
-                                                        close = true;
+                                                        enter_req = Some(false);
                                                     }
                                                 },
                                             );
@@ -841,28 +721,29 @@ impl App {
                     });
             });
 
-        if let Some(t) = switch_tab {
-            self.peek.tab = t;
-            self.peek.selected = 0;
+        let mut go = None;
+        if let Some(peek) = self.peek.popup.as_mut() {
+            if let Some(t) = switch_tab {
+                peek.set_tab(t);
+            }
+            if let Some(idx) = select_idx {
+                peek.select(idx);
+            }
+            if let Some(editor) = enter_req {
+                go = peek.enter(&mut self.r, editor);
+            }
         }
-        if let Some(idx) = select_idx {
-            self.peek.selected = idx;
-        }
-        if let Some((fi, hi, li)) = action_jump {
-            self.tab = Tab::Review;
-            self.r.select_hunk(fi, hi);
-            self.highlighted_ident = Some((fi, symbol));
-            // Bring the hunk into view now; the line jump follows once its row is laid out.
-            self.focus.scroll_to_sel = true;
-            self.focus.scroll_to_line = li.map(|li| (fi, hi, li));
-            self.focus.scroll_to_line_age = 0;
-            ctx.request_repaint();
-        }
-        if let Some((path, line)) = action_open {
-            self.open_file_in_editor(&path, line);
+        match go {
+            Some(PeekGo::Jump { .. }) => {
+                self.follow_jump();
+                close = true;
+                ctx.request_repaint();
+            }
+            Some(PeekGo::Editor { path, line }) => self.open_file_in_editor(&path, line),
+            None => {}
         }
         if close {
-            self.peek.open = false;
+            self.peek.popup = None;
         }
     }
 
@@ -877,48 +758,26 @@ impl App {
             )
         });
         if esc {
-            self.peek.open = false;
+            self.peek.popup = None;
             return;
         }
-        let filtered: Vec<(String, Vec<usize>)> = self
-            .peek
-            .candidates
-            .iter()
-            .filter_map(|c| {
-                nav::fuzzy_score(c, &self.peek.picker_query).map(|(s, p)| (s, c.clone(), p))
-            })
-            .collect::<Vec<_>>()
+        let Some(Peek::Pick(picker)) = self.peek.popup.as_mut() else {
+            return;
+        };
+        if up {
+            picker.move_by(-1);
+        }
+        if down {
+            picker.move_by(1);
+        }
+        let mut picked: Option<String> = if enter { picker.picked() } else { None };
+        let filtered: Vec<(String, Vec<usize>)> = picker
+            .matches()
             .into_iter()
-            .map(|(_, c, p)| (c, p))
+            .map(|(c, p)| (c.to_owned(), p))
             .collect();
-
-        let count = filtered.len();
-        if count == 0 {
-            self.peek.picker_sel = 0;
-        } else {
-            if self.peek.picker_sel >= count {
-                self.peek.picker_sel = count - 1;
-            }
-            if up {
-                self.peek.picker_sel = if self.peek.picker_sel == 0 {
-                    count - 1
-                } else {
-                    self.peek.picker_sel - 1
-                };
-            }
-            if down {
-                self.peek.picker_sel = (self.peek.picker_sel + 1) % count;
-            }
-        }
-
-        let mut picked: Option<String> = None;
-        if enter {
-            if let Some((sym, _)) = filtered.get(self.peek.picker_sel) {
-                picked = Some(sym.clone());
-            } else if nav::is_ident(&self.peek.picker_query) {
-                picked = Some(self.peek.picker_query.trim().to_owned());
-            }
-        }
+        let picker_sel = picker.selected;
+        let focus_picker = std::mem::take(&mut self.peek.focus_picker);
 
         let w = 420.0f32.min(screen.width() - 48.0);
         let x = screen.center().x - w / 2.0;
@@ -937,18 +796,17 @@ impl App {
                         ui.set_width(w - 24.0);
                         ui.spacing_mut().item_spacing.y = 8.0;
                         let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.peek.picker_query)
+                            egui::TextEdit::singleline(&mut picker.query)
                                 .id(egui::Id::unique("peek_picker_input"))
                                 .hint_text("Peek definition / references for symbol…")
                                 .desired_width(f32::INFINITY)
                                 .font(FontId::monospace(13.0)),
                         );
-                        if self.peek.focus_picker {
+                        if focus_picker {
                             resp.request_focus();
-                            self.peek.focus_picker = false;
                         }
                         if resp.changed() {
-                            self.peek.picker_sel = 0;
+                            picker.edited();
                         }
                         let picker_h = if filtered.is_empty() {
                             32.0
@@ -963,7 +821,7 @@ impl App {
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 for (idx, (sym, pos)) in filtered.iter().enumerate() {
-                                    let is_sel = idx == self.peek.picker_sel;
+                                    let is_sel = idx == picker_sel;
                                     let (rect, r) = ui.allocate_exact_size(
                                         vec2(ui.available_width(), 24.0),
                                         Sense::click(),

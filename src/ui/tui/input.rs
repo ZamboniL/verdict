@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Keys and the mouse.
 
-use super::{Action, App, Input, Peek, PeekTab, QuickOpen, State, Target};
+use super::{Action, App, Input, QuickOpen, State, Target};
 use crate::diff;
+use crate::nav::{Peek, PeekGo, PeekTab};
 use crate::ui::keys::{self, Command, Key};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -139,6 +140,9 @@ impl App {
                 return self.effect(e);
             }
             Command::LeaveLines => self.r.lines = None,
+            Command::ClearHighlight => {
+                self.r.clear_highlight();
+            }
             Command::Reload => {
                 self.reload(true);
             }
@@ -191,7 +195,7 @@ impl App {
                     items,
                 });
             }
-            Command::PeekSymbol => self.open_peek_picker(),
+            Command::PeekSymbol => self.open_peek(),
             Command::OpenEditor => match crate::nav::current_editor_target(&self.repo, &self.r) {
                 Ok(target) => return self.editor_action_for(target),
                 Err(e) => self.error(e),
@@ -300,7 +304,16 @@ impl App {
                         self.line_drag = Some((fi, hi, prefer_right));
                     }
                 }
-                None => self.r.select_quietly(fi, hi),
+                // The code: select the hunk, and highlight the identifier clicked, or
+                // stop highlighting when the click missed one.
+                None => {
+                    self.r.select_quietly(fi, hi);
+                    if let Some((li, ch)) = self.code_hit(fi, hi, col, sides) {
+                        let text = &self.r.files[fi].hunks[hi].lines[li].text;
+                        let ident = crate::nav::ident_at_char(text, ch);
+                        self.r.set_highlight(fi, ident);
+                    }
+                }
             },
             Some((fi, None, _)) => self.r.select_quietly(fi, 0),
             None => {}
@@ -340,8 +353,7 @@ impl App {
     /// The hunk line whose line number is at column `col` of a diff row, if any,
     /// along with whether it was hit on the right gutter in split view.
     fn gutter_hit(&self, fi: usize, col: u16, (left, right): diff::Pair) -> Option<(usize, bool)> {
-        let f = &self.r.files[fi];
-        let digits = f.old.len().max(f.new.len()).to_string().len().max(3) as u16;
+        let digits = super::render::digits(&self.r.files[fi]) as u16;
         if !self.r.is_file_split(fi) {
             // Bar, then " old new ".
             return (col < 2 * digits + 4)
@@ -357,6 +369,44 @@ impl App {
         } else {
             None
         }
+    }
+
+    /// The hunk line and the character in it at column `col` of a diff row, when the
+    /// column is on the code. The layout is `render`'s: the bar, the line numbers, the
+    /// +/- sign, then the code scrolled sideways, with a tab four columns wide. Past
+    /// the end of the line, the character is `usize::MAX`: on no identifier.
+    fn code_hit(
+        &self,
+        fi: usize,
+        hi: usize,
+        col: u16,
+        (left, right): diff::Pair,
+    ) -> Option<(usize, usize)> {
+        let digits = super::render::digits(&self.r.files[fi]) as u16;
+        let (li, start, hscroll) = if !self.r.is_file_split(fi) {
+            // Bar, " old new ", sign.
+            (left, 2 * digits + 6, self.hscroll_left)
+        } else {
+            let lw = self.split_left_width(self.main_area.width.saturating_sub(2));
+            if col < lw + 1 {
+                // Bar, " num ", sign.
+                (left, digits + 5, self.hscroll_left)
+            } else {
+                // Bar, the left side, the divider, " num ", sign.
+                (right, lw + digits + 6, self.hscroll_right)
+            }
+        };
+        let li = li?;
+        let cell = (col.checked_sub(start)? as usize) + hscroll;
+        let text = &self.r.files[fi].hunks[hi].lines[li].text;
+        let mut at = 0;
+        for (ci, c) in text.chars().enumerate() {
+            at += if c == '\t' { 4 } else { 1 };
+            if cell < at {
+                return Some((li, ci));
+            }
+        }
+        Some((li, usize::MAX))
     }
 }
 
@@ -452,12 +502,10 @@ impl App {
             }
             KeyCode::Enter => {
                 let filtered = crate::nav::filter_quick_items(&qo.items, &qo.query);
-                let target = filtered
-                    .get(qo.selected)
-                    .map(|(it, _)| (it.file_index(), it.hunk_index()));
+                let target = filtered.get(qo.selected).map(|(it, _)| (*it).clone());
                 self.state = State::Normal;
-                if let Some((fi, hi)) = target {
-                    self.r.select_hunk(fi, hi);
+                if let Some(item) = target {
+                    item.go(&mut self.r);
                 }
                 return Action::None;
             }
@@ -476,180 +524,77 @@ impl App {
 
     /// Show the background Peek search's result once it arrives. True when the screen changed.
     pub(super) fn poll_peek(&mut self) -> bool {
-        let State::Peek(Peek::Searching { rx, .. }) = &self.state else {
+        let State::Peek(peek) = &mut self.state else {
             return false;
         };
-        match rx.try_recv() {
-            Ok(mut result) => {
-                crate::nav::locate_in_diff(&mut result, &self.r.files);
-                let tab = if result.defs.is_empty() && !result.refs.is_empty() {
-                    PeekTab::References
-                } else {
-                    PeekTab::Definitions
-                };
-                self.state = State::Peek(Peek::View {
-                    tab,
-                    selected: 0,
-                    result,
-                });
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+        match peek.poll(&self.r.files) {
+            Ok(changed) => changed,
+            Err(e) => {
                 self.state = State::Normal;
-                self.error("symbol search failed".into());
+                self.error(e);
                 true
             }
         }
     }
 
-    fn open_peek_picker(&mut self) {
-        let Some((fi, hi)) = self.r.sel_pair() else {
-            return;
-        };
-        let hunk = &self.r.files[fi].hunks[hi];
-        let pref = self
-            .r
-            .lines
-            .filter(|ls| ls.fi == fi && ls.hi == hi)
-            .map(|ls| ls.cursor);
-        let candidates = crate::nav::identifiers_in_hunk(hunk, pref);
-        if candidates.is_empty() {
-            self.info("no identifiers found in this hunk");
-            return;
+    fn open_peek(&mut self) {
+        match Peek::start(&self.repo, &self.r) {
+            Ok(peek) => self.state = State::Peek(peek),
+            Err(e) => self.info(&e),
         }
-        self.state = State::Peek(Peek::Pick {
-            query: String::new(),
-            selected: 0,
-            candidates,
-        });
     }
 
     fn peek_key(&mut self, k: KeyEvent) -> Action {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let State::Peek(peek) = &mut self.state else {
+            return Action::None;
+        };
         let mut open_symbol: Option<String> = None;
-        let mut jump_to: Option<(usize, usize)> = None;
-        let mut open_editor: Option<(String, usize)> = None;
+        let mut go: Option<PeekGo> = None;
         let mut close = false;
-
-        match &mut self.state {
-            State::Peek(Peek::Pick {
-                query,
-                selected,
-                candidates,
-            }) => {
-                let filtered: Vec<&String> = candidates
-                    .iter()
-                    .filter(|c| crate::nav::fuzzy_score(c, query).is_some())
-                    .collect();
-                let n = filtered.len();
-                match k.code {
-                    KeyCode::Esc => close = true,
-                    KeyCode::Up => {
-                        if n > 0 {
-                            *selected = if *selected == 0 { n - 1 } else { *selected - 1 };
-                        }
-                    }
-                    KeyCode::Down => {
-                        if n > 0 {
-                            *selected = (*selected + 1) % n;
-                        }
-                    }
-                    KeyCode::Enter => {
-                        if let Some(sym) = filtered.get(*selected) {
-                            open_symbol = Some((*sym).clone());
-                        } else if crate::nav::is_ident(query) {
-                            open_symbol = Some(query.trim().to_owned());
-                        }
-                    }
-                    KeyCode::Backspace => {
-                        query.pop();
-                        *selected = 0;
-                    }
-                    KeyCode::Char(c) if !ctrl => {
-                        query.push(c);
-                        *selected = 0;
-                    }
-                    _ => {}
+        match peek {
+            Peek::Pick(picker) => match k.code {
+                KeyCode::Esc => close = true,
+                KeyCode::Up => picker.move_by(-1),
+                KeyCode::Down => picker.move_by(1),
+                KeyCode::Enter => open_symbol = picker.picked(),
+                KeyCode::Backspace => {
+                    picker.query.pop();
+                    picker.edited();
                 }
-            }
-            State::Peek(Peek::Searching { .. }) => {
-                if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
-                    close = true;
+                KeyCode::Char(c) if !ctrl => {
+                    picker.query.push(c);
+                    picker.edited();
                 }
-            }
-            State::Peek(Peek::View {
-                tab,
-                selected,
-                result,
-            }) => {
-                let hits = match *tab {
-                    PeekTab::Definitions => &result.defs,
-                    PeekTab::References => &result.refs,
-                };
-                let n = hits.len();
-                match k.code {
-                    KeyCode::Esc | KeyCode::Char('q') => close = true,
-                    KeyCode::Tab => {
-                        *tab = match *tab {
-                            PeekTab::Definitions => PeekTab::References,
-                            PeekTab::References => PeekTab::Definitions,
-                        };
-                        *selected = 0;
-                    }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        if n > 0 {
-                            *selected = if *selected == 0 { n - 1 } else { *selected - 1 };
-                        }
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        if n > 0 {
-                            *selected = (*selected + 1) % n;
-                        }
-                    }
-                    KeyCode::Char('e') => {
-                        if let Some(hit) = hits.get(*selected) {
-                            open_editor = Some((hit.path.clone(), hit.line));
-                        }
-                    }
-                    KeyCode::Enter => {
-                        if let Some(hit) = hits.get(*selected) {
-                            if let Some((fi, hi, _li)) = hit.diff_loc {
-                                jump_to = Some((fi, hi));
-                                close = true;
-                            } else {
-                                open_editor = Some((hit.path.clone(), hit.line));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
+                _ => {}
+            },
+            Peek::Searching { .. } | Peek::View { .. } => match k.code {
+                KeyCode::Esc | KeyCode::Char('q') => close = true,
+                KeyCode::Tab => peek.switch_tab(),
+                KeyCode::Up | KeyCode::Char('k') => peek.move_by(-1),
+                KeyCode::Down | KeyCode::Char('j') => peek.move_by(1),
+                KeyCode::Char('e') => go = peek.enter(&mut self.r, true),
+                KeyCode::Enter => go = peek.enter(&mut self.r, false),
+                _ => {}
+            },
         }
 
         if close {
             self.state = State::Normal;
         }
         if let Some(sym) = open_symbol {
-            let ext = self
-                .r
-                .cur_file()
-                .and_then(|fi| self.r.files.get(fi))
-                .map(|f| f.ext().to_owned());
-            let rx = crate::nav::spawn_peek(self.repo.clone(), sym.clone(), ext);
-            self.state = State::Peek(Peek::Searching { symbol: sym, rx });
+            self.state = State::Peek(Peek::search(&self.repo, &self.r, sym, PeekTab::Definitions));
         }
-        if let Some((fi, hi)) = jump_to {
-            self.r.select_hunk(fi, hi);
-        }
-        if let Some((path, line)) = open_editor {
-            let abs = self.repo.join(&path);
-            if abs.exists() {
-                return self.editor_action_for(crate::nav::EditorTarget { path: abs, line });
-            } else {
+        match go {
+            Some(PeekGo::Jump { .. }) => self.state = State::Normal,
+            Some(PeekGo::Editor { path, line }) => {
+                let abs = self.repo.join(&path);
+                if abs.exists() {
+                    return self.editor_action_for(crate::nav::EditorTarget { path: abs, line });
+                }
                 self.error(format!("{path} is not in the working tree"));
             }
+            None => {}
         }
         Action::None
     }
@@ -676,7 +621,7 @@ fn key_of(code: KeyCode) -> Option<Key> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::diff::{FileDiff, compute_hunks, split_lines};
     use crate::draft::Drafts;
@@ -686,7 +631,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::mpsc;
 
-    fn test_app() -> App {
+    /// One file, a.rs, with one hunk: "a", "-b", "+c", "d", shown unified with
+    /// three-digit line numbers, so the code starts at column 12.
+    pub(in crate::ui::tui) fn test_app() -> App {
         let old = "a\nb\nd\n";
         let new = "a\nc\nd\n";
         let o = split_lines(old);
@@ -737,6 +684,36 @@ mod tests {
             rows_key: None,
             line_drag: None,
         }
+    }
+
+    #[test]
+    fn clicking_code_highlights_the_identifier_and_missing_it_stops() {
+        let mut app = test_app();
+        // Row 2 is "+c"; its code starts at column 12.
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 12, 4, false);
+        assert_eq!(app.r.highlight_in(0), Some("c"));
+        // Row 0 is "a".
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 12, 2, false);
+        assert_eq!(app.r.highlight_in(0), Some("a"));
+        // Past the end of the line: no identifier, so no highlight.
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 40, 2, false);
+        assert_eq!(app.r.highlight, None);
+        // Clicking the line numbers picks a line and leaves the highlight alone.
+        app.r.set_highlight(0, Some("a".into()));
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 2, 2, false);
+        assert_eq!(app.r.highlight_in(0), Some("a"));
+    }
+
+    #[test]
+    fn esc_stops_highlighting() {
+        let mut app = test_app();
+        app.r.set_highlight(0, Some("a".into()));
+        app.run(Command::ClearHighlight);
+        assert_eq!(app.r.highlight, None);
+        assert_eq!(
+            crate::ui::keys::command(Key::Esc, false, false),
+            Some(Command::ClearHighlight)
+        );
     }
 
     #[test]

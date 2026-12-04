@@ -84,7 +84,6 @@ pub fn is_ident(s: &str) -> bool {
 }
 
 /// Extract the identifier around `char_idx` (0-based char offset) in `line`.
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn ident_at_char(line: &str, char_idx: usize) -> Option<String> {
     let chars: Vec<char> = line.chars().collect();
     if chars.is_empty() {
@@ -112,7 +111,6 @@ pub fn ident_at_char(line: &str, char_idx: usize) -> Option<String> {
 }
 
 /// All whole-word byte ranges of `ident` in `line`.
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn find_occurrences(line: &str, ident: &str) -> Vec<Range<usize>> {
     if ident.is_empty() || line.len() < ident.len() {
         return Vec::new();
@@ -243,7 +241,6 @@ impl QuickItem {
         }
     }
 
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn line_index(&self) -> Option<usize> {
         match self {
             QuickItem::File { .. } => None,
@@ -261,6 +258,21 @@ impl QuickItem {
             QuickItem::File { path, .. } => path,
             QuickItem::Symbol { name, .. } => name,
         }
+    }
+
+    /// Go where `Enter` on this item goes: a file's first hunk, or a symbol's line,
+    /// with the symbol highlighted.
+    pub fn go(&self, r: &mut crate::review::Review) {
+        let ident = match self {
+            QuickItem::File { .. } => None,
+            QuickItem::Symbol { name, .. } => Some(name.clone()),
+        };
+        r.jump_to(
+            self.file_index(),
+            self.hunk_index(),
+            self.line_index(),
+            ident,
+        );
     }
 }
 
@@ -513,8 +525,14 @@ pub fn spawn_peek(
 
 /// Point each hit that falls on a line of the review's diff at that line.
 pub fn locate_in_diff(res: &mut PeekResult, files: &[FileDiff]) {
+    if res.defs.is_empty() && res.refs.is_empty() {
+        return;
+    }
+    let index = diff_line_index(files);
     for hit in res.defs.iter_mut().chain(res.refs.iter_mut()) {
-        hit.diff_loc = find_diff_loc(files, &hit.path, hit.line);
+        hit.diff_loc = index
+            .get(&(hit.path.as_str(), hit.line))
+            .map(|&(fi, hi, li)| (fi, hi, Some(li)));
     }
 }
 
@@ -522,23 +540,30 @@ pub fn locate_in_diff(res: &mut PeekResult, files: &[FileDiff]) {
 /// Uses `rg` if available on PATH, falling back to `git grep`. Hits have no
 /// `diff_loc` until [`locate_in_diff`] fills it in.
 pub fn peek_symbol(repo: &Path, symbol: &str, origin_ext: Option<&str>) -> PeekResult {
+    if !is_ident(symbol) {
+        return PeekResult {
+            symbol: symbol.to_owned(),
+            ..Default::default()
+        };
+    }
+    let hits = grep_rg(repo, symbol).unwrap_or_else(|| grep_git(repo, symbol));
+    classify_hits(repo, symbol, origin_ext, hits)
+}
+
+/// One line a search matched: repo-relative path, 1-based line number, the line.
+type GrepHit = (String, usize, String);
+
+/// Sort `raw_hits` into definitions and references of `symbol`, with snippets.
+fn classify_hits(
+    repo: &Path,
+    symbol: &str,
+    origin_ext: Option<&str>,
+    mut raw_hits: Vec<GrepHit>,
+) -> PeekResult {
     let mut res = PeekResult {
         symbol: symbol.to_owned(),
         ..Default::default()
     };
-    if !is_ident(symbol) {
-        return res;
-    }
-
-    let raw = run_repo_grep(repo, symbol);
-    let text = String::from_utf8_lossy(&raw);
-
-    let mut raw_hits: Vec<(String, usize, String)> = Vec::new();
-    for line in text.lines() {
-        if let Some((path, line_no, content)) = parse_grep_line(line) {
-            raw_hits.push((path, line_no, content));
-        }
-    }
 
     // Cache file contents so we only read each matched file once for snippets.
     let mut file_lines: HashMap<String, Vec<String>> = HashMap::new();
@@ -598,14 +623,21 @@ pub fn peek_symbol(repo: &Path, symbol: &str, origin_ext: Option<&str>) -> PeekR
     res
 }
 
-fn run_repo_grep(repo: &Path, symbol: &str) -> Vec<u8> {
-    // Try ripgrep first (fast, respects .gitignore, handles untracked files).
-    if let Ok(out) = Command::new("rg")
+/// Search with ripgrep: fast, and it skips what `.gitignore` ignores. `None` when `rg`
+/// isn't installed or fails, so the caller falls back to [`grep_git`]. It searches the
+/// same files `git grep --untracked` does: hidden ones too, but not `.git` itself.
+fn grep_rg(repo: &Path, symbol: &str) -> Option<Vec<GrepHit>> {
+    let out = Command::new("rg")
         .current_dir(repo)
         .args([
+            // The user's ripgreprc could change the output (`--column`, `--json`).
+            "--no-config",
             "--no-heading",
             "--line-number",
+            "--null",
             "--color=never",
+            "--hidden",
+            "--glob=!.git",
             "--fixed-strings",
             "--word-regexp",
             "--max-filesize=1M",
@@ -615,24 +647,46 @@ fn run_repo_grep(repo: &Path, symbol: &str) -> Vec<u8> {
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        && (out.status.success() || out.status.code() == Some(1))
-    {
-        return out.stdout;
-    }
-    // Fall back to `git grep` (always available in Verdict repos).
-    crate::git::run(
-        repo,
-        &["grep", "-n", "-I", "-w", "--untracked", "-F", "-e", symbol],
-    )
-    .unwrap_or_default()
+        .ok()?;
+    // 1 is "no match".
+    (out.status.success() || out.status.code() == Some(1)).then(|| parse_grep(&out.stdout))
 }
 
-fn parse_grep_line(line: &str) -> Option<(String, usize, String)> {
-    let mut parts = line.splitn(3, ':');
-    let path = parts.next()?.replace('\\', "/");
-    let line_no: usize = parts.next()?.parse().ok()?;
-    let content = parts.next()?.trim_end_matches('\r').to_owned();
-    Some((path, line_no, content))
+/// Search with `git grep`, which every repository verdict reviews has.
+fn grep_git(repo: &Path, symbol: &str) -> Vec<GrepHit> {
+    let out = crate::git::run(
+        repo,
+        &[
+            "grep",
+            "-n",
+            "-z",
+            "-I",
+            "-w",
+            "--untracked",
+            "-F",
+            "-e",
+            symbol,
+        ],
+    )
+    .unwrap_or_default();
+    parse_grep(&out)
+}
+
+/// Read `rg --null` or `git grep -z` output. Both end the path with a NUL, so a path
+/// may contain `:`. After the line number, rg writes `:` and git grep a NUL.
+fn parse_grep(out: &[u8]) -> Vec<GrepHit> {
+    String::from_utf8_lossy(out)
+        .lines()
+        .filter_map(|line| {
+            let (path, rest) = line.split_once('\0')?;
+            let (line_no, content) = rest.split_once(['\0', ':'])?;
+            Some((
+                path.replace('\\', "/"),
+                line_no.parse().ok()?,
+                content.trim_end_matches('\r').to_owned(),
+            ))
+        })
+        .collect()
 }
 
 fn build_snippet(lines: &[String], line_no: usize, fallback: &str) -> Vec<(usize, String)> {
@@ -645,21 +699,298 @@ fn build_snippet(lines: &[String], line_no: usize, fallback: &str) -> Vec<(usize
     (start..end).map(|i| (i + 1, lines[i].clone())).collect()
 }
 
-fn find_diff_loc(
-    files: &[FileDiff],
-    path: &str,
-    line_no: usize,
-) -> Option<(usize, usize, Option<usize>)> {
-    let fi = files.iter().position(|f| f.path == path)?;
-    let f = &files[fi];
-    for (hi, h) in f.hunks.iter().enumerate() {
-        // Grep reports working-tree line numbers, so only the new side can match.
-        if let Some(li) = h.lines.iter().position(|l| l.new_no == Some(line_no)) {
-            return Some((fi, hi, Some(li)));
+/// Where each line of the diff is, by path and working-tree line number, as
+/// `(fi, hi, li)`. Grep reports working-tree line numbers, so only the new side is
+/// indexed. A line outside every hunk isn't in the diff, so the caller opens the
+/// editor for it instead.
+fn diff_line_index(files: &[FileDiff]) -> HashMap<(&str, usize), (usize, usize, usize)> {
+    let mut index = HashMap::new();
+    for (fi, f) in files.iter().enumerate() {
+        for (hi, h) in f.hunks.iter().enumerate() {
+            for (li, l) in h.lines.iter().enumerate() {
+                if let Some(n) = l.new_no {
+                    // Hunks don't overlap; should two ever share a line, the first wins.
+                    index.entry((f.path.as_str(), n)).or_insert((fi, hi, li));
+                }
+            }
         }
     }
-    // Outside every hunk: not in the diff, so the caller opens the editor instead.
-    None
+    index
+}
+
+// ---------------------------------------------------------------------------
+// 3b. The Peek popup: what both interfaces show and how it answers keys
+// ---------------------------------------------------------------------------
+
+/// Which list the Peek popup shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeekTab {
+    #[default]
+    Definitions,
+    References,
+}
+
+impl PeekTab {
+    pub fn other(self) -> PeekTab {
+        match self {
+            PeekTab::Definitions => PeekTab::References,
+            PeekTab::References => PeekTab::Definitions,
+        }
+    }
+}
+
+/// `selected` moved by `delta` in a list of `n`, wrapping at both ends.
+fn wrap_move(selected: usize, delta: isize, n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    (selected.min(n - 1) as isize + delta).rem_euclid(n as isize) as usize
+}
+
+/// Picking which identifier to peek at, when `d` has no identifier to go on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PeekPicker {
+    pub query: String,
+    /// Index into [`PeekPicker::matches`].
+    pub selected: usize,
+    pub candidates: Vec<String>,
+}
+
+impl PeekPicker {
+    /// The identifiers in hunk `hi` of file `fi`, the line cursor's first when line
+    /// mode is on in that hunk. `candidates` is empty when the hunk has none.
+    pub fn for_hunk(r: &crate::review::Review, fi: usize, hi: usize) -> PeekPicker {
+        let pref = r
+            .lines
+            .filter(|ls| ls.fi == fi && ls.hi == hi)
+            .map(|ls| ls.cursor);
+        PeekPicker {
+            candidates: identifiers_in_hunk(&r.files[fi].hunks[hi], pref),
+            ..Default::default()
+        }
+    }
+
+    /// The candidates the query matches, in their order, with the matched characters.
+    pub fn matches(&self) -> Vec<(&str, Vec<usize>)> {
+        self.candidates
+            .iter()
+            .filter_map(|c| fuzzy_score(c, &self.query).map(|(_, pos)| (c.as_str(), pos)))
+            .collect()
+    }
+
+    pub fn move_by(&mut self, delta: isize) {
+        self.selected = wrap_move(self.selected, delta, self.matches().len());
+    }
+
+    /// Call after changing `query`: the selection goes back to the first match.
+    pub fn edited(&mut self) {
+        self.selected = 0;
+    }
+
+    /// The symbol `Enter` looks up: the selected match, or the query itself when
+    /// nothing matches and it's an identifier.
+    pub fn picked(&self) -> Option<String> {
+        let matches = self.matches();
+        match matches.get(self.selected.min(matches.len().saturating_sub(1))) {
+            Some((sym, _)) => Some((*sym).to_owned()),
+            None => is_ident(self.query.trim()).then(|| self.query.trim().to_owned()),
+        }
+    }
+}
+
+/// The Peek Definition & Find References popup, as both interfaces show it.
+pub enum Peek {
+    /// Choosing the identifier to look up.
+    Pick(PeekPicker),
+    /// The repository search for `symbol` is running; its result arrives on `rx`.
+    /// `tab` is the list to show when it does.
+    Searching {
+        symbol: String,
+        tab: PeekTab,
+        rx: mpsc::Receiver<PeekResult>,
+    },
+    /// The definitions and references found.
+    View {
+        tab: PeekTab,
+        /// Index into the active tab's hits.
+        selected: usize,
+        result: PeekResult,
+    },
+}
+
+/// Where the popup sends the reviewer for a hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PeekGo {
+    /// The hit is on a line of the diff: select that hunk, and the line when known.
+    Jump {
+        fi: usize,
+        hi: usize,
+        li: Option<usize>,
+    },
+    /// Open repo-relative `path` at 1-based `line` in the external editor.
+    Editor { path: String, line: usize },
+}
+
+impl Peek {
+    /// Open the popup for `d`: look up the identifier highlighted in the selected
+    /// file, or else let the reviewer pick one of the selected hunk's identifiers.
+    /// An error says why there's nothing to peek at.
+    pub fn start(repo: &Path, r: &crate::review::Review) -> Result<Peek, String> {
+        let (fi, hi) = r.sel_pair().ok_or("no hunk selected")?;
+        if let Some(ident) = r.highlight_in(fi) {
+            return Ok(Peek::search(
+                repo,
+                r,
+                ident.to_owned(),
+                PeekTab::Definitions,
+            ));
+        }
+        let picker = PeekPicker::for_hunk(r, fi, hi);
+        if picker.candidates.is_empty() {
+            return Err("no identifiers found in this hunk".into());
+        }
+        Ok(Peek::Pick(picker))
+    }
+
+    /// Act on `Enter` (or `e`, with `editor`): a jump into the diff is made here,
+    /// selecting the hit's line and highlighting the symbol, after which the caller
+    /// closes the popup. An editor target is left to the caller to open.
+    pub fn enter(&self, r: &mut crate::review::Review, editor: bool) -> Option<PeekGo> {
+        let go = self.go(editor)?;
+        if let PeekGo::Jump { fi, hi, li } = go {
+            r.jump_to(fi, hi, li, self.symbol().map(str::to_owned));
+        }
+        Some(go)
+    }
+
+    /// Start looking up `symbol`, showing `tab` once the result arrives. Hits in files
+    /// with the same extension as the selected file come first.
+    pub fn search(repo: &Path, r: &crate::review::Review, symbol: String, tab: PeekTab) -> Peek {
+        let ext = r
+            .cur_file()
+            .and_then(|fi| r.files.get(fi))
+            .map(|f| f.ext().to_owned());
+        Peek::Searching {
+            rx: spawn_peek(repo.to_owned(), symbol.clone(), ext),
+            symbol,
+            tab,
+        }
+    }
+
+    /// Show the search's result once it has arrived. `Ok(true)` when the popup
+    /// changed. An error means the search died without a result: close the popup
+    /// and show the message.
+    pub fn poll(&mut self, files: &[FileDiff]) -> Result<bool, String> {
+        let Peek::Searching { tab, rx, .. } = self else {
+            return Ok(false);
+        };
+        match rx.try_recv() {
+            Ok(mut result) => {
+                locate_in_diff(&mut result, files);
+                // Nothing to define it, but uses: show the uses instead of an empty list.
+                let tab = match *tab {
+                    PeekTab::Definitions if result.defs.is_empty() && !result.refs.is_empty() => {
+                        PeekTab::References
+                    }
+                    t => t,
+                };
+                *self = Peek::View {
+                    tab,
+                    selected: 0,
+                    result,
+                };
+                Ok(true)
+            }
+            Err(mpsc::TryRecvError::Empty) => Ok(false),
+            Err(mpsc::TryRecvError::Disconnected) => Err("symbol search failed".into()),
+        }
+    }
+
+    /// The symbol being looked up, once it's been picked.
+    pub fn symbol(&self) -> Option<&str> {
+        match self {
+            Peek::Pick(_) => None,
+            Peek::Searching { symbol, .. } => Some(symbol),
+            Peek::View { result, .. } => Some(&result.symbol),
+        }
+    }
+
+    /// What the search found, once it's done.
+    pub fn result(&self) -> Option<&PeekResult> {
+        match self {
+            Peek::View { result, .. } => Some(result),
+            _ => None,
+        }
+    }
+
+    /// The list shown, or shown once the search is done.
+    pub fn tab(&self) -> PeekTab {
+        match self {
+            Peek::Pick(_) => PeekTab::Definitions,
+            Peek::Searching { tab, .. } | Peek::View { tab, .. } => *tab,
+        }
+    }
+
+    /// The active tab's hits: none until the search is done.
+    pub fn hits(&self) -> &[PeekHit] {
+        match self {
+            Peek::View { tab, result, .. } => match tab {
+                PeekTab::Definitions => &result.defs,
+                PeekTab::References => &result.refs,
+            },
+            _ => &[],
+        }
+    }
+
+    /// The selected hit's index, within [`Peek::hits`] when there are any.
+    pub fn selected(&self) -> usize {
+        match self {
+            Peek::View { selected, .. } => (*selected).min(self.hits().len().saturating_sub(1)),
+            _ => 0,
+        }
+    }
+
+    pub fn set_tab(&mut self, to: PeekTab) {
+        match self {
+            Peek::Searching { tab, .. } => *tab = to,
+            Peek::View { tab, selected, .. } => {
+                *tab = to;
+                *selected = 0;
+            }
+            Peek::Pick(_) => {}
+        }
+    }
+
+    pub fn switch_tab(&mut self) {
+        self.set_tab(self.tab().other());
+    }
+
+    pub fn move_by(&mut self, delta: isize) {
+        let n = self.hits().len();
+        if let Peek::View { selected, .. } = self {
+            *selected = wrap_move(*selected, delta, n);
+        }
+    }
+
+    pub fn select(&mut self, idx: usize) {
+        let n = self.hits().len();
+        if let Peek::View { selected, .. } = self {
+            *selected = idx.min(n.saturating_sub(1));
+        }
+    }
+
+    /// Where the selected hit sends the reviewer: into the diff when it's on a line
+    /// there, unless `editor` asks for the editor anyway.
+    pub fn go(&self, editor: bool) -> Option<PeekGo> {
+        let hit = self.hits().get(self.selected())?;
+        Some(match hit.diff_loc {
+            Some((fi, hi, li)) if !editor => PeekGo::Jump { fi, hi, li },
+            _ => PeekGo::Editor {
+                path: hit.path.clone(),
+                line: hit.line,
+            },
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -829,24 +1160,57 @@ fn is_terminal_editor(base: &str, extra: &[String]) -> bool {
     }
 }
 
+/// Split an editor command into words, the way a shell does, without running one:
+/// whitespace separates words, and quotes keep them together. A backslash escapes
+/// the next character outside quotes, and `"`, `\`, `$` or `` ` `` inside double
+/// quotes; in single quotes it's literal. On Windows a backslash is always literal,
+/// because it's the path separator there (`C:\Tools\editor.exe`).
 fn split_command(s: &str) -> Vec<String> {
+    split_words(s, !cfg!(windows))
+}
+
+fn split_words(s: &str, backslash_escapes: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
+    // Whether a word has started, so a quoted empty string (`""`) is still one.
+    let mut word = false;
     let mut quote: Option<char> = None;
-    for c in s.chars() {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
         match quote {
             Some(q) if c == q => quote = None,
+            Some('"')
+                if c == '\\'
+                    && backslash_escapes
+                    && chars
+                        .peek()
+                        .is_some_and(|n| matches!(n, '"' | '\\' | '$' | '`')) =>
+            {
+                cur.extend(chars.next());
+            }
             Some(_) => cur.push(c),
-            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word = true;
+            }
+            None if c == '\\' && backslash_escapes => {
+                // A trailing backslash has nothing to escape: keep it.
+                cur.push(chars.next().unwrap_or('\\'));
+                word = true;
+            }
             None if c.is_whitespace() => {
-                if !cur.is_empty() {
+                if word {
                     out.push(std::mem::take(&mut cur));
+                    word = false;
                 }
             }
-            None => cur.push(c),
+            None => {
+                cur.push(c);
+                word = true;
+            }
         }
     }
-    if !cur.is_empty() {
+    if word {
         out.push(cur);
     }
     out
@@ -862,25 +1226,27 @@ pub fn spawn_editor_detached(plan: &EditorPlan, terminal: &[String]) -> Result<(
             ));
         }
         let mut cmd = Command::new(&terminal[0]);
-        cmd.args(&terminal[1..])
-            .arg(&plan.program)
-            .args(&plan.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd.spawn()
-            .map(|_| ())
-            .map_err(|e| format!("could not launch `{}`: {e}", terminal[0]))
+        cmd.args(&terminal[1..]).arg(&plan.program).args(&plan.args);
+        spawn_detached(cmd).map_err(|e| format!("could not launch `{}`: {e}", terminal[0]))
     } else {
         let mut cmd = Command::new(&plan.program);
-        cmd.args(&plan.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd.spawn()
-            .map(|_| ())
-            .map_err(|e| format!("could not launch `{}`: {e}", plan.name))
+        cmd.args(&plan.args);
+        spawn_detached(cmd).map_err(|e| format!("could not launch `{}`: {e}", plan.name))
     }
+}
+
+/// Start `cmd` with no stdio and don't wait for it. A thread waits for it to exit
+/// instead, so it doesn't linger as a zombie process until verdict quits.
+fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -985,8 +1351,97 @@ mod tests {
         assert_eq!(res.refs[0].line, 2);
     }
 
+    /// A repository with `compute` in the places the two searches used to disagree on.
+    fn grep_repo(name: &str) -> PathBuf {
+        let dir = crate::testutil::repo(name);
+        let write = |p: &str, t: &str| {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        };
+        write(
+            "src/lib.rs",
+            "pub fn compute() {}\n// computed, not compute_all\n",
+        );
+        write(".github/ci.yml", "run: compute\n");
+        write(".gitignore", "ignored.txt\n");
+        write("ignored.txt", "compute\n");
+        // A path with a colon, where the line number used to be looked for.
+        if !cfg!(windows) {
+            write("odd:name.txt", "x\ncompute: 1\n");
+        }
+        crate::testutil::git(&dir, &["add", "-A"]);
+        crate::testutil::git(&dir, &["commit", "-qm", "init"]);
+        write("new.rs", "compute();\n");
+        dir
+    }
+
+    fn sorted(mut hits: Vec<GrepHit>) -> Vec<GrepHit> {
+        hits.sort();
+        hits
+    }
+
+    fn expected_hits() -> Vec<GrepHit> {
+        let mut want = vec![
+            (".github/ci.yml".into(), 1, "run: compute".into()),
+            ("new.rs".into(), 1, "compute();".into()),
+            ("src/lib.rs".into(), 1, "pub fn compute() {}".into()),
+        ];
+        if !cfg!(windows) {
+            want.push(("odd:name.txt".into(), 2, "compute: 1".into()));
+        }
+        sorted(want)
+    }
+
     #[test]
-    fn find_diff_loc_matches_only_new_side_lines_inside_hunks() {
+    fn git_grep_finds_tracked_hidden_untracked_and_odd_paths_but_not_ignored() {
+        let dir = grep_repo("grep-git");
+        assert_eq!(sorted(grep_git(&dir, "compute")), expected_hits());
+    }
+
+    #[test]
+    fn ripgrep_finds_the_same_lines_as_git_grep() {
+        let dir = grep_repo("grep-rg");
+        let Some(hits) = grep_rg(&dir, "compute") else {
+            eprintln!("rg is not installed; skipping");
+            return;
+        };
+        assert_eq!(sorted(hits), expected_hits());
+        assert_eq!(sorted(grep_git(&dir, "compute")), expected_hits());
+    }
+
+    #[test]
+    fn parse_grep_reads_both_separators_and_keeps_colons_in_paths_and_text() {
+        let out = b"a:b.rs\x0012:let x = y: z;\r\nsrc\\c.rs\x003\x00c::d\nbroken line\n";
+        assert_eq!(
+            parse_grep(out),
+            [
+                ("a:b.rs".to_owned(), 12, "let x = y: z;".to_owned()),
+                ("src/c.rs".to_owned(), 3, "c::d".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn classify_hits_puts_definitions_first_and_same_extension_files_first() {
+        let dir = crate::testutil::temp_dir("classify");
+        let hits = vec![
+            ("b.py".into(), 1, "def compute(): pass".into()),
+            ("z.rs".into(), 4, "compute();".into()),
+            ("a.rs".into(), 2, "fn compute() {}".into()),
+            ("a.py".into(), 9, "compute()".into()),
+        ];
+        let res = classify_hits(&dir, "compute", Some("rs"), hits);
+        let paths = |h: &[PeekHit]| h.iter().map(|h| h.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&res.defs), ["a.rs", "b.py"]);
+        assert_eq!(paths(&res.refs), ["z.rs", "a.py"]);
+        // The file isn't on disk: the snippet is the matched line alone.
+        assert_eq!(res.defs[0].snippet, [(2, "fn compute() {}".to_owned())]);
+        assert!(!res.truncated);
+    }
+
+    #[test]
+    fn locate_in_diff_matches_only_new_side_lines_inside_hunks() {
         let l = |kind, old: Option<usize>, new: Option<usize>| {
             DLine::new(kind, old, new, String::new())
         };
@@ -1017,8 +1472,310 @@ mod tests {
             old: Vec::new(),
             new: Vec::new(),
         }];
-        // Old line 50 was deleted in the first hunk; new line 50 is in the second.
-        assert_eq!(find_diff_loc(&files, "a.rs", 50), Some((0, 1, Some(0))));
-        assert_eq!(find_diff_loc(&files, "a.rs", 300), None);
+        let mut res = PeekResult {
+            refs: vec![
+                // Old line 50 was deleted in the first hunk; new line 50 is in the second.
+                hit("a.rs", 50, None),
+                hit("a.rs", 10, None),
+                hit("a.rs", 300, None),
+                hit("b.rs", 50, None),
+            ],
+            ..Default::default()
+        };
+        locate_in_diff(&mut res, &files);
+        let locs: Vec<_> = res.refs.iter().map(|h| h.diff_loc).collect();
+        assert_eq!(
+            locs,
+            [Some((0, 1, Some(0))), Some((0, 0, Some(1))), None, None]
+        );
+    }
+
+    #[test]
+    fn wrap_move_wraps_at_both_ends_and_survives_an_empty_or_shrunk_list() {
+        assert_eq!(wrap_move(0, -1, 3), 2);
+        assert_eq!(wrap_move(2, 1, 3), 0);
+        assert_eq!(wrap_move(1, 1, 3), 2);
+        assert_eq!(wrap_move(5, 0, 0), 0);
+        // The list got shorter under the selection: start from its last item.
+        assert_eq!(wrap_move(9, -1, 3), 1);
+    }
+
+    fn picker(query: &str) -> PeekPicker {
+        PeekPicker {
+            query: query.into(),
+            selected: 0,
+            candidates: vec!["total".into(), "to_vec".into(), "main".into()],
+        }
+    }
+
+    #[test]
+    fn picker_matches_in_order_and_enter_takes_the_selected_match() {
+        let mut p = picker("to");
+        let names: Vec<&str> = p.matches().into_iter().map(|(c, _)| c).collect();
+        assert_eq!(names, ["total", "to_vec"]);
+        p.move_by(1);
+        assert_eq!(p.picked().as_deref(), Some("to_vec"));
+        p.move_by(1);
+        assert_eq!(p.picked().as_deref(), Some("total"));
+        // Typing narrows the list; the selection starts over.
+        p.query.push('t');
+        p.edited();
+        assert_eq!(p.picked().as_deref(), Some("total"));
+    }
+
+    #[test]
+    fn picker_looks_up_a_typed_identifier_that_matches_no_candidate() {
+        assert_eq!(
+            picker(" other_name ").picked().as_deref(),
+            Some("other_name")
+        );
+        assert_eq!(picker("not an ident").picked(), None);
+    }
+
+    fn hit(path: &str, line: usize, diff_loc: Option<(usize, usize, Option<usize>)>) -> PeekHit {
+        PeekHit {
+            path: path.into(),
+            line,
+            text: String::new(),
+            snippet: Vec::new(),
+            is_def: false,
+            diff_loc,
+        }
+    }
+
+    /// A popup whose search is running, and the sender that finishes it.
+    fn searching(tab: PeekTab) -> (Peek, mpsc::Sender<PeekResult>) {
+        let (tx, rx) = mpsc::channel();
+        let peek = Peek::Searching {
+            symbol: "total".into(),
+            tab,
+            rx,
+        };
+        (peek, tx)
+    }
+
+    #[test]
+    fn poll_shows_the_asked_tab_unless_definitions_are_empty_and_references_are_not() {
+        let only_refs = PeekResult {
+            symbol: "total".into(),
+            refs: vec![hit("a.rs", 3, None)],
+            ..Default::default()
+        };
+        let (mut p, tx) = searching(PeekTab::Definitions);
+        assert_eq!(p.poll(&[]), Ok(false));
+        assert!(p.hits().is_empty());
+        tx.send(only_refs.clone()).unwrap();
+        assert_eq!(p.poll(&[]), Ok(true));
+        assert_eq!(p.tab(), PeekTab::References);
+        assert_eq!(p.symbol(), Some("total"));
+
+        // Nothing at all: the asked-for tab stays, empty.
+        let (mut p, tx) = searching(PeekTab::Definitions);
+        tx.send(PeekResult::default()).unwrap();
+        p.poll(&[]).unwrap();
+        assert_eq!(p.tab(), PeekTab::Definitions);
+
+        // Switching tabs while the search runs is kept.
+        let (mut p, tx) = searching(PeekTab::Definitions);
+        p.switch_tab();
+        tx.send(only_refs).unwrap();
+        p.poll(&[]).unwrap();
+        assert_eq!(p.tab(), PeekTab::References);
+    }
+
+    #[test]
+    fn poll_reports_a_search_that_died_without_a_result() {
+        let (mut p, tx) = searching(PeekTab::Definitions);
+        drop(tx);
+        assert_eq!(p.poll(&[]), Err("symbol search failed".into()));
+    }
+
+    #[test]
+    fn enter_jumps_into_the_diff_or_opens_the_editor_and_e_always_opens_it() {
+        let mut p = Peek::View {
+            tab: PeekTab::References,
+            selected: 0,
+            result: PeekResult {
+                refs: vec![hit("a.rs", 3, Some((0, 1, Some(2)))), hit("b.rs", 7, None)],
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            p.go(false),
+            Some(PeekGo::Jump {
+                fi: 0,
+                hi: 1,
+                li: Some(2)
+            })
+        );
+        let editor = |path: &str, line| {
+            Some(PeekGo::Editor {
+                path: path.into(),
+                line,
+            })
+        };
+        assert_eq!(p.go(true), editor("a.rs", 3));
+        p.move_by(1);
+        assert_eq!(p.go(false), editor("b.rs", 7));
+        p.select(99);
+        assert_eq!(p.selected(), 1);
+        // The other tab is empty: nothing to go to, and the selection resets.
+        p.switch_tab();
+        assert_eq!(p.selected(), 0);
+        assert_eq!(p.go(false), None);
+    }
+
+    /// A review of a.rs, changed from `old` to `new`.
+    fn review_of(old: &str, new: &str) -> crate::review::Review {
+        let (o, n) = (crate::diff::split_lines(old), crate::diff::split_lines(new));
+        let f = FileDiff {
+            path: "a.rs".into(),
+            old_path: None,
+            status: crate::git::Status::Modified,
+            mode: crate::git::Mode::Regular,
+            binary: false,
+            new_exists: true,
+            old_bytes: old.into(),
+            new_bytes: new.into(),
+            hunks: crate::diff::compute_hunks(&o, &n),
+            hl: None,
+            file_mode: None,
+            old_mode: None,
+            note: String::new(),
+            old: o,
+            new: n,
+        };
+        crate::review::Review::new(vec![f], false, crate::git::Source::Worktree)
+    }
+
+    #[test]
+    fn start_looks_up_the_highlight_in_the_selected_file_or_offers_the_hunks_identifiers() {
+        let dir = crate::testutil::temp_dir("peek-start");
+        let mut r = review_of("fn a() {}\n", "fn total() {}\n");
+        let Ok(Peek::Pick(picker)) = Peek::start(&dir, &r) else {
+            panic!("expected the picker");
+        };
+        assert!(picker.candidates.contains(&"total".to_owned()));
+        r.set_highlight(0, Some("total".into()));
+        assert!(matches!(
+            Peek::start(&dir, &r),
+            Ok(Peek::Searching { symbol, .. }) if symbol == "total"
+        ));
+        // A highlight in another file is someone else's `total`.
+        r.highlight = Some((1, "total".into()));
+        assert!(matches!(Peek::start(&dir, &r), Ok(Peek::Pick(_))));
+
+        let r = review_of("1\n", "2\n");
+        assert_eq!(
+            Peek::start(&dir, &r).err().as_deref(),
+            Some("no identifiers found in this hunk")
+        );
+    }
+
+    #[test]
+    fn enter_on_a_hit_in_the_diff_jumps_there_and_highlights_the_symbol() {
+        let mut r = review_of("fn a() {}\n", "fn total() {}\n");
+        let p = Peek::View {
+            tab: PeekTab::Definitions,
+            selected: 0,
+            result: PeekResult {
+                symbol: "total".into(),
+                defs: vec![hit("a.rs", 1, Some((0, 0, Some(1))))],
+                ..Default::default()
+            },
+        };
+        assert!(matches!(p.enter(&mut r, false), Some(PeekGo::Jump { .. })));
+        assert_eq!(r.jump_line, Some((0, 0, 1)));
+        assert_eq!(r.highlight_in(0), Some("total"));
+        // `e` opens the editor and leaves the review where it is.
+        r.jump_line = None;
+        assert!(matches!(p.enter(&mut r, true), Some(PeekGo::Editor { .. })));
+        assert_eq!(r.jump_line, None);
+    }
+
+    #[test]
+    fn quick_open_goes_to_a_symbols_line_highlighting_it_or_to_a_files_first_hunk() {
+        let mut r = review_of("fn a() {}\n", "fn total() {}\n");
+        let items = collect_quick_items(&r.files);
+        let (sym, _) = filter_quick_items(&items, "@total")[0];
+        sym.go(&mut r);
+        assert_eq!(r.highlight_in(0), Some("total"));
+        assert!(r.jump_line.is_some());
+        r.clear_highlight();
+        let (file, _) = filter_quick_items(&items, "a.rs")[0];
+        file.go(&mut r);
+        assert_eq!(r.sel_pair(), Some((0, 0)));
+        assert_eq!((r.highlight.as_ref(), r.jump_line), (None, None));
+    }
+
+    #[test]
+    fn split_words_quotes_and_escapes_like_a_shell() {
+        let words = |s| split_words(s, true);
+        assert_eq!(words("code --wait"), ["code", "--wait"]);
+        assert_eq!(
+            words(r#""/opt/My Editor/bin/ed" -n"#),
+            ["/opt/My Editor/bin/ed", "-n"]
+        );
+        assert_eq!(words(r"/opt/My\ Editor/ed"), ["/opt/My Editor/ed"]);
+        // Inside double quotes only `"`, `\`, `$` and `` ` `` are escaped.
+        assert_eq!(words(r#"ed "say \"hi\" \n""#), ["ed", r#"say "hi" \n"#]);
+        // Inside single quotes nothing is.
+        assert_eq!(words(r"ed 'a\ b'"), ["ed", r"a\ b"]);
+        // A quoted empty word is still a word.
+        assert_eq!(words(r#"ed --title "" x"#), ["ed", "--title", "", "x"]);
+        assert_eq!(words(r#"ed --opt="a b""#), ["ed", "--opt=a b"]);
+        assert_eq!(words("  "), Vec::<String>::new());
+        assert_eq!(words(r"ed \"), ["ed", r"\"]);
+    }
+
+    #[test]
+    fn split_words_keeps_backslashes_in_windows_paths() {
+        assert_eq!(
+            split_words(r#""C:\Program Files\Ed\ed.exe" C:\x\{file}"#, false),
+            [r"C:\Program Files\Ed\ed.exe", r"C:\x\{file}"]
+        );
+    }
+
+    #[test]
+    fn build_editor_plan_fills_a_quoted_template() {
+        let target = EditorTarget {
+            path: PathBuf::from("/r/a b.rs"),
+            line: 7,
+        };
+        let plan = build_editor_plan(r#""/opt/My Ed/ed" --goto "{file}:{line}""#, &target).unwrap();
+        assert_eq!(plan.program, "/opt/My Ed/ed");
+        assert_eq!(plan.args, ["--goto", "/r/a b.rs:7"]);
+    }
+
+    /// Without someone waiting for it, an editor that exits stays a zombie process
+    /// until verdict quits.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_detached_editor_is_reaped_when_it_exits() {
+        let dir = crate::testutil::temp_dir("reap");
+        let pid_file = dir.join("pid");
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(r#"echo $$ > "$0""#).arg(&pid_file);
+        spawn_detached(cmd).unwrap();
+        let start = std::time::Instant::now();
+        let pid = loop {
+            if let Ok(s) = std::fs::read_to_string(&pid_file)
+                && s.ends_with('\n')
+            {
+                break s.trim().to_owned();
+            }
+            assert!(start.elapsed().as_secs() < 5, "the child never ran");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        // Its /proc entry goes once it's been waited for; a zombie keeps one.
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        while proc_dir.exists() {
+            assert!(
+                start.elapsed().as_secs() < 5,
+                "pid {pid} wasn't reaped: {}",
+                std::fs::read_to_string(proc_dir.join("stat")).unwrap_or_default()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }

@@ -525,7 +525,6 @@ impl App {
             ui,
             &mut self.r.general,
             "Optional overall direction across all files…",
-            pal.surface,
             pal.border,
             pal,
             3,
@@ -589,7 +588,6 @@ impl App {
                                 ui,
                                 rule,
                                 &format!("A rule for {rules_file}, e.g. \"Never swallow errors\""),
-                                pal.surface,
                                 pal.border,
                                 pal,
                                 1,
@@ -717,15 +715,12 @@ impl App {
                     let resp = resp
                         .on_hover_text(hover)
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let ins = self.r.insight.get(fi);
                     file_row(
                         ui.painter(),
                         rect,
                         f,
-                        cur_file == Some(fi),
-                        resp.hovered(),
-                        ins.and_then(|i| i.max()),
-                        ins.is_some_and(|i| i.noise),
+                        (cur_file == Some(fi), resp.hovered()),
+                        self.r.insight.get(fi),
                         pal,
                     );
                 }
@@ -1035,17 +1030,17 @@ fn rail_action_button(
 }
 
 /// Quiet 2-line file rail row: name + pips/risk on top; dir/generated + line stats below.
-#[allow(clippy::too_many_arguments)]
+/// `insight` gives the risk icon and whether the file is noise.
 fn file_row(
     p: &egui::Painter,
     rect: Rect,
     f: &FileDiff,
-    selected: bool,
-    hovered: bool,
-    risk: Option<crate::risk::Severity>,
-    noise: bool,
+    (selected, hovered): (bool, bool),
+    insight: Option<&crate::risk::Insight>,
     pal: &Palette,
 ) {
+    let risk = insight.and_then(|i| i.max());
+    let noise = insight.is_some_and(|i| i.noise);
     if selected {
         p.rect_filled(rect, 6, pal.surface);
         p.rect_stroke(

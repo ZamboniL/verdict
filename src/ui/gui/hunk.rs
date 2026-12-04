@@ -588,16 +588,7 @@ fn hunk_note(
             });
 
             let id = egui::Id::unique(("hunk_note_edit", c.id_salt.0, c.id_salt.1));
-            let r = note_box_id(
-                ui,
-                id,
-                &mut h.note,
-                hint,
-                pal.surface,
-                pal.border,
-                pal,
-                rows,
-            );
+            let r = note_box_id(ui, id, &mut h.note, hint, pal.border, pal, rows);
             if c.focus_note {
                 r.request_focus();
             }
@@ -644,7 +635,6 @@ fn comment_ui(ui: &mut egui::Ui, h: &mut Hunk, ci: usize, c: &HunkCtx) -> bool {
                 ui,
                 &mut h.comments[ci].text,
                 "Sent to the agent with these lines",
-                pal.surface,
                 pal.amber_bd,
                 pal,
                 2,

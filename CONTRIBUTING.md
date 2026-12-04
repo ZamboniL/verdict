@@ -55,6 +55,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/base.rs` | what the working tree is compared with: the base commit (`.git/verdict/base.json`), when it moves, and the approved versions of files (`.git/verdict/approved.json`) |
 | `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), recording approvals (`apply.rs`), the feedback message (`feedback.rs`) |
 | `src/review.rs` | review state shared by both interfaces: decisions, selection, folds, line mode, submitting |
+| `src/nav.rs` | code navigation shared by both interfaces: the identifiers in a line or hunk, Quick-Open's index and matching, the Peek popup's state and the search behind it, and how to launch the external editor |
 | `src/draft.rs` | saving unsubmitted reviews and restoring them |
 | `src/session.rs` | per-session turn snapshots, and what a session's transcript says it touched |
 | `src/turn.rs` | reading a Claude Code transcript: the prompt, the commands the agent ran and whether they passed, sub-agents |
@@ -76,7 +77,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap and help (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
 | `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `theme.rs` the Graphite and Stone Light palettes and bundled Geist fonts, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
-| `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, and `workflows.rs` checks the actions lockfile |
+| `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, and `workflows.rs` checks the actions lockfile |
 
 ## Rules that keep it this way
 
@@ -111,15 +112,21 @@ with a test that fails without it.
 
 `tests/review/` checks what a review shows and what submitting it records, end
 to end. Each workflow has its own file: `plain.rs` for `verdict` run by hand,
-`hook.rs` for the Claude Code hooks, and `watch.rs` for `--watch` and reloading.
-`cargo test --test review hook::` runs one of them. Each test builds a
+`hook.rs` for the Claude Code hooks, `watch.rs` for `--watch` and reloading, and
+`nav.rs` for Peek, Quick-Open and Open in Editor. `cargo test --test review hook::`
+runs one of them. Each test builds a
 repository with its own home directory, plays the agent (it edits files, runs git
 and writes a transcript like Claude Code's), and runs the built `verdict` with
 `VERDICT_SCRIPT=DIR`. That variable swaps the window for a scripted review: verdict
 writes every state the review shows to `DIR/shown.jsonl` and takes its decisions
 from `DIR/commands`. The commands are listed in `src/ui/script.rs`. When you change
-which files or lines a review shows, or what an approval records, add a test to
-the workflow it belongs to.
+which files or lines a review shows, what an approval records, or what the
+navigation commands find or launch, add a test to the workflow it belongs to.
+
+Peek searches with `rg` when it's installed and with `git grep` when it isn't.
+The unit tests in `src/nav.rs` run both on the same repository and expect the same
+lines, so a change to either search has to keep them in step. The `rg` test
+skips itself on a machine without `rg`.
 
 Each language pack has a file of cases in `tests/packs/`, named after it. A case
 is a change to one file and exactly the flags it should raise. The format is in

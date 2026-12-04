@@ -27,6 +27,8 @@ pub(super) mod pal {
     pub const DEL_EMPH: Color = Color::Rgb(0x6e, 0x2e, 0x37);
     /// Lines picked for a comment.
     pub const PICKED: Color = Color::Rgb(0x34, 0x40, 0x6b);
+    /// Behind each occurrence of the highlighted identifier.
+    pub const IDENT: Color = Color::Rgb(0x2a, 0x45, 0x6b);
     /// The empty side of a split row.
     pub const EMPTY: Color = Color::Rgb(0x1c, 0x1e, 0x24);
     /// Approved hunks, added files, good news.

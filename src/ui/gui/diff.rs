@@ -45,6 +45,37 @@ struct Clicks {
     open_editor: Option<(usize, usize)>,
 }
 
+impl Clicks {
+    /// What the reviewer did in hunk `hi` of file `fi`, as `hunk_ui` reported it.
+    fn record_hunk(&mut self, fi: usize, hi: usize, out: &super::hunk::HunkOut) {
+        if out.clicked {
+            self.select = Some((fi, hi));
+        }
+        if out.toggle_notes {
+            self.toggle_notes = Some((fi, hi));
+        }
+        if out.toggle_note_hide {
+            self.toggle_hunk_note_hide = Some((fi, hi));
+        }
+        if let Some((li, extend)) = out.line_click {
+            self.line = Some((fi, hi, li, extend));
+        }
+        if let Some(ci) = out.remove_comment {
+            self.remove_comment = Some((fi, hi, ci));
+        }
+        if let Some(ratio) = out.split_ratio {
+            self.split_ratio = Some(ratio);
+        }
+        if out.clear {
+            self.clear = Some((fi, hi));
+        }
+        if let Some(d) = out.action {
+            self.select = Some((fi, hi));
+            self.decision = Some(d);
+        }
+    }
+}
+
 /// Measurements and review state shared by every file section.
 struct View<'a> {
     pal: &'a Palette,
@@ -226,6 +257,8 @@ impl App {
         } else {
             None
         };
+        // Owned, so the view can borrow it while the review's files are drawn.
+        let highlight = self.r.highlight.clone();
         // Frames a line jump may wait for its row to be laid out before it's dropped.
         const LINE_JUMP_FRAMES: u8 = 30;
         let scroll_line_jump = self.focus.scroll_to_line;
@@ -310,10 +343,7 @@ impl App {
                 search_by_hunk: &search_by_hunk,
                 active_match,
                 scroll_to_match,
-                highlighted_ident: self
-                    .highlighted_ident
-                    .as_ref()
-                    .map(|(fi, s)| (*fi, s.as_str())),
+                highlighted_ident: highlight.as_ref().map(|(fi, s)| (*fi, s.as_str())),
             };
 
             let Review {
@@ -375,19 +405,13 @@ impl App {
                 pos2(scroll_rect.right(), scroll_out.inner_rect.top()),
                 pos2(full_area.right(), scroll_out.inner_rect.bottom()),
             );
-            let content_h = scroll_out.content_size.y.max(1.0);
-            let viewport_h = scroll_out.inner_rect.height().max(1.0);
-            let scroll_y = scroll_out.state.clamped_offset().y;
-            if let Some(target_y) = diff_overview_ruler(
-                ui,
-                ruler_rect,
+            let scroll = DiffScroll {
                 content_top,
-                content_h,
-                viewport_h,
-                scroll_y,
-                &ruler_marks,
-                pal,
-            ) {
+                content_h: scroll_out.content_size.y.max(1.0),
+                viewport_h: scroll_out.inner_rect.height().max(1.0),
+                scroll_y: scroll_out.state.clamped_offset().y,
+            };
+            if let Some(target_y) = diff_overview_ruler(ui, ruler_rect, scroll, &ruler_marks, pal) {
                 clicks.ruler_scroll = Some(target_y);
             }
         }
@@ -647,23 +671,12 @@ fn file_section(
         .data(|d| d.get_temp::<f32>(fn_h_id))
         .unwrap_or(114.0);
 
-    if let Some(mode) = f.file_mode
-        && !sec.file_note_hidden
-    {
+    if f.file_mode.is_some() && !sec.file_note_hidden {
         ui.add_space(12.0);
         if will_pin_file {
             ui.allocate_space(vec2(view.content_w, cached_fn_h));
         } else {
-            let nr = file_note(
-                ui,
-                fi,
-                f,
-                mode,
-                focus.take_file_note(fi),
-                view,
-                sec.reasons,
-                clicks,
-            );
+            let nr = file_note(ui, f, sec, focus.take_file_note(fi), view, clicks);
             ui.ctx().data_mut(|d| d.insert_temp(fn_h_id, nr.height()));
         }
     }
@@ -721,7 +734,7 @@ fn file_section(
             0.0
         };
     ui.add_space(16.0);
-    file_hunks(ui, f, sec, view, pinned_file_h, focus, clicks, ruler_marks);
+    ruler_marks.extend(file_hunks(ui, f, sec, view, pinned_file_h, focus, clicks));
     let sec_bottom = ui.cursor().top();
 
     // Pin the file heading (and its whole-file note composer when active) cleanly
@@ -737,20 +750,9 @@ fn file_section(
         p.hline(at.x_range(), at.bottom(), Stroke::new(1.0, pal.border));
         pui.add_space(14.0);
         file_header_row(&mut pui, f, sec, view, clicks);
-        if let Some(mode) = f.file_mode
-            && !sec.file_note_hidden
-        {
+        if f.file_mode.is_some() && !sec.file_note_hidden {
             pui.add_space(8.0);
-            let nr = file_note(
-                &mut pui,
-                fi,
-                f,
-                mode,
-                focus.take_file_note(fi),
-                view,
-                sec.reasons,
-                clicks,
-            );
+            let nr = file_note(&mut pui, f, sec, focus.take_file_note(fi), view, clicks);
             ui.ctx().data_mut(|d| d.insert_temp(fn_h_id, nr.height()));
         }
     }
@@ -966,19 +968,18 @@ fn path_job(p: &egui::Painter, path: &str, room: f32, pal: &Palette) -> (LayoutJ
     (job, cut)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The whole-file note box, for a file rejected or commented on as a whole.
 fn file_note(
     ui: &mut egui::Ui,
-    fi: usize,
     f: &mut FileDiff,
-    mode: Decision,
+    sec: &FileSection,
     focus: bool,
     view: &View,
-    reasons: &[String],
     clicks: &mut Clicks,
 ) -> Rect {
+    let (fi, reasons) = (sec.fi, sec.reasons);
     let pal = view.pal;
-    let (heading, hint, col, bd) = if mode == Decision::Reject {
+    let (heading, hint, col, bd) = if f.file_mode == Some(Decision::Reject) {
         (
             "Whole-file rejection reason (covers all hunks)",
             "Why is the whole file rejected? Sent to the agent once, for all its hunks",
@@ -1013,7 +1014,7 @@ fn file_note(
                 });
             });
             let id = egui::Id::unique(("file_note_edit", fi));
-            let r = note_box_id(ui, id, &mut f.note, hint, pal.surface, pal.border, pal, 2);
+            let r = note_box_id(ui, id, &mut f.note, hint, pal.border, pal, 2);
             if focus {
                 r.request_focus();
             }
@@ -1023,7 +1024,8 @@ fn file_note(
         .rect
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The file's hunks, and the gaps between them in full-file mode. Returns the marks
+/// they put on the overview ruler.
 fn file_hunks(
     ui: &mut egui::Ui,
     f: &mut FileDiff,
@@ -1032,36 +1034,18 @@ fn file_hunks(
     file_head_h: f32,
     focus: &mut Focus,
     clicks: &mut Clicks,
-    ruler_marks: &mut Vec<RulerMark>,
-) {
+) -> Vec<RulerMark> {
+    let mut ruler_marks = Vec::new();
     let fi = sec.fi;
     // Hunk headers stick directly below the pinned file header.
     let pin = ui.clip_rect().top() + file_head_h;
     let backdrop_x = ui.clip_rect().x_range();
     let total = f.hunks.len();
+    let total_hunks = total;
     let digits = f.old.len().max(f.new.len()).to_string().len().max(3);
     let file_reason = f.file_mode == Some(Decision::Reject);
     let gaps = sec.gaps;
-    // Cache `widest` per file & full-file mode so we don't scan every character of
-    // every unfolded file on every frame.
-    let widest_id = egui::Id::unique(("verdict_widest", fi));
-    let widest_key = (f.hunks.len(), gaps.is_some(), f.old.len(), f.new.len());
-    let widest = ui
-        .ctx()
-        .data(|d| d.get_temp::<((usize, bool, usize, usize), f32)>(widest_id))
-        .filter(|(k, _)| *k == widest_key)
-        .map(|(_, w)| w)
-        .unwrap_or_else(|| {
-            let w = f
-                .hunks
-                .iter()
-                .map(|h| max_chars(h.lines.iter()))
-                .chain(gaps.into_iter().flatten().map(|g| max_chars(g.iter())))
-                .fold(0.0, f32::max);
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(widest_id, (widest_key, w)));
-            w
-        });
+    let widest = cached_widest(ui.ctx(), fi, f, gaps);
     let one_sided = f.is_one_sided();
     let gap_totals: Vec<usize> = if gaps.is_none() && !f.binary {
         (0..=f.hunks.len()).map(|i| f.gap_span(i).2).collect()
@@ -1078,6 +1062,19 @@ fn file_hunks(
         "Modified".into()
     };
     let show_split_header = view.split && !one_sided && !f.binary && !f.hunks.is_empty();
+    // The gap before hunk `idx`, or after the last one, unless it's empty.
+    let gap_at = |idx: usize| {
+        let full = gaps.and_then(|g| g.get(idx)).is_some();
+        let total = gap_totals.get(idx).copied().unwrap_or(0);
+        (full || total > 0).then_some(Gap {
+            fi,
+            idx,
+            total,
+            // The gap after the last hunk always counts one above it.
+            has_above: idx > 0 || idx == total_hunks,
+            has_below: idx < total_hunks,
+        })
+    };
     let FileDiff { hunks, hl, .. } = f;
 
     if show_split_header {
@@ -1136,29 +1133,8 @@ fn file_hunks(
         if hi > 0 {
             ui.add_space(24.0);
         }
-        if let Some(g) = gaps.and_then(|g| g.get(hi)) {
-            let gap_ctx = HunkCtx {
-                id_salt: (fi, 10_000 + hi),
-                ..base_ctx.clone()
-            };
-            if let Some(ratio) = gap_ui(ui, g, &gap_ctx) {
-                clicks.split_ratio = Some(ratio);
-            }
-            ui.add_space(12.0);
-        } else if let Some(&gap_total) = gap_totals.get(hi)
-            && gap_total > 0
-        {
-            expandable_gap_ui(
-                ui,
-                fi,
-                hi,
-                gap_total,
-                hi > 0,
-                true,
-                sec.expanded_gaps.get(&(fi, hi)),
-                &base_ctx,
-                clicks,
-            );
+        if let Some(gap) = gap_at(hi) {
+            file_gap(ui, sec, gap, &base_ctx, clicks);
             ui.add_space(12.0);
         }
         let selected = view.sel == Some((fi, hi));
@@ -1203,8 +1179,8 @@ fn file_hunks(
             scroll_to_match: view.scroll_to_match && hunk_active_match.is_some(),
             ..base_ctx.clone()
         };
-        let out = hunk_ui(ui, h, ctx.clone());
-        ruler_marks.extend(out.ruler_marks);
+        let mut out = hunk_ui(ui, h, ctx.clone());
+        ruler_marks.extend(std::mem::take(&mut out.ruler_marks));
         // Pin the hunk header (and its note composer when open) right below the
         // sticky file header while its code scrolls under it.
         if out.head.top() < pin + 8.0 && out.rect.bottom() > pin {
@@ -1236,78 +1212,97 @@ fn file_hunks(
         if scroll_to_cursor {
             focus.scroll_to_sel = false;
         }
-        if out.clicked {
-            clicks.select = Some((fi, hi));
-        }
-        if out.toggle_notes {
-            clicks.toggle_notes = Some((fi, hi));
-        }
-        if out.toggle_note_hide {
-            clicks.toggle_hunk_note_hide = Some((fi, hi));
-        }
-        if let Some((li, extend)) = out.line_click {
-            clicks.line = Some((fi, hi, li, extend));
-        }
-        if let Some(ci) = out.remove_comment {
-            clicks.remove_comment = Some((fi, hi, ci));
-        }
-        if let Some(ratio) = out.split_ratio {
-            clicks.split_ratio = Some(ratio);
-        }
-        if out.clear {
-            clicks.clear = Some((fi, hi));
-        }
-        if let Some(d) = out.action {
-            clicks.select = Some((fi, hi));
-            clicks.decision = Some(d);
-        }
+        clicks.record_hunk(fi, hi, &out);
         if selected && focus.scroll_to_sel {
             let under_file = out.rect.with_min_y(out.rect.top() - file_head_h - 12.0);
             ui.scroll_to_rect(under_file, Some(Align::Min));
             focus.scroll_to_sel = false;
         }
     }
-    if let Some(g) = gaps.and_then(|g| g.get(total)) {
+    if let Some(gap) = gap_at(total) {
         ui.add_space(12.0);
+        file_gap(ui, sec, gap, &base_ctx, clicks);
+    }
+    ruler_marks
+}
+
+/// The widest line of file `fi` in characters, among its hunks and, in full-file
+/// mode, the gaps between them. Kept between frames, so unfolded files aren't scanned
+/// character by character on every frame.
+fn cached_widest(
+    ctx: &egui::Context,
+    fi: usize,
+    f: &FileDiff,
+    gaps: Option<&Vec<Vec<DLine>>>,
+) -> f32 {
+    let id = egui::Id::unique(("verdict_widest", fi));
+    let key = (f.hunks.len(), gaps.is_some(), f.old.len(), f.new.len());
+    if let Some((_, w)) = ctx
+        .data(|d| d.get_temp::<((usize, bool, usize, usize), f32)>(id))
+        .filter(|(k, _)| *k == key)
+    {
+        return w;
+    }
+    let w = f
+        .hunks
+        .iter()
+        .map(|h| max_chars(h.lines.iter()))
+        .chain(gaps.into_iter().flatten().map(|g| max_chars(g.iter())))
+        .fold(0.0, f32::max);
+    ctx.data_mut(|d| d.insert_temp(id, (key, w)));
+    w
+}
+
+/// A gap between hunks: its unchanged lines in full-file mode, or else a bar that
+/// reveals them a few at a time.
+fn file_gap(
+    ui: &mut egui::Ui,
+    sec: &FileSection,
+    gap: Gap,
+    base_ctx: &HunkCtx,
+    clicks: &mut Clicks,
+) {
+    if let Some(lines) = sec.gaps.and_then(|g| g.get(gap.idx)) {
         let gap_ctx = HunkCtx {
-            id_salt: (fi, 10_000 + total),
+            id_salt: (gap.fi, 10_000 + gap.idx),
             ..base_ctx.clone()
         };
-        if let Some(ratio) = gap_ui(ui, g, &gap_ctx) {
+        if let Some(ratio) = gap_ui(ui, lines, &gap_ctx) {
             clicks.split_ratio = Some(ratio);
         }
-    } else if let Some(&gap_total) = gap_totals.get(total)
-        && gap_total > 0
-    {
-        ui.add_space(12.0);
-        expandable_gap_ui(
-            ui,
-            fi,
-            total,
-            gap_total,
-            true,
-            false,
-            sec.expanded_gaps.get(&(fi, total)),
-            &base_ctx,
-            clicks,
-        );
+    } else {
+        let expanded = sec.expanded_gaps.get(&(gap.fi, gap.idx));
+        expandable_gap_ui(ui, gap, expanded, base_ctx, clicks);
     }
+}
+
+/// The unchanged lines between two hunks, or before the first or after the last:
+/// gap `idx` of file `fi`, `total` lines long, with a hunk above and below it or not.
+#[derive(Clone, Copy)]
+struct Gap {
+    fi: usize,
+    idx: usize,
+    total: usize,
+    has_above: bool,
+    has_below: bool,
 }
 
 /// Render incrementally revealed unchanged lines and an expansion fold bar for
 /// any remaining hidden lines in gap `gap_idx`.
-#[allow(clippy::too_many_arguments)]
 fn expandable_gap_ui(
     ui: &mut egui::Ui,
-    fi: usize,
-    gap_idx: usize,
-    gap_total: usize,
-    has_above: bool,
-    has_below: bool,
+    gap: Gap,
     expanded: Option<&ExpandedGap>,
     base_ctx: &HunkCtx,
     clicks: &mut Clicks,
 ) {
+    let Gap {
+        fi,
+        idx: gap_idx,
+        total: gap_total,
+        has_above,
+        has_below,
+    } = gap;
     let top_lines = expanded.map_or(&[][..], |e| e.top.as_slice());
     let bot_lines = expanded.map_or(&[][..], |e| e.bottom.as_slice());
     let remaining = gap_total.saturating_sub(top_lines.len() + bot_lines.len());
@@ -1452,20 +1447,32 @@ fn ruler_click_scroll_y(
     Some((doc_y - viewport_h * 0.5).clamp(0.0, max_scroll))
 }
 
-/// Slim vertical diff overview ruler on the right edge of the diff canvas:
-/// red/green ticks aligned 1:1 with the rendered deleted/added lines, amber ticks
-/// for comments and search matches, and a viewport frame when scrollable.
-#[allow(clippy::too_many_arguments)]
-fn diff_overview_ruler(
-    ui: &mut egui::Ui,
-    rect: Rect,
+/// Where the diff's scroll area is: where its content starts on screen, how tall the
+/// content and the view are, and how far down it's scrolled.
+#[derive(Clone, Copy)]
+struct DiffScroll {
     content_top: f32,
     content_h: f32,
     viewport_h: f32,
     scroll_y: f32,
+}
+
+/// Slim vertical diff overview ruler on the right edge of the diff canvas:
+/// red/green ticks aligned 1:1 with the rendered deleted/added lines, amber ticks
+/// for comments and search matches, and a viewport frame when scrollable.
+fn diff_overview_ruler(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    scroll: DiffScroll,
     marks: &[RulerMark],
     pal: &Palette,
 ) -> Option<f32> {
+    let DiffScroll {
+        content_top,
+        content_h,
+        viewport_h,
+        scroll_y,
+    } = scroll;
     if rect.height() < 24.0 {
         return None;
     }

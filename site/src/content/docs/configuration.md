@@ -125,6 +125,18 @@ editor = "code"
 If your template has `{line}` but no `{file}`, verdict adds the file path as the
 last argument.
 
+verdict splits the command into words the way a shell does, without running a
+shell. Quote a path with spaces in it, and use TOML's single-quoted string so
+the double quotes reach verdict as they are:
+
+```toml
+editor = '"/opt/My Editor/bin/editor" --goto "{file}:{line}"'
+```
+
+On macOS and Linux a backslash escapes the next character, as in a shell. On
+Windows it doesn't, so `C:\Tools\editor.exe` works without doubling the
+backslashes.
+
 On a removed line, the editor opens at the spot where that line used to be in
 the current file, since the line itself no longer exists there.
 

@@ -72,6 +72,8 @@ pub enum Command {
     /// In line mode: comment on the picked lines.
     CommentLines,
     LeaveLines,
+    /// Stop highlighting the identifier picked in the code.
+    ClearHighlight,
     AgentMessage,
     /// Write or change the note for the selected hunk or its file.
     Note,
@@ -194,6 +196,7 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         // Next to A (approve file), so it asks first. Ctrl+S submits at once.
         K::Char('S') => C::AskSubmit,
         K::Char('q') => C::Quit,
+        K::Esc => C::ClearHighlight,
         _ => return None,
     })
 }
@@ -287,6 +290,7 @@ pub const HELP: &[HelpRow] = {
         row("Ctrl+F", "find text in the diff", Gui),
         row("Ctrl+P", "quick-open file or @symbol in the diff", Both),
         row("d", "peek definition & find references", Both),
+        row("Esc", "stop highlighting the identifier", Both),
         row("e, Ctrl+O", "open file at line in external editor", Both),
         row("Space", "fold / unfold the file", Both),
         row("h / l, ← / →, 0", "scroll sideways / back", Both),

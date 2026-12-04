@@ -507,6 +507,149 @@ fn first_line_center_y(row_top: f32, c: &HunkCtx) -> f32 {
 }
 
 /// Unified rows: line-number gutters + code area (supporting wrap and text selection).
+/// One block of code rows as it's drawn: the hunk's lines and context, how its rows
+/// are laid out, and how their text is shaped. The unified view draws one; the split
+/// view draws one per side, each with its own wrap width.
+#[derive(Clone, Copy)]
+struct CodeBlock<'a> {
+    lines: &'a [DLine],
+    c: &'a HunkCtx<'a>,
+    cache: &'a GalleyCache,
+    layout: &'a RowLayout,
+    /// Tells this block's text selection apart from other blocks'.
+    id: egui::Id,
+    /// Which pane of the block: 0 in the unified view, 1 the old side, 2 the new side.
+    pane: u8,
+    wrap_w: Option<f32>,
+}
+
+impl CodeBlock<'_> {
+    fn shape(&self, p: &egui::Painter, li: usize) -> Arc<egui::Galley> {
+        shape_line(p, &self.lines[li], self.c, self.cache, self.wrap_w)
+    }
+
+    /// The text selection in this pane of this block, unless it's empty.
+    fn active_selection(&self, ctx: &egui::Context) -> Option<CodeSelection> {
+        get_code_sel(ctx).filter(|s| s.block_id == self.id && s.pane == self.pane && !s.is_empty())
+    }
+}
+
+/// Where a block's code is drawn, and where its text starts.
+#[derive(Clone, Copy)]
+struct CodeArea {
+    rect: Rect,
+    text_left: f32,
+}
+
+/// A row being painted: its index in the block, its line, and its top edge.
+#[derive(Clone, Copy)]
+struct RowAt {
+    row: usize,
+    li: usize,
+    top: f32,
+}
+
+/// Row tops for `n` wrapped rows, each as tall as `content_h(row, vpad)` says and at
+/// least one plain row tall.
+fn wrapped_layout(
+    c: &HunkCtx,
+    n: usize,
+    mut content_h: impl FnMut(usize, f32) -> f32,
+) -> RowLayout {
+    let vpad = (c.row_h - c.mono.size).max(4.0);
+    let mut tops = Vec::with_capacity(n + 1);
+    let mut y = 0.0;
+    tops.push(0.0);
+    for row in 0..n {
+        y += content_h(row, vpad).max(c.row_h);
+        tops.push(y);
+    }
+    RowLayout::Variable(tops)
+}
+
+/// Where to scroll for the line cursor, or else for the active search match, which is
+/// centered. `row_of` finds the row showing a line, and `row_rect` gives its rect; the
+/// target leaves room for the pinned headers above it.
+fn scroll_target(
+    c: &HunkCtx,
+    row_of: impl Fn(usize) -> Option<usize>,
+    row_rect: impl Fn(usize) -> Rect,
+) -> Option<(Rect, Option<egui::Align>)> {
+    let cursor = c.cursor.filter(|_| c.scroll_to_cursor).and_then(&row_of);
+    let (row, align) = match cursor {
+        Some(row) => (row, None),
+        None => {
+            let row = c
+                .active_match
+                .filter(|_| c.scroll_to_match)
+                .and_then(&row_of)?;
+            (row, Some(egui::Align::Center))
+        }
+    };
+    let r = row_rect(row);
+    Some((r.with_min_y(r.top() - c.pinned_h), align))
+}
+
+/// Paint row `at`'s code: what's drawn behind the text (the highlighted identifier,
+/// search matches, the text selection), then the +/- sign and the text, faded in a gap.
+fn paint_code_row(
+    p: &mut egui::Painter,
+    b: &CodeBlock,
+    at: RowAt,
+    text_left: f32,
+    sign_x: f32,
+    sel: Option<CodeSelection>,
+) {
+    let c = b.c;
+    let pal = c.pal;
+    let galley = b.shape(p, at.li);
+    let code_y = first_line_code_y(at.top, c);
+    let origin = pos2(text_left, code_y);
+    if let Some(ident) = c.highlight_ident {
+        paint_ident_occurrences(p, origin, &galley, ident, pal);
+    }
+    if let Some(q) = c.search_query {
+        paint_search_matches(p, origin, &galley, q, c.active_match == Some(at.li), pal);
+    }
+    if let Some(sel) = sel {
+        paint_row_selection(p, origin, &galley, at.row, sel, pal);
+    }
+    if c.gap {
+        p.set_opacity(0.55);
+    }
+    let kind = b.lines[at.li].kind;
+    paint_sign_and_galley(p, pos2(sign_x, code_y), c.char_w * 2.2, kind, galley, c);
+    p.set_opacity(1.0);
+}
+
+/// While a line-number drag that started in this hunk goes on: the line under the
+/// pointer, as `pick(row, prefer_right)` picks it, extending the picked lines. `None`
+/// when no such drag is going on, and `Some(None)` when the pointer is on no line.
+fn continue_gutter_drag(
+    ui: &egui::Ui,
+    c: &HunkCtx,
+    rect: Rect,
+    layout: &RowLayout,
+    rows: usize,
+    seg_edges: (bool, bool),
+    pick: impl Fn(usize, bool) -> Option<usize>,
+) -> Option<Option<(usize, bool)>> {
+    if c.gap {
+        return None;
+    }
+    let drag = get_gutter_drag(ui.ctx()).filter(|d| d.hunk == c.id_salt)?;
+    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    let line = ui
+        .ctx()
+        .pointer_latest_pos()
+        .and_then(|pos| {
+            drag_row_in_segment(pos.y, rect.top(), rect.bottom(), layout, rows, seg_edges)
+        })
+        .and_then(|row| pick(row, drag.prefer_right))
+        .map(|li| (li, true));
+    Some(line)
+}
+
 fn diff_lines(
     ui: &mut egui::Ui,
     lines: &[DLine],
@@ -515,7 +658,6 @@ fn diff_lines(
     commented: &[bool],
     seg_edges: (bool, bool),
 ) -> RowsOut {
-    let pal = c.pal;
     let num_w = c.digits as f32 * c.char_w + 18.0;
     let gutter_w = num_w * 2.0;
     let code_dx = c.char_w * 2.2;
@@ -530,20 +672,15 @@ fn diff_lines(
         .then(|| (width - gutter_w - 10.0 - code_dx - 12.0).max(40.0));
     let cache = galley_cache(ui.ctx());
     let layout = if let Some(ww) = wrap_w {
-        let vpad = (c.row_h - c.mono.size).max(4.0);
         let painter = ui.painter();
-        let mut tops = Vec::with_capacity(rows.len() + 1);
-        let mut y = 0.0;
-        tops.push(0.0);
-        for &(li, _) in rows {
-            let h = li.map_or(c.row_h, |li| {
-                let g = shape_line(painter, &lines[li], c, &cache, Some(ww));
-                (g.size().y + vpad).max(c.row_h)
-            });
-            y += h;
-            tops.push(y);
-        }
-        RowLayout::Variable(tops)
+        wrapped_layout(c, rows.len(), |row, vpad| {
+            rows[row].0.map_or(0.0, |li| {
+                shape_line(painter, &lines[li], c, &cache, Some(ww))
+                    .size()
+                    .y
+                    + vpad
+            })
+        })
     } else {
         RowLayout::Uniform(c.row_h)
     };
@@ -557,6 +694,15 @@ fn diff_lines(
         rows.first().copied(),
     ));
     let text_left = rect.left() + gutter_w + 10.0 + code_dx;
+    let block = CodeBlock {
+        lines,
+        c,
+        cache: &cache,
+        layout: &layout,
+        id: block_id,
+        pane: 0,
+        wrap_w,
+    };
 
     // Handle drag / double-click / triple-click text selection when pointer is in the code area.
     let in_code = |pos: egui::Pos2| pos.x >= rect.left() + gutter_w;
@@ -564,17 +710,10 @@ fn diff_lines(
     let sel_active = handle_code_selection(
         ui,
         &resp,
-        rect,
-        text_left,
-        block_id,
-        0,
-        lines,
+        &block,
+        CodeArea { rect, text_left },
         rows.len(),
         row_line,
-        &layout,
-        c,
-        &cache,
-        wrap_w,
         in_code,
     );
 
@@ -592,111 +731,18 @@ fn diff_lines(
         resp.on_hover_cursor(egui::CursorIcon::Default)
     };
 
-    let mut scroll_target = None;
-    if c.scroll_to_cursor
-        && let Some(cur) = c.cursor
-        && let Some(i) = rows.iter().position(|&(li, _)| li == Some(cur))
-    {
-        let top = rect.top() + layout.row_top(i);
-        let row_rect =
-            Rect::from_min_size(pos2(rect.left(), top), vec2(width, layout.row_height(i)));
-        scroll_target = Some((row_rect.with_min_y(row_rect.top() - c.pinned_h), None));
-    } else if c.scroll_to_match
-        && let Some(m) = c.active_match
-        && let Some(i) = rows.iter().position(|&(li, _)| li == Some(m))
-    {
-        let top = rect.top() + layout.row_top(i);
-        let row_rect =
-            Rect::from_min_size(pos2(rect.left(), top), vec2(width, layout.row_height(i)));
-        scroll_target = Some((
-            row_rect.with_min_y(row_rect.top() - c.pinned_h),
-            Some(egui::Align::Center),
-        ));
-    }
+    let scroll_target = scroll_target(
+        c,
+        |li| rows.iter().position(|&(l, _)| l == Some(li)),
+        |i| {
+            let top = rect.top() + layout.row_top(i);
+            Rect::from_min_size(pos2(rect.left(), top), vec2(width, layout.row_height(i)))
+        },
+    );
 
     if ui.is_rect_visible(rect) {
-        let mut painter = ui.painter().clone();
-        let clip = ui.clip_rect();
-        let (first, last) = layout.visible_range(
-            clip.top() - rect.top(),
-            clip.bottom() - rect.top(),
-            rows.len(),
-        );
-        let active_sel = get_code_sel(ui.ctx())
-            .filter(|s| s.block_id == block_id && s.pane == 0 && !s.is_empty());
-        let num_font = mono_light(c.mono.size - 1.5);
-        for (i, &(li, _)) in rows.iter().enumerate().take(last).skip(first) {
-            let Some(li) = li else { continue };
-            let l = &lines[li];
-            let top = rect.top() + layout.row_top(i);
-            let rh = layout.row_height(i);
-            let row_rect = Rect::from_min_size(pos2(rect.left(), top), vec2(width, rh));
-            let (gutter_bg, code_bg, num_col) = row_colors(l.kind, c.gap, pal);
-            painter.rect_filled(
-                Rect::from_min_size(row_rect.min, vec2(gutter_w, rh)),
-                0,
-                gutter_bg,
-            );
-            if let Some(bg) = code_bg {
-                painter.rect_filled(
-                    Rect::from_min_max(pos2(row_rect.left() + gutter_w, top), row_rect.max),
-                    0,
-                    bg,
-                );
-            }
-            let num_y = first_line_center_y(top, c);
-            for (x, no) in [(num_w, l.old_no), (gutter_w, l.new_no)] {
-                if let Some(n) = no {
-                    painter.text(
-                        pos2(row_rect.left() + x - 10.0, num_y),
-                        egui::Align2::RIGHT_CENTER,
-                        n.to_string(),
-                        num_font.clone(),
-                        num_col,
-                    );
-                }
-            }
-            let galley = shape_line(&painter, l, c, &cache, wrap_w);
-            let code_y = first_line_code_y(top, c);
-            if let Some(ident) = c.highlight_ident {
-                paint_ident_occurrences(&painter, pos2(text_left, code_y), &galley, ident, pal);
-            }
-            if let Some(q) = c.search_query {
-                paint_search_matches(
-                    &painter,
-                    pos2(text_left, code_y),
-                    &galley,
-                    q,
-                    c.active_match == Some(li),
-                    pal,
-                );
-            }
-            if let Some(sel) = active_sel {
-                paint_row_selection(&painter, pos2(text_left, code_y), &galley, i, sel, pal);
-            }
-            if c.gap {
-                painter.set_opacity(0.55);
-            }
-            paint_sign_and_galley(
-                &painter,
-                pos2(row_rect.left() + gutter_w + 10.0, code_y),
-                code_dx,
-                l.kind,
-                galley,
-                c,
-            );
-            painter.set_opacity(1.0);
-            if commented.get(li).copied().unwrap_or(false) {
-                painter.circle_filled(pos2(row_rect.left() + 8.0, num_y), 3.0, pal.amber);
-            }
-            paint_pick(
-                &painter,
-                row_rect,
-                c.is_picked(li),
-                c.cursor == Some(li),
-                pal,
-            );
-        }
+        let area = CodeArea { rect, text_left };
+        paint_unified_rows(ui, &block, rows, area, gutter_w, commented);
     }
 
     let row_pick = |row: usize| -> Option<usize> {
@@ -727,24 +773,13 @@ fn diff_lines(
             out.line = Some((li, ui.input(|i| i.modifiers.shift)));
             gutter_active = true;
         }
-    } else if !c.gap
-        && let Some(drag) = get_gutter_drag(ui.ctx())
-        && drag.hunk == c.id_salt
+    } else if let Some(line) =
+        continue_gutter_drag(ui, c, rect, &layout, rows.len(), seg_edges, |row, _| {
+            row_pick(row)
+        })
     {
         gutter_active = true;
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if let Some(pos) = ui.ctx().pointer_latest_pos()
-            && let Some(row) = drag_row_in_segment(
-                pos.y,
-                rect.top(),
-                rect.bottom(),
-                &layout,
-                rows.len(),
-                seg_edges,
-            )
-        {
-            out.line = row_pick(row).map(|li| (li, true));
-        }
+        out.line = line;
     }
 
     if !gutter_active
@@ -767,6 +802,84 @@ fn diff_lines(
         );
     }
     out
+}
+
+/// Paint the unified view's visible rows: each row's two line numbers in the
+/// `gutter_w` wide gutter, its code, its comment dot and whether it's picked.
+fn paint_unified_rows(
+    ui: &egui::Ui,
+    block: &CodeBlock,
+    rows: &[diff::Pair],
+    area: CodeArea,
+    gutter_w: f32,
+    commented: &[bool],
+) {
+    let CodeBlock {
+        lines, c, layout, ..
+    } = *block;
+    let CodeArea { rect, text_left } = area;
+    let pal = c.pal;
+    let width = rect.width();
+    let num_w = gutter_w / 2.0;
+    let mut painter = ui.painter().clone();
+    let clip = ui.clip_rect();
+    let (first, last) = layout.visible_range(
+        clip.top() - rect.top(),
+        clip.bottom() - rect.top(),
+        rows.len(),
+    );
+    let active_sel = block.active_selection(ui.ctx());
+    let num_font = mono_light(c.mono.size - 1.5);
+    for (i, &(li, _)) in rows.iter().enumerate().take(last).skip(first) {
+        let Some(li) = li else { continue };
+        let l = &lines[li];
+        let top = rect.top() + layout.row_top(i);
+        let rh = layout.row_height(i);
+        let row_rect = Rect::from_min_size(pos2(rect.left(), top), vec2(width, rh));
+        let (gutter_bg, code_bg, num_col) = row_colors(l.kind, c.gap, pal);
+        painter.rect_filled(
+            Rect::from_min_size(row_rect.min, vec2(gutter_w, rh)),
+            0,
+            gutter_bg,
+        );
+        if let Some(bg) = code_bg {
+            painter.rect_filled(
+                Rect::from_min_max(pos2(row_rect.left() + gutter_w, top), row_rect.max),
+                0,
+                bg,
+            );
+        }
+        let num_y = first_line_center_y(top, c);
+        for (x, no) in [(num_w, l.old_no), (gutter_w, l.new_no)] {
+            if let Some(n) = no {
+                painter.text(
+                    pos2(row_rect.left() + x - 10.0, num_y),
+                    egui::Align2::RIGHT_CENTER,
+                    n.to_string(),
+                    num_font.clone(),
+                    num_col,
+                );
+            }
+        }
+        paint_code_row(
+            &mut painter,
+            block,
+            RowAt { row: i, li, top },
+            text_left,
+            row_rect.left() + gutter_w + 10.0,
+            active_sel,
+        );
+        if commented.get(li).copied().unwrap_or(false) {
+            painter.circle_filled(pos2(row_rect.left() + 8.0, num_y), 3.0, pal.amber);
+        }
+        paint_pick(
+            &painter,
+            row_rect,
+            c.is_picked(li),
+            c.cursor == Some(li),
+            pal,
+        );
+    }
 }
 
 /// Subtle "Original" / "Modified" column header aligned with the split divider.
@@ -875,6 +988,16 @@ fn split_widest(ctx: &egui::Context, lines: &[DLine], salt: (usize, usize)) -> (
     (left, right)
 }
 
+/// One side of a split view, and how wide it and its line numbers are.
+#[derive(Clone, Copy)]
+struct PaneSide {
+    is_right: bool,
+    pane_w: f32,
+    num_w: f32,
+    /// The widest line on this side, in characters.
+    widest: f32,
+}
+
 /// One side's gutter and code responses from `split_pane`.
 struct PaneOut {
     gutter_resp: egui::Response,
@@ -883,233 +1006,78 @@ struct PaneOut {
     sel_active: bool,
 }
 
-/// Draw one side (old or new) of a split diff block: a fixed line-number gutter
-/// followed by an independent horizontal `ScrollArea` (or wrapped column) for the code.
-#[allow(clippy::too_many_arguments)]
-fn split_pane(
-    ui: &mut egui::Ui,
-    lines: &[DLine],
-    pairs: &[diff::Pair],
-    c: &HunkCtx,
-    commented: &[bool],
-    cache: &GalleyCache,
-    layout: &RowLayout,
-    block_id: egui::Id,
-    is_right: bool,
-    pane_w: f32,
-    num_w: f32,
-    widest: f32,
-    wrap_w: Option<f32>,
-) -> PaneOut {
-    let pal = c.pal;
-    let total_h = layout.total_h(pairs.len());
-    let code_view_w = (pane_w - num_w).max(1.0);
-    let code_w = if wrap_w.is_some() {
-        code_view_w
-    } else {
-        split_code_width(widest, c.char_w, code_view_w)
-    };
-    let num_font = mono_light(c.mono.size - 1.5);
-    let code_dx = c.char_w * 2.2;
-    let pane_tag: u8 = if is_right { 2 } else { 1 };
-
-    // 1. Fixed line-number gutter (stays visible while code scrolls horizontally).
-    let (gutter_rect, gutter_resp) =
-        ui.allocate_exact_size(vec2(num_w, total_h), Sense::click_and_drag());
-    if ui.is_rect_visible(gutter_rect) {
-        let clip = ui.clip_rect();
-        let p = ui.painter().with_clip_rect(gutter_rect.intersect(clip));
-        let (first, last) = layout.visible_range(
-            clip.top() - gutter_rect.top(),
-            clip.bottom() - gutter_rect.top(),
-            pairs.len(),
-        );
-        for (i, &(left, right)) in pairs.iter().enumerate().take(last).skip(first) {
-            let idx = if is_right { right } else { left };
-            let top = gutter_rect.top() + layout.row_top(i);
-            let rh = layout.row_height(i);
-            let cell = Rect::from_min_size(pos2(gutter_rect.left(), top), vec2(num_w, rh));
-            let Some(li) = idx else {
-                paint_empty_cell(&p, cell, pal);
-                continue;
-            };
-            let l = &lines[li];
-            let no = if is_right { l.new_no } else { l.old_no };
-            let (gutter_bg, _, num_col) = row_colors(l.kind, c.gap, pal);
-            p.rect_filled(cell, 0, gutter_bg);
-            let num_y = first_line_center_y(top, c);
-            if let Some(n) = no {
-                p.text(
-                    pos2(cell.left() + num_w - 10.0, num_y),
-                    egui::Align2::RIGHT_CENTER,
-                    n.to_string(),
-                    num_font.clone(),
-                    num_col,
-                );
-            }
-            if commented.get(li).copied().unwrap_or(false) {
-                p.circle_filled(pos2(cell.left() + 8.0, num_y), 3.0, pal.amber);
-            }
-            paint_pick(&p, cell, c.is_picked(li), c.cursor == Some(li), pal);
+impl PaneOut {
+    /// With the cursors this side shows on hover: a pointing hand and a tip on the line
+    /// numbers (outside a gap), and a text cursor on the code unless line numbers are
+    /// being dragged.
+    fn with_hover(self, gap: bool, gutter_dragging: bool) -> PaneOut {
+        let gutter_resp = if gap {
+            self.gutter_resp
+        } else {
+            self.gutter_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Click or drag to select lines, Shift+click to extend")
+        };
+        let code_resp = if gutter_dragging {
+            self.code_resp
+        } else {
+            self.code_resp.on_hover_cursor(egui::CursorIcon::Text)
+        };
+        PaneOut {
+            gutter_resp,
+            code_resp,
+            ..self
         }
     }
+}
 
-    let paint_code_area = |ui: &mut egui::Ui| -> (egui::Response, bool) {
-        let (code_rect, code_resp) =
-            ui.allocate_exact_size(vec2(code_w, total_h), Sense::click_and_drag());
-        let text_left = code_rect.left() + 10.0 + code_dx;
-        let row_line = |row: usize| {
-            pairs
-                .get(row)
-                .and_then(|&(l, r)| if is_right { r } else { l })
-        };
-        let sel_active = handle_code_selection(
-            ui,
-            &code_resp,
-            code_rect,
-            text_left,
-            block_id,
-            pane_tag,
-            lines,
-            pairs.len(),
-            row_line,
-            layout,
-            c,
-            cache,
-            wrap_w,
-            |_| true,
-        );
-        if ui.is_rect_visible(code_rect) {
-            let clip = ui.clip_rect();
-            let mut p = ui.painter().with_clip_rect(code_rect.intersect(clip));
-            let (first, last) = layout.visible_range(
-                clip.top() - code_rect.top(),
-                clip.bottom() - code_rect.top(),
-                pairs.len(),
-            );
-            let active_sel = get_code_sel(ui.ctx())
-                .filter(|s| s.block_id == block_id && s.pane == pane_tag && !s.is_empty());
-            for (i, &(left, right)) in pairs.iter().enumerate().take(last).skip(first) {
-                let idx = if is_right { right } else { left };
-                let top = code_rect.top() + layout.row_top(i);
-                let rh = layout.row_height(i);
-                let cell = Rect::from_min_size(pos2(code_rect.left(), top), vec2(code_w, rh));
-                let Some(li) = idx else {
-                    p.rect_filled(cell, 0, pal.empty);
-                    continue;
-                };
-                let l = &lines[li];
-                let (_, code_bg, _) = row_colors(l.kind, c.gap, pal);
-                if let Some(bg) = code_bg {
-                    p.rect_filled(cell, 0, bg);
-                }
-                let galley = shape_line(&p, l, c, cache, wrap_w);
-                let code_y = first_line_code_y(top, c);
-                if let Some(ident) = c.highlight_ident {
-                    paint_ident_occurrences(&p, pos2(text_left, code_y), &galley, ident, pal);
-                }
-                if let Some(q) = c.search_query {
-                    paint_search_matches(
-                        &p,
-                        pos2(text_left, code_y),
-                        &galley,
-                        q,
-                        c.active_match == Some(li),
-                        pal,
-                    );
-                }
-                if let Some(sel) = active_sel {
-                    paint_row_selection(&p, pos2(text_left, code_y), &galley, i, sel, pal);
-                }
-                if c.gap {
-                    p.set_opacity(0.55);
-                }
-                paint_sign_and_galley(
-                    &p,
-                    pos2(cell.left() + 10.0, code_y),
-                    code_dx,
-                    l.kind,
-                    galley,
-                    c,
-                );
-                p.set_opacity(1.0);
-                paint_pick(&p, cell, c.is_picked(li), false, pal);
-            }
-        }
-        (code_resp, sel_active)
+/// Draw one side (old or new) of a split diff block: a fixed line-number gutter
+/// followed by an independent horizontal `ScrollArea` (or wrapped column) for the code.
+fn split_pane(
+    ui: &mut egui::Ui,
+    b: CodeBlock,
+    pairs: &[diff::Pair],
+    commented: &[bool],
+    side: PaneSide,
+) -> PaneOut {
+    let c = b.c;
+    let code_view_w = (side.pane_w - side.num_w).max(1.0);
+    let code_w = if b.wrap_w.is_some() {
+        code_view_w
+    } else {
+        split_code_width(side.widest, c.char_w, code_view_w)
     };
+
+    // 1. Fixed line-number gutter (stays visible while code scrolls horizontally).
+    let (gutter_rect, gutter_resp) = split_gutter(ui, &b, pairs, commented, side);
 
     // 2. Code column: wrapped directly when wrap is on, or independent horizontal
     //    ScrollArea (synced across segments of the same hunk) when unwrapped.
-    let (code_resp, sel_active) = if wrap_w.is_some() {
-        ui.allocate_ui_with_layout(
-            vec2(code_view_w, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_width(code_view_w);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                paint_code_area(ui)
-            },
-        )
-        .inner
-    } else {
-        let shared_id = if c.sync_scroll {
-            egui::Id::unique(("split_hscroll_file", c.id_salt.0))
+    let code = |ui: &mut egui::Ui| split_code(ui, &b, pairs, side.is_right, code_w);
+    let salt = (
+        c.id_salt.0,
+        c.id_salt.1,
+        pairs.first().copied(),
+        side.is_right,
+    );
+    let seg_id = ui.make_persistent_id(("split_hscroll_seg", salt));
+    let column = |ui: &mut egui::Ui| {
+        ui.set_width(code_view_w);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if b.wrap_w.is_some() {
+            code(ui)
         } else {
-            egui::Id::unique(("split_hscroll_shared", c.id_salt.0, c.id_salt.1, is_right))
-        };
-        let seg_id = ui.make_persistent_id((
-            "split_hscroll_seg",
-            c.id_salt.0,
-            c.id_salt.1,
-            pairs.first().copied(),
-            is_right,
-        ));
-        let max_scroll = (code_w - code_view_w).max(0.0);
-        let shared = ui
-            .ctx()
-            .data(|d| d.get_temp::<f32>(shared_id))
-            .unwrap_or(0.0);
-        let prev = ui.ctx().data(|d| d.get_temp::<f32>(seg_id)).unwrap_or(0.0);
-        let cmd_target = c.hscroll_cmd.map(|cmd| match cmd {
-            HScrollCmd::Delta(dx) => (prev + dx).clamp(0.0, max_scroll),
-            HScrollCmd::Home => 0.0,
-        });
-
-        ui.allocate_ui_with_layout(
+            let widths = (code_view_w, code_w - code_view_w);
+            synced_hscroll(ui, c, seg_id, salt, widths, code)
+        }
+    };
+    let (code_resp, sel_active) = ui
+        .allocate_ui_with_layout(
             vec2(code_view_w, 0.0),
             egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_width(code_view_w);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let mut area = egui::ScrollArea::horizontal()
-                    .id_salt((
-                        "split_x",
-                        c.id_salt.0,
-                        c.id_salt.1,
-                        pairs.first().copied(),
-                        is_right,
-                    ))
-                    .max_width(code_view_w)
-                    .auto_shrink([false, true]);
-                if let Some(target) = cmd_target {
-                    area = area.horizontal_scroll_offset(target);
-                } else if (shared - prev).abs() > 0.5 {
-                    area = area.horizontal_scroll_offset(shared.clamp(0.0, max_scroll));
-                }
-                let scroll_out = area.show(ui, paint_code_area);
-                let cur = scroll_out.state.clamped_offset().x;
-                paint_hscroll_fades(ui.painter(), scroll_out.inner_rect, cur, max_scroll, pal);
-                ui.ctx().data_mut(|d| d.insert_temp(seg_id, cur));
-                if (cur - prev).abs() > 0.5 && (cur - shared).abs() > 0.5 {
-                    ui.ctx().data_mut(|d| d.insert_temp(shared_id, cur));
-                    ui.ctx().request_repaint();
-                }
-                scroll_out.inner
-            },
+            column,
         )
-        .inner
-    };
+        .inner;
 
     PaneOut {
         gutter_resp,
@@ -1117,6 +1085,175 @@ fn split_pane(
         code_resp,
         sel_active,
     }
+}
+
+/// One split side's line numbers, with the comment dots and the picked lines.
+fn split_gutter(
+    ui: &mut egui::Ui,
+    b: &CodeBlock,
+    pairs: &[diff::Pair],
+    commented: &[bool],
+    side: PaneSide,
+) -> (Rect, egui::Response) {
+    let CodeBlock {
+        lines, c, layout, ..
+    } = *b;
+    let PaneSide {
+        is_right, num_w, ..
+    } = side;
+    let pal = c.pal;
+    let num_font = mono_light(c.mono.size - 1.5);
+    let total_h = layout.total_h(pairs.len());
+    let (gutter_rect, gutter_resp) =
+        ui.allocate_exact_size(vec2(num_w, total_h), Sense::click_and_drag());
+    if !ui.is_rect_visible(gutter_rect) {
+        return (gutter_rect, gutter_resp);
+    }
+    let clip = ui.clip_rect();
+    let p = ui.painter().with_clip_rect(gutter_rect.intersect(clip));
+    let (first, last) = layout.visible_range(
+        clip.top() - gutter_rect.top(),
+        clip.bottom() - gutter_rect.top(),
+        pairs.len(),
+    );
+    for (i, &(left, right)) in pairs.iter().enumerate().take(last).skip(first) {
+        let idx = if is_right { right } else { left };
+        let top = gutter_rect.top() + layout.row_top(i);
+        let rh = layout.row_height(i);
+        let cell = Rect::from_min_size(pos2(gutter_rect.left(), top), vec2(num_w, rh));
+        let Some(li) = idx else {
+            paint_empty_cell(&p, cell, pal);
+            continue;
+        };
+        let l = &lines[li];
+        let no = if is_right { l.new_no } else { l.old_no };
+        let (gutter_bg, _, num_col) = row_colors(l.kind, c.gap, pal);
+        p.rect_filled(cell, 0, gutter_bg);
+        let num_y = first_line_center_y(top, c);
+        if let Some(n) = no {
+            p.text(
+                pos2(cell.left() + num_w - 10.0, num_y),
+                egui::Align2::RIGHT_CENTER,
+                n.to_string(),
+                num_font.clone(),
+                num_col,
+            );
+        }
+        if commented.get(li).copied().unwrap_or(false) {
+            p.circle_filled(pos2(cell.left() + 8.0, num_y), 3.0, pal.amber);
+        }
+        paint_pick(&p, cell, c.is_picked(li), c.cursor == Some(li), pal);
+    }
+    (gutter_rect, gutter_resp)
+}
+
+/// One split side's code, `code_w` wide, with its text selection. The code's response,
+/// and whether a text selection took the interaction.
+fn split_code(
+    ui: &mut egui::Ui,
+    b: &CodeBlock,
+    pairs: &[diff::Pair],
+    is_right: bool,
+    code_w: f32,
+) -> (egui::Response, bool) {
+    let CodeBlock {
+        lines, c, layout, ..
+    } = *b;
+    let pal = c.pal;
+    let total_h = layout.total_h(pairs.len());
+    let (code_rect, code_resp) =
+        ui.allocate_exact_size(vec2(code_w, total_h), Sense::click_and_drag());
+    let text_left = code_rect.left() + 10.0 + c.char_w * 2.2;
+    let side_of = |(l, r): diff::Pair| if is_right { r } else { l };
+    let row_line = |row: usize| pairs.get(row).and_then(|&pair| side_of(pair));
+    let area = CodeArea {
+        rect: code_rect,
+        text_left,
+    };
+    let sel_active =
+        handle_code_selection(ui, &code_resp, b, area, pairs.len(), row_line, |_| true);
+    if !ui.is_rect_visible(code_rect) {
+        return (code_resp, sel_active);
+    }
+    let clip = ui.clip_rect();
+    let mut p = ui.painter().with_clip_rect(code_rect.intersect(clip));
+    let (first, last) = layout.visible_range(
+        clip.top() - code_rect.top(),
+        clip.bottom() - code_rect.top(),
+        pairs.len(),
+    );
+    let active_sel = b.active_selection(ui.ctx());
+    for (i, &pair) in pairs.iter().enumerate().take(last).skip(first) {
+        let top = code_rect.top() + layout.row_top(i);
+        let rh = layout.row_height(i);
+        let cell = Rect::from_min_size(pos2(code_rect.left(), top), vec2(code_w, rh));
+        let Some(li) = side_of(pair) else {
+            p.rect_filled(cell, 0, pal.empty);
+            continue;
+        };
+        let (_, code_bg, _) = row_colors(lines[li].kind, c.gap, pal);
+        if let Some(bg) = code_bg {
+            p.rect_filled(cell, 0, bg);
+        }
+        paint_code_row(
+            &mut p,
+            b,
+            RowAt { row: i, li, top },
+            text_left,
+            cell.left() + 10.0,
+            active_sel,
+        );
+        paint_pick(&p, cell, c.is_picked(li), false, pal);
+    }
+    (code_resp, sel_active)
+}
+
+/// Show `add` in a horizontal scroll area `widths.0` wide that scrolls `widths.1` at
+/// most. It keeps in step with the other segments of the same side, or of the whole
+/// file when the hunk's `sync_scroll` is on, and `h` / `l` / `0` move it. `seg_id`
+/// keeps this segment's offset between frames.
+fn synced_hscroll<R>(
+    ui: &mut egui::Ui,
+    c: &HunkCtx,
+    seg_id: egui::Id,
+    salt: (usize, usize, Option<diff::Pair>, bool),
+    widths: (f32, f32),
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let (fi, hi, _, is_right) = salt;
+    let (view_w, max_scroll) = (widths.0, widths.1.max(0.0));
+    let shared_id = if c.sync_scroll {
+        egui::Id::unique(("split_hscroll_file", fi))
+    } else {
+        egui::Id::unique(("split_hscroll_shared", fi, hi, is_right))
+    };
+    let shared = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(shared_id))
+        .unwrap_or(0.0);
+    let prev = ui.ctx().data(|d| d.get_temp::<f32>(seg_id)).unwrap_or(0.0);
+    let cmd_target = c.hscroll_cmd.map(|cmd| match cmd {
+        HScrollCmd::Delta(dx) => (prev + dx).clamp(0.0, max_scroll),
+        HScrollCmd::Home => 0.0,
+    });
+    let mut area = egui::ScrollArea::horizontal()
+        .id_salt(("split_x", salt))
+        .max_width(view_w)
+        .auto_shrink([false, true]);
+    if let Some(target) = cmd_target {
+        area = area.horizontal_scroll_offset(target);
+    } else if (shared - prev).abs() > 0.5 {
+        area = area.horizontal_scroll_offset(shared.clamp(0.0, max_scroll));
+    }
+    let scroll_out = area.show(ui, add);
+    let cur = scroll_out.state.clamped_offset().x;
+    paint_hscroll_fades(ui.painter(), scroll_out.inner_rect, cur, max_scroll, c.pal);
+    ui.ctx().data_mut(|d| d.insert_temp(seg_id, cur));
+    if (cur - prev).abs() > 0.5 && (cur - shared).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(shared_id, cur));
+        ui.ctx().request_repaint();
+    }
+    scroll_out.inner
 }
 
 /// Side-by-side rows: each half has its own fixed line-number gutter, independent
@@ -1129,7 +1266,6 @@ fn split_lines(
     commented: &[bool],
     seg_edges: (bool, bool),
 ) -> RowsOut {
-    let pal = c.pal;
     let num_w = c.digits as f32 * c.char_w + 16.0;
     let code_dx = c.char_w * 2.2;
     let view_w = (c.content_w - 2.0).max(ui.available_width()).max(1.0);
@@ -1145,28 +1281,19 @@ fn split_lines(
         .then(|| (right_w - num_w - 10.0 - code_dx - 12.0).max(40.0));
 
     let layout = if let (Some(lw), Some(rw)) = (left_wrap_w, right_wrap_w) {
-        let vpad = (c.row_h - c.mono.size).max(4.0);
         let painter = ui.painter();
-        let mut tops = Vec::with_capacity(pairs.len() + 1);
-        let mut y = 0.0;
-        tops.push(0.0);
-        for &(left, right) in pairs {
-            let lh = left.map_or(c.row_h, |li| {
-                shape_line(painter, &lines[li], c, &cache, Some(lw))
+        let h = |li: Option<usize>, ww: f32, vpad: f32| {
+            li.map_or(0.0, |li| {
+                shape_line(painter, &lines[li], c, &cache, Some(ww))
                     .size()
                     .y
                     + vpad
-            });
-            let rh = right.map_or(c.row_h, |li| {
-                shape_line(painter, &lines[li], c, &cache, Some(rw))
-                    .size()
-                    .y
-                    + vpad
-            });
-            y += lh.max(rh).max(c.row_h);
-            tops.push(y);
-        }
-        RowLayout::Variable(tops)
+            })
+        };
+        wrapped_layout(c, pairs.len(), |row, vpad| {
+            let (left, right) = pairs[row];
+            h(left, lw, vpad).max(h(right, rw, vpad))
+        })
     } else {
         RowLayout::Uniform(c.row_h)
     };
@@ -1178,145 +1305,69 @@ fn split_lines(
         pairs.first().copied(),
     ));
 
+    let block = |pane, wrap_w| CodeBlock {
+        lines,
+        c,
+        cache: &cache,
+        layout: &layout,
+        id: block_id,
+        pane,
+        wrap_w,
+    };
+    let side = |is_right, pane_w, widest| PaneSide {
+        is_right,
+        pane_w,
+        num_w,
+        widest,
+    };
     let row_group = ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let left_out = split_pane(
             ui,
-            lines,
+            block(1, left_wrap_w),
             pairs,
-            c,
             commented,
-            &cache,
-            &layout,
-            block_id,
-            false,
-            left_w,
-            num_w,
-            left_widest,
-            left_wrap_w,
+            side(false, left_w, left_widest),
         );
         let right_out = split_pane(
             ui,
-            lines,
+            block(2, right_wrap_w),
             pairs,
-            c,
             commented,
-            &cache,
-            &layout,
-            block_id,
-            true,
-            right_w,
-            num_w,
-            right_widest,
-            right_wrap_w,
+            side(true, right_w, right_widest),
         );
         (left_out, right_out)
     });
     let block_rect = row_group.response.rect;
     let (left_out, right_out) = row_group.inner;
 
-    let mut scroll_target = None;
-    if c.scroll_to_cursor
-        && let Some(cur) = c.cursor
-        && let Some(i) = pairs
-            .iter()
-            .position(|&(left, right)| left == Some(cur) || right == Some(cur))
-    {
-        let top = block_rect.top() + layout.row_top(i);
-        let row = Rect::from_min_size(
-            pos2(block_rect.left(), top),
-            vec2(view_w, layout.row_height(i)),
-        );
-        scroll_target = Some((row.with_min_y(top - c.pinned_h), None));
-    } else if c.scroll_to_match
-        && let Some(m) = c.active_match
-        && let Some(i) = pairs
-            .iter()
-            .position(|&(left, right)| left == Some(m) || right == Some(m))
-    {
-        let top = block_rect.top() + layout.row_top(i);
-        let row = Rect::from_min_size(
-            pos2(block_rect.left(), top),
-            vec2(view_w, layout.row_height(i)),
-        );
-        scroll_target = Some((row.with_min_y(top - c.pinned_h), Some(egui::Align::Center)));
-    }
-
-    let mid = block_rect.left() + left_w;
-    let divider_rect = Rect::from_x_y_ranges(
-        (mid - DIVIDER_GRAB_HALF)..=(mid + DIVIDER_GRAB_HALF),
-        block_rect.y_range(),
+    let scroll_target = scroll_target(
+        c,
+        |li| {
+            pairs
+                .iter()
+                .position(|&(left, right)| left == Some(li) || right == Some(li))
+        },
+        |i| {
+            let top = block_rect.top() + layout.row_top(i);
+            Rect::from_min_size(
+                pos2(block_rect.left(), top),
+                vec2(view_w, layout.row_height(i)),
+            )
+        },
     );
-    let divider_id = ui.make_persistent_id((
-        "split_divider",
-        c.id_salt.0,
-        c.id_salt.1,
-        pairs.first().copied(),
-    ));
-    let divider_resp = ui
-        .interact(divider_rect, divider_id, Sense::click_and_drag())
-        .on_hover_text("Drag to resize · Double-click to reset");
+
+    let divider_salt = (c.id_salt.0, c.id_salt.1, pairs.first().copied());
+    let (divider_active, split_ratio) =
+        split_divider(ui, c, block_rect, left_w, view_w, divider_salt);
     let gutter_dragging = get_gutter_drag(ui.ctx()).is_some();
-    let divider_active = !gutter_dragging && (divider_resp.hovered() || divider_resp.dragged());
-    if divider_active {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
-    let split_ratio = if gutter_dragging {
-        None
-    } else if divider_resp.double_clicked() {
-        Some(SPLIT_RATIO_DEFAULT)
-    } else if divider_resp.dragged() {
-        divider_resp.interact_pointer_pos().map(|pos| {
-            ((pos.x - block_rect.left()) / view_w).clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX)
-        })
-    } else {
-        None
-    };
-
-    let divider_stroke = if !gutter_dragging && divider_resp.dragged() {
-        Stroke::new(2.0, pal.blue)
-    } else if !gutter_dragging && divider_resp.hovered() {
-        Stroke::new(2.0, pal.muted)
-    } else {
-        Stroke::new(1.0, pal.border)
-    };
-    ui.painter()
-        .vline(mid, block_rect.y_range(), divider_stroke);
-
-    let (left_gutter, right_gutter, left_code, right_code) = if !divider_active {
-        let lg = if !c.gap {
-            left_out
-                .gutter_resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Click or drag to select lines, Shift+click to extend")
-        } else {
-            left_out.gutter_resp
-        };
-        let rg = if !c.gap {
-            right_out
-                .gutter_resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Click or drag to select lines, Shift+click to extend")
-        } else {
-            right_out.gutter_resp
-        };
-        let lc = if gutter_dragging {
-            left_out.code_resp
-        } else {
-            left_out.code_resp.on_hover_cursor(egui::CursorIcon::Text)
-        };
-        let rc = if gutter_dragging {
-            right_out.code_resp
-        } else {
-            right_out.code_resp.on_hover_cursor(egui::CursorIcon::Text)
-        };
-        (lg, rg, lc, rc)
+    // On the divider, the sides show its cursor, not theirs.
+    let (left_out, right_out) = if divider_active {
+        (left_out, right_out)
     } else {
         (
-            left_out.gutter_resp,
-            right_out.gutter_resp,
-            left_out.code_resp,
-            right_out.code_resp,
+            left_out.with_hover(c.gap, gutter_dragging),
+            right_out.with_hover(c.gap, gutter_dragging),
         )
     };
 
@@ -1370,58 +1421,101 @@ fn split_lines(
         };
 
     let mut gutter_active = false;
-    if let Some(pick) = start_gutter_drag(&left_gutter, left_out.gutter_rect, false)
-        .or_else(|| start_gutter_drag(&right_gutter, right_out.gutter_rect, true))
+    if let Some(pick) = start_gutter_drag(&left_out.gutter_resp, left_out.gutter_rect, false)
+        .or_else(|| start_gutter_drag(&right_out.gutter_resp, right_out.gutter_rect, true))
     {
         out.line = Some(pick);
         gutter_active = true;
-    } else if !c.gap
-        && let Some(drag) = get_gutter_drag(ui.ctx())
-        && drag.hunk == c.id_salt
-    {
+    } else if let Some(line) = continue_gutter_drag(
+        ui,
+        c,
+        block_rect,
+        &layout,
+        pairs.len(),
+        seg_edges,
+        pick_line_at_row,
+    ) {
         gutter_active = true;
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        if let Some(pos) = ui.ctx().pointer_latest_pos()
-            && let Some(row) = drag_row_in_segment(
-                pos.y,
-                block_rect.top(),
-                block_rect.bottom(),
-                &layout,
-                pairs.len(),
-                seg_edges,
-            )
-        {
-            out.line = pick_line_at_row(row, drag.prefer_right).map(|li| (li, true));
-        }
+        out.line = line;
     }
 
     let any_sel = left_out.sel_active || right_out.sel_active;
     out.clicked = !gutter_active
         && out.line.is_none()
         && !any_sel
-        && (left_code.clicked() || right_code.clicked());
+        && (left_out.code_resp.clicked() || right_out.code_resp.clicked());
     out
+}
+
+/// The divider between a split view's sides, `left_w` into `block_rect`: dragged to
+/// resize the sides and double-clicked to reset them. Whether the pointer is on it,
+/// and the new split ratio when it changed. Inactive while line numbers are dragged.
+fn split_divider(
+    ui: &mut egui::Ui,
+    c: &HunkCtx,
+    block_rect: Rect,
+    left_w: f32,
+    view_w: f32,
+    salt: (usize, usize, Option<diff::Pair>),
+) -> (bool, Option<f32>) {
+    let pal = c.pal;
+    let mid = block_rect.left() + left_w;
+    let rect = Rect::from_x_y_ranges(
+        (mid - DIVIDER_GRAB_HALF)..=(mid + DIVIDER_GRAB_HALF),
+        block_rect.y_range(),
+    );
+    let id = ui.make_persistent_id(("split_divider", salt));
+    let resp = ui
+        .interact(rect, id, Sense::click_and_drag())
+        .on_hover_text("Drag to resize · Double-click to reset");
+    let gutter_dragging = get_gutter_drag(ui.ctx()).is_some();
+    let active = !gutter_dragging && (resp.hovered() || resp.dragged());
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let ratio = if gutter_dragging {
+        None
+    } else if resp.double_clicked() {
+        Some(SPLIT_RATIO_DEFAULT)
+    } else if resp.dragged() {
+        resp.interact_pointer_pos().map(|pos| {
+            ((pos.x - block_rect.left()) / view_w).clamp(SPLIT_RATIO_MIN, SPLIT_RATIO_MAX)
+        })
+    } else {
+        None
+    };
+    let stroke = if !gutter_dragging && resp.dragged() {
+        Stroke::new(2.0, pal.blue)
+    } else if !gutter_dragging && resp.hovered() {
+        Stroke::new(2.0, pal.muted)
+    } else {
+        Stroke::new(1.0, pal.border)
+    };
+    ui.painter().vline(mid, block_rect.y_range(), stroke);
+    (active, ratio)
 }
 
 /// Handle mouse drag, double-click, triple-click, and `Ctrl+C` copy on a code pane.
 /// Returns `true` when this interaction was consumed by a non-empty text selection.
-#[allow(clippy::too_many_arguments)]
 fn handle_code_selection(
     ui: &egui::Ui,
     resp: &egui::Response,
-    rect: Rect,
-    text_left: f32,
-    block_id: egui::Id,
-    pane: u8,
-    lines: &[DLine],
+    b: &CodeBlock,
+    area: CodeArea,
     row_count: usize,
     row_line: impl Fn(usize) -> Option<usize>,
-    layout: &RowLayout,
-    c: &HunkCtx,
-    cache: &GalleyCache,
-    wrap_w: Option<f32>,
     in_code: impl Fn(egui::Pos2) -> bool,
 ) -> bool {
+    let CodeBlock {
+        lines,
+        c,
+        cache,
+        layout,
+        id: block_id,
+        pane,
+        wrap_w,
+    } = *b;
+    let CodeArea { rect, text_left } = area;
     let ctx = ui.ctx();
     let hit = |pos: egui::Pos2| -> (usize, usize) {
         let row = layout.row_at_y(pos.y - rect.top(), row_count);
@@ -1569,57 +1663,72 @@ fn handle_code_selection(
         });
     }
 
+    code_context_menu(resp, context_target_id(block_id, pane));
+    copy_selection(ui, b, row_count, &row_line);
+    consumed
+}
+
+/// The right-click menu on code, for the identifier and line under the pointer that
+/// the click recorded under `target_id`.
+fn code_context_menu(resp: &egui::Response, target_id: egui::Id) {
+    let ctx = &resp.ctx;
     resp.context_menu(|ui| {
-        let target = ctx.data(|d| d.get_temp::<ContextTarget>(context_target_id(block_id, pane)));
-        if let Some(t) = target {
-            if let Some(sym) = t.ident {
-                if ui
-                    .button(format!("Peek Definition `{sym}`  (Ctrl+Click / d)"))
-                    .clicked()
-                {
-                    push_code_nav(ctx, CodeNavAction::PeekDef(sym.clone()));
-                    ui.close();
-                }
-                if ui.button(format!("Find References `{sym}`")).clicked() {
-                    push_code_nav(ctx, CodeNavAction::PeekRefs(sym.clone()));
-                    ui.close();
-                }
-                if ui.button(format!("Highlight `{sym}` in file")).clicked() {
-                    push_code_nav(ctx, CodeNavAction::HighlightIdent(t.fi, Some(sym)));
-                    ui.close();
-                }
-                ui.separator();
-            }
-            if let Some(lno) = t.line
-                && ui
-                    .button(format!("Open in external editor (:{lno})  (e)"))
-                    .clicked()
+        let Some(t) = ctx.data(|d| d.get_temp::<ContextTarget>(target_id)) else {
+            return;
+        };
+        if let Some(sym) = t.ident {
+            if ui
+                .button(format!("Peek Definition `{sym}`  (Ctrl+Click / d)"))
+                .clicked()
             {
-                push_code_nav(ctx, CodeNavAction::OpenEditor(t.fi, lno));
+                push_code_nav(ctx, CodeNavAction::PeekDef(sym.clone()));
                 ui.close();
             }
+            if ui.button(format!("Find References `{sym}`")).clicked() {
+                push_code_nav(ctx, CodeNavAction::PeekRefs(sym.clone()));
+                ui.close();
+            }
+            if ui.button(format!("Highlight `{sym}` in file")).clicked() {
+                push_code_nav(ctx, CodeNavAction::HighlightIdent(t.fi, Some(sym)));
+                ui.close();
+            }
+            ui.separator();
+        }
+        if let Some(lno) = t.line
+            && ui
+                .button(format!("Open in external editor (:{lno})  (e)"))
+                .clicked()
+        {
+            push_code_nav(ctx, CodeNavAction::OpenEditor(t.fi, lno));
+            ui.close();
         }
     });
+}
 
-    // Copy active selection in this pane on Ctrl+C / Cmd+C.
-    if !ctx.text_edit_focused()
-        && let Some(sel) = get_code_sel(ctx)
-        && sel.block_id == block_id
-        && sel.pane == pane
-        && !sel.is_empty()
-        && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+/// Copy this pane's text selection on Ctrl+C / Cmd+C, outside a text box.
+fn copy_selection(
+    ui: &egui::Ui,
+    b: &CodeBlock,
+    row_count: usize,
+    row_line: &impl Fn(usize) -> Option<usize>,
+) {
+    let ctx = ui.ctx();
+    if ctx.text_edit_focused()
+        || !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
     {
-        let text = extract_selected_text(lines, row_count, &row_line, sel, |l| {
-            shape_line(ui.painter(), l, c, cache, wrap_w)
-                .text()
-                .to_owned()
-        });
-        if !text.is_empty() {
-            ctx.copy_text(text);
-        }
+        return;
     }
-
-    consumed
+    let Some(sel) = b.active_selection(ctx) else {
+        return;
+    };
+    let text = extract_selected_text(b.lines, row_count, row_line, sel, |l| {
+        shape_line(ui.painter(), l, b.c, b.cache, b.wrap_w)
+            .text()
+            .to_owned()
+    });
+    if !text.is_empty() {
+        ctx.copy_text(text);
+    }
 }
 
 /// Softly highlight every whole-word occurrence of `ident` in `galley`.

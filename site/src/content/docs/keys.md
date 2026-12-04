@@ -63,10 +63,12 @@ Pressing the key of a hunk's current decision clears it.
 | `b` | ignore whitespace-only changes | |
 | `<` / `>` | resize split view panes | |
 | `Ctrl+F` | find text in the diff | window |
-| `Ctrl+P` | quick-open a changed file, or type `@symbol` to jump to a diff symbol | |
-| `d` | peek definition & find references (`Ctrl+Click` or right-click an identifier in the window) | |
+| `Ctrl+P` | quick-open a changed file, or type `@` and a name to go to the line where the diff defines that symbol, with the symbol highlighted | |
+| `d` | peek at the highlighted identifier's definitions and references, or pick one from the hunk when nothing is highlighted (`Ctrl+Click` or right-click an identifier in the window). `Enter` goes to the hit's line and highlights the symbol when the hit is in the diff, and opens your editor when it isn't. `e` always opens your editor | |
 | `e`, `Ctrl+O` | open the selected file and line in your external editor | |
-| click / select identifier | softly highlight every matching occurrence in the current file | window |
+| click an identifier | highlight it everywhere it appears in the file. Clicking code that isn't an identifier stops highlighting | |
+| select an identifier | highlight it everywhere it appears in the file | window |
+| `Esc` | stop highlighting | |
 | `Space` | fold or unfold the file | |
 | `t` | switch to the Turn overview tab (or open the turn panel in the terminal) | |
 | `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks | |

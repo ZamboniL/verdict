@@ -20,6 +20,8 @@ pub struct Opts {
     pub agent_context: Option<String>,
     /// What to review, when it's not the working tree, the index or a range.
     pub input: Input,
+    /// The commit range to review (`verdict A..B`), with the default input.
+    pub range: Option<String>,
     /// Repository path when supplied by a subcommand (`show`, `pr`, ...).
     pub path: Option<PathBuf>,
     /// Only files under these paths (`-- PATH...`).
@@ -90,15 +92,16 @@ fn pick_session(
     Ok(Some((f.id, f.owner, f.files)))
 }
 
-/// `verdict [--staged] [RANGE] [PATH]`: an argument that isn't an existing path and
-/// contains ".." is a range.
-pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
+/// `verdict [--staged | RANGE] [PATH]`, or a subcommand's review. The command line
+/// has already sorted the range from the path (see `parse_target` in `main.rs`).
+pub fn run(opts: Opts) -> Result<(), String> {
     let Opts {
         staged,
         flag,
         sess,
         agent_context,
         input,
+        range,
         path,
         pathspec,
         base,
@@ -131,16 +134,10 @@ pub fn run(args: &[String], opts: Opts) -> Result<(), String> {
         };
         (r.repo, r.source, files, None)
     } else {
-        let (ranges, paths): (Vec<&String>, Vec<&String>) = args
-            .iter()
-            .partition(|a| a.contains("..") && !Path::new(a.as_str()).exists());
-        if ranges.len() > 1 || paths.len() > 1 || (staged && !ranges.is_empty()) {
-            return Err("usage: verdict [--staged | RANGE] [PATH]   (see verdict --help)".into());
-        }
-        let path = Path::new(paths.first().map_or(".", |p| p.as_str()));
+        let path = path.as_deref().unwrap_or(Path::new("."));
         let repo = git::toplevel(path)
             .ok_or_else(|| format!("{} is not inside a git repository", path.display()))?;
-        let source = match ranges.first() {
+        let source = match range.as_deref() {
             Some(r) => git::parse_range(&repo, r)?,
             None if staged => git::Source::Staged,
             None => git::Source::Worktree,

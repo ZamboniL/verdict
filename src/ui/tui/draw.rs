@@ -3,9 +3,10 @@
 //! and the help and agent-message boxes over the review.
 
 use super::theme::{fg, pal, severity_color, status_color, tone_color};
-use super::{App, Input, Peek, PeekTab, QuickOpen, State, Target, cells};
+use super::{App, Input, QuickOpen, State, Target, cells};
 use crate::brief;
 use crate::diff::Decision;
+use crate::nav::{Peek, PeekHit, PeekPicker, PeekResult, PeekTab};
 use crate::ui::keys::{HELP, Where};
 use crate::ui::{Mode, REG};
 use ratatui::Frame;
@@ -538,12 +539,7 @@ fn quick_open_box(f: &mut Frame, area: Rect, qo: &QuickOpen) {
         .min(area.height.saturating_sub(2))
         .max(8)
         .min(area.height);
-    let rect = Rect {
-        x: area.x + (area.width.saturating_sub(w)) / 2,
-        y: area.y + (area.height.saturating_sub(h)) / 4,
-        width: w,
-        height: h,
-    };
+    let rect = placed_box(area, w, h, 4);
     f.render_widget(Clear, rect);
     let is_sym = qo.query.trim_start().starts_with('@');
     let title = if is_sym {
@@ -560,24 +556,7 @@ fn quick_open_box(f: &mut Frame, area: Rect, qo: &QuickOpen) {
 
     let [input_row, list_area] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
-    f.render_widget(
-        Line::from(vec![
-            Span::styled(
-                " > ",
-                Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(&qo.query, fg(pal::TEXT)),
-        ]),
-        input_row,
-    );
-    f.set_cursor_position(Position {
-        x: input_row
-            .x
-            .saturating_add(3)
-            .saturating_add(cells(qo.query.width()))
-            .min(input_row.right().saturating_sub(1)),
-        y: input_row.y,
-    });
+    query_row(f, input_row, " > ", &qo.query);
 
     let filtered = crate::nav::filter_quick_items(&qo.items, &qo.query);
     if filtered.is_empty() {
@@ -590,278 +569,245 @@ fn quick_open_box(f: &mut Frame, area: Rect, qo: &QuickOpen) {
         );
         return;
     }
-    let visible_rows = list_area.height as usize;
     let sel = qo.selected.min(filtered.len() - 1);
-    let start = sel.saturating_sub(visible_rows.saturating_sub(1));
-    for (row, (item, _pos)) in filtered.iter().skip(start).take(visible_rows).enumerate() {
-        let idx = start + row;
-        let row_rect = Rect {
-            y: list_area.y.saturating_add(cells(row)),
-            height: 1,
-            ..list_area
-        };
-        if idx == sel {
-            f.buffer_mut()
-                .set_style(row_rect, Style::new().bg(pal::SEL));
+    let max_w = list_area.width.saturating_sub(2) as usize;
+    selectable_rows(f, list_area, &filtered, sel, |(item, _)| match item {
+        QuickItem::File {
+            path,
+            added,
+            removed,
+            ..
+        } => {
+            let stats = format!(" +{added} -{removed}");
+            let room = max_w.saturating_sub(stats.len());
+            Line::from(vec![
+                Span::styled(format!(" {}", truncate_left(path, room)), fg(pal::TEXT)),
+                Span::styled(format!(" +{added}"), fg(pal::GREEN)),
+                Span::styled(format!(" -{removed}"), fg(pal::RED)),
+            ])
         }
-        let max_w = row_rect.width.saturating_sub(2) as usize;
-        let line = match item {
-            QuickItem::File {
-                path,
-                added,
-                removed,
-                ..
-            } => {
-                let stats = format!(" +{added} -{removed}");
-                let room = max_w.saturating_sub(stats.len());
-                Line::from(vec![
-                    Span::styled(format!(" {}", truncate_left(path, room)), fg(pal::TEXT)),
-                    Span::styled(format!(" +{added}"), fg(pal::GREEN)),
-                    Span::styled(format!(" -{removed}"), fg(pal::RED)),
-                ])
-            }
-            QuickItem::Symbol {
-                name,
-                kind,
-                path,
-                line_no,
-                ..
-            } => {
-                let loc = match line_no {
-                    Some(n) => format!(" {path}:{n}"),
-                    None => format!(" {path}"),
-                };
-                Line::from(vec![
-                    Span::styled(format!(" {kind:<6} "), fg(pal::ACCENT)),
-                    Span::styled(
-                        name.as_str(),
-                        Style::new().fg(pal::TEXT).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        truncate_left(&loc, max_w.saturating_sub(name.len() + 9)),
-                        fg(pal::DIM),
-                    ),
-                ])
-            }
-        };
-        f.render_widget(line, row_rect);
-    }
+        QuickItem::Symbol {
+            name,
+            kind,
+            path,
+            line_no,
+            ..
+        } => {
+            let loc = match line_no {
+                Some(n) => format!(" {path}:{n}"),
+                None => format!(" {path}"),
+            };
+            Line::from(vec![
+                Span::styled(format!(" {kind:<6} "), fg(pal::ACCENT)),
+                Span::styled(
+                    name.as_str(),
+                    Style::new().fg(pal::TEXT).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    truncate_left(&loc, max_w.saturating_sub(name.len() + 9)),
+                    fg(pal::DIM),
+                ),
+            ])
+        }
+    });
+}
+
+/// The text typed into a box, after `prompt`, with the terminal's cursor at its end.
+fn query_row(f: &mut Frame, row: Rect, prompt: &'static str, query: &str) {
+    f.render_widget(
+        Line::from(vec![
+            Span::styled(
+                prompt,
+                Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(query, fg(pal::TEXT)),
+        ]),
+        row,
+    );
+    f.set_cursor_position(Position {
+        x: row
+            .x
+            .saturating_add(cells(prompt.width()))
+            .saturating_add(cells(query.width()))
+            .min(row.right().saturating_sub(1)),
+        y: row.y,
+    });
 }
 
 fn peek_box(f: &mut Frame, area: Rect, peek: &Peek) {
     match peek {
-        Peek::Searching { symbol, .. } => {
-            let w = 52.min(area.width.saturating_sub(2)).max(24).min(area.width);
-            let h = 3.min(area.height);
-            let rect = Rect {
-                x: area.x + (area.width.saturating_sub(w)) / 2,
-                y: area.y + (area.height.saturating_sub(h)) / 4,
-                width: w,
-                height: h,
-            };
-            f.render_widget(Clear, rect);
-            f.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    format!(" searching for `{symbol}`…"),
-                    fg(pal::DIM),
-                )))
-                .block(
-                    Block::bordered()
-                        .title(" Peek (Esc cancel) ")
-                        .border_style(fg(pal::ACCENT))
-                        .style(Style::new().bg(pal::PANEL)),
-                ),
-                rect,
-            );
-        }
-        Peek::Pick {
-            query,
-            selected,
-            candidates,
-        } => {
-            let w = 52.min(area.width.saturating_sub(2)).max(24).min(area.width);
-            let h = 16
-                .min(area.height.saturating_sub(2))
-                .max(7)
-                .min(area.height);
-            let rect = Rect {
-                x: area.x + (area.width.saturating_sub(w)) / 2,
-                y: area.y + (area.height.saturating_sub(h)) / 4,
-                width: w,
-                height: h,
-            };
-            f.render_widget(Clear, rect);
-            let block = Block::bordered()
-                .title(" Peek symbol (Enter lookup · Esc close) ")
-                .border_style(fg(pal::ACCENT))
-                .style(Style::new().bg(pal::PANEL));
-            let inner = block.inner(rect);
-            f.render_widget(block, rect);
-            let [input_row, list_area] =
-                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
-            f.render_widget(
-                Line::from(vec![
-                    Span::styled(
-                        " ? ",
-                        Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(query.as_str(), fg(pal::TEXT)),
-                ]),
-                input_row,
-            );
-            f.set_cursor_position(Position {
-                x: input_row
-                    .x
-                    .saturating_add(3)
-                    .saturating_add(cells(query.width()))
-                    .min(input_row.right().saturating_sub(1)),
-                y: input_row.y,
-            });
-            let filtered: Vec<&String> = candidates
-                .iter()
-                .filter(|c| crate::nav::fuzzy_score(c, query).is_some())
-                .collect();
-            let visible_rows = list_area.height as usize;
-            let sel = if filtered.is_empty() {
-                0
-            } else {
-                (*selected).min(filtered.len() - 1)
-            };
-            let start = sel.saturating_sub(visible_rows.saturating_sub(1));
-            for (row, sym) in filtered.iter().skip(start).take(visible_rows).enumerate() {
-                let row_rect = Rect {
-                    y: list_area.y.saturating_add(cells(row)),
-                    height: 1,
-                    ..list_area
-                };
-                if start + row == sel {
-                    f.buffer_mut()
-                        .set_style(row_rect, Style::new().bg(pal::SEL));
-                }
-                f.render_widget(
-                    Line::from(Span::styled(format!(" {sym}"), fg(pal::TEXT))),
-                    row_rect,
-                );
-            }
-        }
-        Peek::View {
-            tab,
-            selected,
-            result,
-        } => {
-            let w = (area.width * 9 / 10).clamp(40, 110).min(area.width);
-            let h = (area.height * 4 / 5).clamp(10, 28).min(area.height);
-            let rect = Rect {
-                x: area.x + (area.width.saturating_sub(w)) / 2,
-                y: area.y + (area.height.saturating_sub(h)) / 2,
-                width: w,
-                height: h,
-            };
-            f.render_widget(Clear, rect);
-            let active = match tab {
-                PeekTab::Definitions => format!(
-                    " [Defs: {}]  Refs: {} ",
-                    result.defs.len(),
-                    result.refs.len()
-                ),
-                PeekTab::References => format!(
-                    " Defs: {}  [Refs: {}] ",
-                    result.defs.len(),
-                    result.refs.len()
-                ),
-            };
-            let title = format!(
-                " Peek `{}`{active}(Tab switch · e editor · Enter open · Esc close) ",
-                result.symbol
-            );
-            let block = Block::bordered()
-                .title(title)
-                .border_style(fg(pal::ACCENT))
-                .style(Style::new().bg(pal::PANEL));
-            let inner = block.inner(rect);
-            f.render_widget(block, rect);
-
-            let hits = match tab {
-                PeekTab::Definitions => &result.defs,
-                PeekTab::References => &result.refs,
-            };
-            if hits.is_empty() {
-                f.render_widget(
-                    Paragraph::new(Line::from(Span::styled(
-                        format!(" No matches for `{}` in this tab.", result.symbol),
-                        fg(pal::DIM),
-                    ))),
-                    inner,
-                );
-                return;
-            }
-            let sel = (*selected).min(hits.len() - 1);
-            let [list_area, preview_area] =
-                Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)])
-                    .areas(inner);
-
-            let visible_rows = list_area.height as usize;
-            let start = sel.saturating_sub(visible_rows.saturating_sub(1));
-            for (row, hit) in hits.iter().skip(start).take(visible_rows).enumerate() {
-                let row_rect = Rect {
-                    y: list_area.y.saturating_add(cells(row)),
-                    height: 1,
-                    ..list_area
-                };
-                if start + row == sel {
-                    f.buffer_mut()
-                        .set_style(row_rect, Style::new().bg(pal::SEL));
-                }
-                let loc = format!(" {}:{} ", hit.path, hit.line);
-                let tag = if hit.diff_loc.is_some() {
-                    "[diff] "
-                } else {
-                    ""
-                };
-                f.render_widget(
-                    Line::from(vec![
-                        Span::styled(loc, fg(pal::ACCENT)),
-                        Span::styled(tag, fg(pal::GREEN)),
-                        Span::styled(hit.text.trim(), fg(pal::TEXT)),
-                    ]),
-                    row_rect,
-                );
-            }
-
-            if let Some(hit) = hits.get(sel) {
-                let preview_lines: Vec<Line> = hit
-                    .snippet
-                    .iter()
-                    .map(|(lno, text)| {
-                        let is_target = *lno == hit.line;
-                        let style = if is_target {
-                            Style::new()
-                                .fg(pal::TEXT)
-                                .bg(pal::SEL)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            fg(pal::DIM)
-                        };
-                        Line::from(vec![
-                            Span::styled(
-                                format!("{lno:>5} │ "),
-                                fg(if is_target { pal::ACCENT } else { pal::DIM }),
-                            ),
-                            Span::styled(text.as_str(), style),
-                        ])
-                    })
-                    .collect();
-                f.render_widget(
-                    Paragraph::new(preview_lines).block(
-                        Block::bordered()
-                            .title(format!(" {}:{} ", hit.path, hit.line))
-                            .border_style(fg(pal::DIM)),
-                    ),
-                    preview_area,
-                );
-            }
-        }
+        Peek::Searching { symbol, .. } => peek_searching(f, area, symbol),
+        Peek::Pick(picker) => peek_picker(f, area, picker),
+        Peek::View { result, .. } => peek_view(f, area, peek, result),
     }
+}
+
+/// A box `w` wide and `h` tall, centered across `area` and placed `1/down` of the way
+/// down it (`down` = 2 centers it).
+fn placed_box(area: Rect, w: u16, h: u16, down: u16) -> Rect {
+    Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / down,
+        width: w,
+        height: h,
+    }
+}
+
+/// `items`, one per row of `area`, scrolled to keep item `sel` in sight and marked.
+fn selectable_rows<'a, T>(
+    f: &mut Frame,
+    area: Rect,
+    items: &'a [T],
+    sel: usize,
+    line: impl Fn(&'a T) -> Line<'a>,
+) {
+    let visible_rows = area.height as usize;
+    let start = sel.saturating_sub(visible_rows.saturating_sub(1));
+    for (row, item) in items.iter().skip(start).take(visible_rows).enumerate() {
+        let row_rect = Rect {
+            y: area.y.saturating_add(cells(row)),
+            height: 1,
+            ..area
+        };
+        if start + row == sel {
+            f.buffer_mut()
+                .set_style(row_rect, Style::new().bg(pal::SEL));
+        }
+        f.render_widget(line(item), row_rect);
+    }
+}
+
+/// Peek while its search runs.
+fn peek_searching(f: &mut Frame, area: Rect, symbol: &str) {
+    let w = 52.min(area.width.saturating_sub(2)).max(24).min(area.width);
+    let rect = placed_box(area, w, 3.min(area.height), 4);
+    f.render_widget(Clear, rect);
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!(" searching for `{symbol}`…"),
+            fg(pal::DIM),
+        )))
+        .block(
+            Block::bordered()
+                .title(" Peek (Esc cancel) ")
+                .border_style(fg(pal::ACCENT))
+                .style(Style::new().bg(pal::PANEL)),
+        ),
+        rect,
+    );
+}
+
+/// Peek's symbol picker: what's typed, and the hunk's identifiers that match it.
+fn peek_picker(f: &mut Frame, area: Rect, picker: &PeekPicker) {
+    let query = &picker.query;
+    let w = 52.min(area.width.saturating_sub(2)).max(24).min(area.width);
+    let h = 16
+        .min(area.height.saturating_sub(2))
+        .max(7)
+        .min(area.height);
+    let rect = placed_box(area, w, h, 4);
+    f.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(" Peek symbol (Enter lookup · Esc close) ")
+        .border_style(fg(pal::ACCENT))
+        .style(Style::new().bg(pal::PANEL));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+    let [input_row, list_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    query_row(f, input_row, " ? ", query);
+    let matches: Vec<&str> = picker.matches().into_iter().map(|(c, _)| c).collect();
+    let sel = picker.selected.min(matches.len().saturating_sub(1));
+    selectable_rows(f, list_area, &matches, sel, |sym| {
+        Line::from(Span::styled(format!(" {sym}"), fg(pal::TEXT)))
+    });
+}
+
+/// Peek's result: the active tab's hits, and the selected one's code around it.
+fn peek_view(f: &mut Frame, area: Rect, peek: &Peek, result: &PeekResult) {
+    let w = (area.width * 9 / 10).clamp(40, 110).min(area.width);
+    let h = (area.height * 4 / 5).clamp(10, 28).min(area.height);
+    let rect = placed_box(area, w, h, 2);
+    f.render_widget(Clear, rect);
+    let (defs, refs) = (result.defs.len(), result.refs.len());
+    let active = match peek.tab() {
+        PeekTab::Definitions => format!(" [Defs: {defs}]  Refs: {refs} "),
+        PeekTab::References => format!(" Defs: {defs}  [Refs: {refs}] "),
+    };
+    let title = format!(
+        " Peek `{}`{active}(Tab switch · e editor · Enter open · Esc close) ",
+        result.symbol
+    );
+    let block = Block::bordered()
+        .title(title)
+        .border_style(fg(pal::ACCENT))
+        .style(Style::new().bg(pal::PANEL));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    let hits = peek.hits();
+    if hits.is_empty() {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!(" No matches for `{}` in this tab.", result.symbol),
+                fg(pal::DIM),
+            ))),
+            inner,
+        );
+        return;
+    }
+    let sel = peek.selected();
+    let [list_area, preview_area] =
+        Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(inner);
+    selectable_rows(f, list_area, hits, sel, |hit| {
+        let tag = if hit.diff_loc.is_some() {
+            "[diff] "
+        } else {
+            ""
+        };
+        Line::from(vec![
+            Span::styled(format!(" {}:{} ", hit.path, hit.line), fg(pal::ACCENT)),
+            Span::styled(tag, fg(pal::GREEN)),
+            Span::styled(hit.text.trim(), fg(pal::TEXT)),
+        ])
+    });
+    if let Some(hit) = hits.get(sel) {
+        peek_preview(f, preview_area, hit);
+    }
+}
+
+/// The code around a Peek hit, with its line marked.
+fn peek_preview(f: &mut Frame, area: Rect, hit: &PeekHit) {
+    let lines: Vec<Line> = hit
+        .snippet
+        .iter()
+        .map(|(lno, text)| {
+            let is_target = *lno == hit.line;
+            let style = if is_target {
+                Style::new()
+                    .fg(pal::TEXT)
+                    .bg(pal::SEL)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                fg(pal::DIM)
+            };
+            Line::from(vec![
+                Span::styled(
+                    format!("{lno:>5} │ "),
+                    fg(if is_target { pal::ACCENT } else { pal::DIM }),
+                ),
+                Span::styled(text.as_str(), style),
+            ])
+        })
+        .collect();
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(format!(" {}:{} ", hit.path, hit.line))
+                .border_style(fg(pal::DIM)),
+        ),
+        area,
+    );
 }
 
 #[cfg(test)]

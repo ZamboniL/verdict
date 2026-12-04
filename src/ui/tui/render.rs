@@ -21,6 +21,13 @@ struct Code<'a> {
     hl: Option<&'a FileHl>,
     /// Line-number width, fixed per file so gutters line up.
     digits: usize,
+    /// The identifier highlighted in this file.
+    ident: Option<&'a str>,
+}
+
+/// Line-number width for file `f`: wide enough for its longest side, and at least 3.
+pub(super) fn digits(f: &FileDiff) -> usize {
+    f.old.len().max(f.new.len()).to_string().len().max(3)
 }
 
 impl App {
@@ -80,18 +87,26 @@ impl App {
     }
 
     /// Scroll so the selected hunk is in view (with its file header, if it's the
-    /// first), or in line mode the line cursor.
+    /// first), or the line a jump asked for, or in line mode the line cursor.
     fn scroll_into_view(&mut self, rows: &[Row], h: usize) {
         let Some((fi, hi)) = self.r.sel_pair() else {
             return;
         };
-        let cursor = self.r.lines.and_then(|l| {
+        let row_of = |(lfi, lhi, li): (usize, usize, usize)| {
             rows.iter().position(|r| {
-                (r.fi, r.hi) == (l.fi, Some(l.hi))
-                    && [r.lines().0, r.lines().1].contains(&Some(l.cursor))
+                (r.fi, r.hi) == (lfi, Some(lhi)) && [r.lines().0, r.lines().1].contains(&Some(li))
             })
-        });
+        };
         let hidden = |scroll: usize, at: usize| at < scroll + sticky(rows, scroll, h).len();
+        // The rows are all laid out by now, so a jump's line is either here or never.
+        if let Some(at) = self.r.jump_line.take().and_then(row_of) {
+            if hidden(self.scroll, at) || at + 1 > self.scroll + h {
+                // A third of the way down, with what leads up to it above.
+                self.scroll = top_for(rows, at.saturating_sub(h / 3), h);
+            }
+            return;
+        }
+        let cursor = self.r.lines.and_then(|l| row_of((l.fi, l.hi, l.cursor)));
         if let Some(at) = cursor {
             if hidden(self.scroll, at) {
                 self.scroll = top_for(rows, at, h);
@@ -131,7 +146,8 @@ impl App {
         };
         let code = Code {
             hl: f.hl.as_ref(),
-            digits: f.old.len().max(f.new.len()).to_string().len().max(3),
+            digits: digits(f),
+            ident: self.r.highlight_in(r.fi),
         };
         let hi = r.hi.unwrap_or(0);
         match &r.kind {
@@ -313,7 +329,7 @@ impl App {
                 fg(pal::DIM),
             ),
         ];
-        spans.extend(self.code_spans(l, c.hl, self.hscroll_left));
+        spans.extend(self.code_spans(l, c, self.hscroll_left));
         Line::from(spans).render(rect, buf);
     }
 
@@ -362,20 +378,20 @@ impl App {
                 format!(" {} ", num(no, c.digits)),
                 fg(pal::DIM),
             )];
-            spans.extend(self.code_spans(l, c.hl, hscroll));
+            spans.extend(self.code_spans(l, c, hscroll));
             Line::from(spans).render(area, buf);
         }
     }
 
     /// The +/- sign and the highlighted code, scrolled sideways by `hscroll`.
-    fn code_spans(&self, l: &DLine, hl: Option<&FileHl>, hscroll: usize) -> Vec<Span<'static>> {
+    fn code_spans(&self, l: &DLine, c: Code, hscroll: usize) -> Vec<Span<'static>> {
         let (sign, sign_col) = match l.kind {
             Kind::Ctx => (' ', pal::DIM),
             Kind::Add => ('+', pal::GREEN),
             Kind::Del => ('-', pal::RED),
         };
         let mut spans = vec![Span::styled(format!("{sign} "), fg(sign_col))];
-        let hl_line = hl.and_then(|hl| match l.kind {
+        let hl_line = c.hl.and_then(|hl| match l.kind {
             Kind::Del => hl.old.get(l.old_no? - 1),
             _ => hl.new.get(l.new_no? - 1),
         });
@@ -399,10 +415,23 @@ impl App {
             Kind::Add => pal::ADD_EMPH,
             _ => pal::DEL_EMPH,
         };
-        let segs = diff::cut_emph(raw, &l.emph)
+        // The highlighted identifier's occurrences, cut out the same way as the
+        // changed words.
+        let occurrences = c
+            .ident
+            .map(|ident| crate::nav::find_occurrences(&l.text, ident))
+            .unwrap_or_default();
+        let emphasized = diff::cut_emph(raw, &l.emph)
             .into_iter()
-            .map(|(text, st, inside)| {
-                let st = if inside { st.bg(emph) } else { st };
+            .map(|(text, st, inside)| (text, if inside { st.bg(emph) } else { st }));
+        let segs = diff::cut_emph(emphasized, &occurrences)
+            .into_iter()
+            .map(|(text, st, ident)| {
+                let st = if ident {
+                    st.bg(pal::IDENT).add_modifier(Modifier::UNDERLINED)
+                } else {
+                    st
+                };
                 (text.replace('\t', "    "), st)
             });
         let mut skip = hscroll;
@@ -555,6 +584,47 @@ mod tests {
         assert_eq!(sticky(&rows, 6, 20), [0, 5]);
         // A short view pins less.
         assert_eq!(sticky(&rows, 6, 3), [0]);
+    }
+
+    #[test]
+    fn marks_each_occurrence_of_the_highlighted_identifier() {
+        let app = super::super::input::tests::test_app();
+        let l = DLine::new(Kind::Add, None, Some(2), "c = c2 + c;".into());
+        let code = Code {
+            hl: None,
+            digits: 3,
+            ident: Some("c"),
+        };
+        let marked: Vec<String> = app
+            .code_spans(&l, code, 0)
+            .into_iter()
+            .filter(|s| s.style.bg == Some(pal::IDENT))
+            .map(|s| s.content.into_owned())
+            .collect();
+        // Whole words only: `c2` isn't `c`.
+        assert_eq!(marked, ["c", "c"]);
+        let none = Code {
+            ident: None,
+            ..code
+        };
+        assert!(
+            app.code_spans(&l, none, 0)
+                .iter()
+                .all(|s| s.style.bg != Some(pal::IDENT))
+        );
+    }
+
+    #[test]
+    fn a_jump_scrolls_its_line_into_view_once() {
+        let mut app = super::super::input::tests::test_app();
+        // Hunk 0's third line is row 4; a 3-row view at the top doesn't show it.
+        let rows = rows();
+        app.scroll = 0;
+        app.r.jump_line = Some((0, 0, 2));
+        app.scroll_into_view(&rows, 3);
+        let shown = app.scroll + sticky(&rows, app.scroll, 3).len()..app.scroll + 3;
+        assert!(shown.contains(&4), "scroll {} shows {shown:?}", app.scroll);
+        assert_eq!(app.r.jump_line, None);
     }
 
     #[test]

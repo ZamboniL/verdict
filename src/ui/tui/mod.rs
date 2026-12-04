@@ -63,33 +63,7 @@ struct QuickOpen {
     items: Vec<crate::nav::QuickItem>,
 }
 
-/// Active tab in the TUI Peek popup.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PeekTab {
-    Definitions,
-    References,
-}
-
-/// State for the TUI Peek Definition & Find References popup.
-enum Peek {
-    /// Pick an identifier from the current hunk/line (or type one).
-    Pick {
-        query: String,
-        selected: usize,
-        candidates: Vec<String>,
-    },
-    /// The repo-wide search for `symbol` is still running; its result arrives on `rx`.
-    Searching {
-        symbol: String,
-        rx: mpsc::Receiver<crate::nav::PeekResult>,
-    },
-    /// View definitions & references with a code snippet preview.
-    View {
-        tab: PeekTab,
-        selected: usize,
-        result: crate::nav::PeekResult,
-    },
-}
+use crate::nav::Peek;
 
 enum State {
     Normal,

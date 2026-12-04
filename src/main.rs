@@ -82,8 +82,13 @@ struct Cli {
     staged: bool,
 
     /// Commit range (A..B, A.., ..B, A...B) and/or repository path (default: .)
-    #[arg(value_name = "RANGE|PATH", num_args = 0..=2, value_hint = ValueHint::AnyPath)]
-    target: Vec<String>,
+    #[arg(
+        value_name = "RANGE|PATH",
+        num_args = 0..=2,
+        value_hint = ValueHint::AnyPath,
+        value_parser = parse_target
+    )]
+    target: Vec<Target>,
 
     /// Only review files under these paths
     #[arg(last = true, value_name = "PATH", value_hint = ValueHint::AnyPath)]
@@ -158,6 +163,7 @@ impl SubReviewArgs {
             sess: SessionArg::Off,
             agent_context: self.agent_context,
             input,
+            range: None,
             path,
             pathspec: self.pathspec,
             base,
@@ -165,6 +171,23 @@ impl SubReviewArgs {
             post,
         }
     }
+}
+
+/// A positional argument of `verdict [RANGE] [PATH]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    Range(String),
+    Path(PathBuf),
+}
+
+/// An argument with `..` in it is a range (`A..B`, `A..`, `A...B`), unless it's a
+/// path that exists, such as `../other-repo`.
+fn parse_target(s: &str) -> Result<Target, std::convert::Infallible> {
+    Ok(if s.contains("..") && !Path::new(s).exists() {
+        Target::Range(s.to_owned())
+    } else {
+        Target::Path(PathBuf::from(s))
+    })
 }
 
 fn parse_stash_ref(s: &str) -> Result<String, std::convert::Infallible> {
@@ -312,7 +335,7 @@ impl Cli {
             ));
         }
         if self.command.is_none() {
-            return Ok(());
+            return self.range_and_path().map(|_| ());
         }
         let bad = if self.staged {
             Some("--staged")
@@ -339,6 +362,32 @@ impl Cli {
         }
         Ok(())
     }
+
+    /// The range and the repository path given as `verdict [RANGE] [PATH]`, in
+    /// either order: at most one of each, and no range with `--staged`.
+    fn range_and_path(&self) -> Result<(Option<String>, Option<PathBuf>), clap::Error> {
+        let conflict =
+            |msg: &str| Cli::command().error(clap::error::ErrorKind::ArgumentConflict, msg);
+        let (mut range, mut path) = (None, None);
+        for t in &self.target {
+            match t {
+                Target::Range(r) if range.is_none() => range = Some(r.clone()),
+                Target::Range(_) => return Err(conflict("give one RANGE at most")),
+                Target::Path(p) if path.is_none() => path = Some(p.clone()),
+                Target::Path(_) => {
+                    return Err(conflict(
+                        "give one repository PATH at most; to review only some files, put them after --",
+                    ));
+                }
+            }
+        }
+        if self.staged && range.is_some() {
+            return Err(conflict(
+                "--staged reviews the index, so it can't be combined with a RANGE",
+            ));
+        }
+        Ok((range, path))
+    }
 }
 
 fn main() -> ExitCode {
@@ -351,6 +400,8 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(cli: Cli) -> ExitCode {
+    // `main` has validated them already.
+    let cli_targets = cli.range_and_path().unwrap_or_default();
     let Cli {
         ui,
         watch,
@@ -358,11 +409,12 @@ fn dispatch(cli: Cli) -> ExitCode {
         session,
         no_session,
         staged,
-        target,
+        target: _,
         pathspec,
         command,
     } = cli;
     let flag = ui.choice();
+    let (range, path) = cli_targets;
     match command {
         None => {
             let sess = if no_session {
@@ -378,13 +430,14 @@ fn dispatch(cli: Cli) -> ExitCode {
                 sess,
                 agent_context,
                 input: Input::Default,
-                path: None,
+                range,
+                path,
                 pathspec,
                 base: None,
                 watch,
                 post: false,
             };
-            run_manual(&target, opts)
+            run_manual(opts)
         }
         Some(Command::Setup(args)) => commands::setup::setup(args),
         Some(Command::Skill(args)) => commands::setup::skill(args),
@@ -405,7 +458,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         }
         Some(Command::Show { rev, path, review }) => {
             let opts = review.into_opts(flag, Input::Show(rev), path, None, false);
-            run_manual(&[], opts)
+            run_manual(opts)
         }
         Some(Command::Stash {
             entry,
@@ -413,7 +466,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             review,
         }) => {
             let opts = review.into_opts(flag, Input::Show(entry), path, None, false);
-            run_manual(&[], opts)
+            run_manual(opts)
         }
         Some(Command::Pr {
             pr,
@@ -423,11 +476,11 @@ fn dispatch(cli: Cli) -> ExitCode {
             review,
         }) => {
             let opts = review.into_opts(flag, Input::Pr(pr), path, base, post);
-            run_manual(&[], opts)
+            run_manual(opts)
         }
         Some(Command::Patch { file, path, review }) => {
             let opts = review.into_opts(flag, Input::Patch(file), path, None, false);
-            run_manual(&[], opts)
+            run_manual(opts)
         }
         Some(Command::Pager { review }) => {
             let Some(input) = pager_input() else {
@@ -436,7 +489,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             // A pager runs in a terminal: review there unless asked otherwise.
             let flag = Some(flag.unwrap_or(ui::Choice::Tui));
             let opts = review.into_opts(flag, input, None, None, false);
-            run_manual(&[], opts)
+            run_manual(opts)
         }
         Some(Command::Difftool {
             left,
@@ -446,17 +499,17 @@ fn dispatch(cli: Cli) -> ExitCode {
             review,
         }) => {
             let opts = review.into_opts(flag, Input::Pair { left, right, name }, path, None, false);
-            run_manual(&[], opts)
+            run_manual(opts)
         }
         Some(Command::Jj { rev, path, review }) => {
             let opts = review.into_opts(flag, Input::Jj(rev), path, None, false);
-            run_manual(&[], opts)
+            run_manual(opts)
         }
     }
 }
 
-fn run_manual(args: &[String], opts: manual::Opts) -> ExitCode {
-    match manual::run(args, opts) {
+fn run_manual(opts: manual::Opts) -> ExitCode {
+    match manual::run(opts) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("verdict: {e}");
@@ -535,10 +588,13 @@ mod cli_tests {
 
         let c = Cli::try_parse_from(["verdict", "--cached", "repo"]).unwrap();
         assert!(c.staged);
-        assert_eq!(c.target, ["repo"]);
+        assert_eq!(c.range_and_path().unwrap(), (None, Some("repo".into())));
 
         let c = Cli::try_parse_from(["verdict", "HEAD~2..", "."]).unwrap();
-        assert_eq!(c.target, ["HEAD~2..", "."]);
+        assert_eq!(
+            c.range_and_path().unwrap(),
+            (Some("HEAD~2..".into()), Some(".".into()))
+        );
 
         let c = Cli::try_parse_from(["verdict", "show", "HEAD~1", "--", "src"]).unwrap();
         assert!(matches!(
@@ -574,6 +630,35 @@ mod cli_tests {
         ));
 
         assert!(Cli::try_parse_from(["verdict", "--base", "main"]).is_err());
+    }
+
+    #[test]
+    fn sorts_ranges_from_paths_in_either_order() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("verdict").chain(args.iter().copied()))
+                .unwrap()
+                .range_and_path()
+        };
+        assert_eq!(
+            parse(&[".", "main..HEAD"]).unwrap(),
+            (Some("main..HEAD".into()), Some(".".into()))
+        );
+        assert_eq!(parse(&["A...B"]).unwrap(), (Some("A...B".into()), None));
+        // `..` alone is the parent directory, which exists: a path.
+        assert_eq!(parse(&[".."]).unwrap(), (None, Some("..".into())));
+        assert_eq!(parse(&[]).unwrap(), (None, None));
+
+        let err = |args: &[&str]| parse(args).unwrap_err().to_string();
+        assert!(err(&["a..b", "c..d"]).contains("one RANGE"));
+        assert!(err(&["src", "tests"]).contains("put them after --"));
+        let staged = Cli::try_parse_from(["verdict", "--staged", "HEAD~1.."]).unwrap();
+        assert!(
+            staged
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("--staged")
+        );
     }
 
     #[test]

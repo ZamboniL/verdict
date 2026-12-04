@@ -292,33 +292,30 @@ pub(super) fn decision_bar(
     clicked
 }
 
-/// A text input framed cleanly in the Ledger palette.
+/// A text input framed cleanly in the Ledger palette, on the surface color.
 pub(super) fn note_box(
     ui: &mut egui::Ui,
     buf: &mut String,
     hint: &str,
-    fill: Color32,
     border: Color32,
     pal: &Palette,
     rows: usize,
 ) -> egui::Response {
-    note_box_inner(ui, None, buf, hint, fill, border, pal, rows)
+    note_box_inner(ui, None, buf, hint, border, pal, rows)
 }
 
 /// Like [`note_box`], pinned to an explicit [`egui::Id`] so focus and cursor
 /// state survive seamless transitions between in-flow and sticky rendering.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn note_box_id(
     ui: &mut egui::Ui,
     id: egui::Id,
     buf: &mut String,
     hint: &str,
-    fill: Color32,
     border: Color32,
     pal: &Palette,
     rows: usize,
 ) -> egui::Response {
-    note_box_inner(ui, Some(id), buf, hint, fill, border, pal, rows)
+    note_box_inner(ui, Some(id), buf, hint, border, pal, rows)
 }
 
 /// Temp flag set on `egui::Context` when any note box or reason chip mutates a
@@ -332,19 +329,17 @@ pub(super) fn take_text_edited(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn note_box_inner(
     ui: &mut egui::Ui,
     id: Option<egui::Id>,
     buf: &mut String,
     hint: &str,
-    fill: Color32,
     border: Color32,
     pal: &Palette,
     rows: usize,
 ) -> egui::Response {
     let frame = egui::Frame::new()
-        .fill(fill)
+        .fill(pal.surface)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(6)
         .inner_margin(egui::Margin::symmetric(10, 7));

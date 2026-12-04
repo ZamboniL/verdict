@@ -2,7 +2,8 @@
 //! End-to-end workflows against the built binary: what a review shows, and what
 //! submitting it records. Each workflow has its own file: `plain` for `verdict`
 //! run by hand, `hook` for the Claude Code hooks, `watch` for `--watch` and
-//! reloading. `cargo test --test review hook::` runs one of them.
+//! reloading, `nav` for Peek, Quick-Open and Open in Editor.
+//! `cargo test --test review hook::` runs one of them.
 //!
 //! Each test builds a real repository and runs `verdict` with `VERDICT_SCRIPT`,
 //! which swaps the window for a scripted review (see `src/ui/script.rs`): the
@@ -12,5 +13,6 @@
 
 mod harness;
 mod hook;
+mod nav;
 mod plain;
 mod watch;

@@ -17,6 +17,20 @@
 //! - `{"do":"reload"}`: read the diff again now (Ctrl+R).
 //! - `{"do":"wait_reload","timeout_ms":N}`: wait for watch mode to reload.
 //! - `{"do":"sync"}`: write a `synced` state, once every command before it is done.
+//! - `{"do":"peek","symbol":S,"file":F,"tab":T,"select":N}`: the Peek popup (`d`),
+//!   driven as the interfaces drive it, once its search is done. `file` is the file
+//!   the symbol was picked in, whose extension ranks first. `tab` is `"references"`
+//!   to ask for that list (the default is definitions), and `select` picks hit `N`
+//!   of the list shown. Writes a `peek` state: the tab shown, the hits, and where
+//!   `Enter` would go. With `"press_enter":true`, a hit in the diff is jumped to,
+//!   and the state says where the review landed: the hunk selected, the line it
+//!   asked to bring into view, and the identifier highlighted.
+//! - `{"do":"quick_open","query":Q}`: what Quick-Open (`Ctrl+P`) lists for `Q`, best
+//!   first. Writes a `quick_open` state. With `"press_enter":true`, the first match
+//!   is gone to, and the state says where the review landed.
+//! - `{"do":"open_editor","file":F,"hunk":N,"line":L}`: how Open in Editor (`o`)
+//!   would launch the editor for hunk `N`, at line `L` of it (an index into its
+//!   lines) when given. Writes an `editor` state; nothing is launched.
 //! - `{"do":"submit"}` or `{"do":"quit"}`.
 //!
 //! A review that gets no command for 30 seconds closes, so a broken test doesn't
@@ -211,6 +225,18 @@ pub fn run(
                 waiting = Some(Instant::now() + Duration::from_millis(ms));
             }
             "sync" => run.emit("synced", &review, json!({})),
+            "peek" => match peek(&repo, &mut review, &c) {
+                Ok(v) => run.emit("peek", &review, json!({ "peek": v })),
+                Err(e) => run.emit("error", &review, json!({ "error": e })),
+            },
+            "quick_open" => {
+                let v = quick_open(&mut review, &c);
+                run.emit("quick_open", &review, v);
+            }
+            "open_editor" => match open_editor(&repo, &mut review, &c) {
+                Ok(v) => run.emit("editor", &review, json!({ "editor": v })),
+                Err(e) => run.emit("error", &review, json!({ "error": e })),
+            },
             "submit" => {
                 let s = review.submit(&repo)?;
                 drafts.discard();
@@ -230,6 +256,159 @@ pub fn run(
         }
         drafts.save(&review);
     }
+}
+
+/// Where a diff location points, as a test names it: the file's path, the hunk, and
+/// the line within it.
+fn diff_loc_json(r: &Review, loc: Option<(usize, usize, Option<usize>)>) -> Value {
+    match loc {
+        Some((fi, hi, li)) => json!({ "file": r.files[fi].path, "hunk": hi, "line": li }),
+        None => Value::Null,
+    }
+}
+
+fn peek(repo: &Path, r: &mut Review, c: &Value) -> Result<Value, String> {
+    use crate::nav::{Peek, PeekGo, PeekTab};
+    // Peek ranks hits by the selected file's extension: select the file it was asked from.
+    if let Some(fi) = c["file"]
+        .as_str()
+        .and_then(|p| r.files.iter().position(|f| f.path == p))
+        && !r.files[fi].hunks.is_empty()
+    {
+        r.select_hunk(fi, 0);
+    }
+    let tab = match c["tab"].as_str() {
+        Some("references") => PeekTab::References,
+        _ => PeekTab::Definitions,
+    };
+    let symbol = c["symbol"].as_str().unwrap_or_default().to_owned();
+    let mut p = Peek::search(repo, r, symbol, tab);
+    let until = Instant::now() + Duration::from_secs(20);
+    while matches!(p, Peek::Searching { .. }) {
+        p.poll(&r.files)?;
+        if Instant::now() > until {
+            return Err("symbol search took over 20s".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if let Some(i) = c["select"].as_u64() {
+        p.select(i as usize);
+    }
+    let go = match p.go(false) {
+        Some(PeekGo::Jump { fi, hi, li }) => {
+            json!({ "jump": diff_loc_json(r, Some((fi, hi, li))) })
+        }
+        Some(PeekGo::Editor { path, line }) => json!({ "editor": { "path": path, "line": line } }),
+        None => Value::Null,
+    };
+    let res = p.result().ok_or("the search showed no result")?;
+    let hits = |hits: &[crate::nav::PeekHit]| -> Vec<Value> {
+        hits.iter()
+            .map(|h| {
+                json!({
+                    "path": h.path,
+                    "line": h.line,
+                    "text": h.text,
+                    "in_diff": diff_loc_json(r, h.diff_loc),
+                })
+            })
+            .collect()
+    };
+    let mut out = json!({
+        "symbol": p.symbol(),
+        "tab": match p.tab() {
+            PeekTab::Definitions => "definitions",
+            PeekTab::References => "references",
+        },
+        "defs": hits(&res.defs),
+        "refs": hits(&res.refs),
+        "truncated": res.truncated,
+        "selected": p.selected(),
+        "enter": go,
+    });
+    // Press Enter, as the interfaces do, and say where the selection landed.
+    if c["press_enter"].as_bool() == Some(true)
+        && let Some(PeekGo::Jump { .. }) = p.enter(r, false)
+    {
+        out["landed"] = landed(r);
+    }
+    Ok(out)
+}
+
+/// Where a jump left the review: the selected hunk, the line asked to be brought
+/// into view, and the highlighted identifier.
+fn landed(r: &Review) -> Value {
+    json!({
+        "hunk": diff_loc_json(r, r.sel_pair().map(|(fi, hi)| (fi, hi, None))),
+        "line": diff_loc_json(r, r.jump_line.map(|(fi, hi, li)| (fi, hi, Some(li)))),
+        "highlight": r.highlight.as_ref().map(|(fi, s)| json!({ "file": r.files[*fi].path, "ident": s })),
+    })
+}
+
+fn quick_open(r: &mut Review, c: &Value) -> Value {
+    let items = crate::nav::collect_quick_items(&r.files);
+    let matches = crate::nav::filter_quick_items(&items, c["query"].as_str().unwrap_or_default());
+    let listed: Vec<Value> = matches
+        .iter()
+        .map(|(item, _)| match item {
+            crate::nav::QuickItem::File { path, .. } => json!({ "file": path }),
+            crate::nav::QuickItem::Symbol {
+                fi,
+                hi,
+                li,
+                name,
+                kind,
+                ..
+            } => json!({
+                "symbol": name,
+                "kind": kind,
+                "at": diff_loc_json(r, Some((*fi, *hi, *li))),
+            }),
+        })
+        .collect();
+    let mut out = json!({ "quick_open": listed });
+    // Press Enter on the first match, as the interfaces do.
+    if c["press_enter"].as_bool() == Some(true)
+        && let Some((item, _)) = matches.first()
+    {
+        let item = (*item).clone();
+        item.go(r);
+        out["landed"] = landed(r);
+    }
+    out
+}
+
+fn open_editor(repo: &Path, r: &mut Review, c: &Value) -> Result<Value, String> {
+    let path = c["file"].as_str().unwrap_or_default();
+    let fi = r
+        .files
+        .iter()
+        .position(|f| f.path == path)
+        .ok_or_else(|| format!("no file {path} in the review"))?;
+    let hi = c["hunk"].as_u64().unwrap_or(0) as usize;
+    if hi >= r.files[fi].hunks.len() {
+        return Err(format!("{path} has no hunk {hi}"));
+    }
+    r.select_hunk(fi, hi);
+    r.lines = c["line"].as_u64().map(|li| crate::review::LineSel {
+        fi,
+        hi,
+        anchor: li as usize,
+        cursor: li as usize,
+        right: true,
+    });
+    let target = crate::nav::current_editor_target(repo, r)?;
+    let cfg = crate::ui::ui_config();
+    let spec = crate::nav::resolve_editor_spec(cfg.editor.as_deref())
+        .ok_or("no editor: set [ui] editor or $EDITOR")?;
+    let plan = crate::nav::build_editor_plan(&spec, &target).ok_or("empty editor command")?;
+    r.lines = None;
+    Ok(json!({
+        "program": plan.program,
+        "args": plan.args,
+        "terminal": plan.is_terminal,
+        "line": target.line,
+    }))
 }
 
 fn reload(
