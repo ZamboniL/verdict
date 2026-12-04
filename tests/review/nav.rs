@@ -246,6 +246,13 @@ fn open_editor(r: &mut Review, file: &str, hunk: usize, line: Option<usize>) -> 
     )
 }
 
+fn assert_same_path(got: &str, expected: &std::path::Path) {
+    assert_eq!(
+        std::fs::canonicalize(got).unwrap_or_else(|e| panic!("canonicalize {got:?}: {e}")),
+        std::fs::canonicalize(expected).unwrap(),
+    );
+}
+
 #[test]
 fn open_editor_uses_editor_and_opens_the_hunks_first_change_or_the_picked_line() {
     let w = World::with("nav-editor", &[("a.txt", &ten())]);
@@ -254,12 +261,14 @@ fn open_editor_uses_editor_and_opens_the_hunks_first_change_or_the_picked_line()
     c.env_remove("VISUAL").env("EDITOR", "nvim");
     let mut r = Review::start(&w, c, None);
     r.open().unwrap();
-    let file = w.repo.join("a.txt").to_string_lossy().into_owned();
 
     // No line picked: the first changed line, which is line 5.
     let e = open_editor(&mut r, "a.txt", 0, None);
     assert_eq!(e["program"], "nvim");
-    assert_eq!(e["args"], json!(["+5", file]));
+    let args = e["args"].as_array().unwrap();
+    assert_eq!(args.len(), 2, "{e}");
+    assert_eq!(args[0], "+5");
+    assert_same_path(args[1].as_str().unwrap(), &w.repo.join("a.txt"));
     assert_eq!(e["terminal"], true);
 
     // The hunk is lines 2-4, "-line 5", "+five", lines 6-8. A removed line opens
@@ -283,10 +292,17 @@ fn open_editor_prefers_the_configured_editor_over_editor() {
     c.env_remove("VISUAL").env("EDITOR", "nvim");
     let mut r = Review::start(&w, c, None);
     r.open().unwrap();
-    let file = w.repo.join("a.txt").to_string_lossy().into_owned();
     let e = open_editor(&mut r, "a.txt", 0, None);
     assert_eq!(e["program"], "code");
-    assert_eq!(e["args"], json!(["--goto", format!("{file}:1")]));
+    let args = e["args"].as_array().unwrap();
+    assert_eq!(args.len(), 2, "{e}");
+    assert_eq!(args[0], "--goto");
+    let path = args[1]
+        .as_str()
+        .unwrap()
+        .strip_suffix(":1")
+        .unwrap_or_else(|| panic!("expected <path>:1, got {}", args[1]));
+    assert_same_path(path, &w.repo.join("a.txt"));
     assert_eq!(e["terminal"], false);
     r.quit();
     r.finish();
