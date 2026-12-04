@@ -10,8 +10,9 @@
 //! [`crate::turn::classify`]) and what they print when they fail, the manifests
 //! where its projects declare dependencies, the lockfiles and generated files to
 //! skim, its test files and tool configs, what reads as commented-out code,
-//! and names too common to search callers of. The `general` pack covers no source
-//! files: it lists what belongs to no language.
+//! names too common to search callers of, and, for code navigation, how it
+//! defines types, constants and modules and which of its words are keywords. The
+//! `general` pack covers no source files: it lists what belongs to no language.
 //!
 //! Patterns only run on the files of their own pack, so a JavaScript test-skip
 //! pattern never fires on Rust. Flags that don't depend on the language (secrets,
@@ -187,6 +188,52 @@ struct RolesFile {
     code_like: Vec<String>,
 }
 
+/// What a [`Symbol`] defines, shown next to its name in quick-open's `@symbol`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolKind {
+    Struct,
+    Enum,
+    Trait,
+    Interface,
+    Class,
+    Type,
+    Const,
+    Module,
+    Macro,
+}
+
+impl SymbolKind {
+    /// The short label quick-open shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            SymbolKind::Struct => "struct",
+            SymbolKind::Enum => "enum",
+            SymbolKind::Trait => "trait",
+            SymbolKind::Interface => "iface",
+            SymbolKind::Class => "class",
+            SymbolKind::Type => "type",
+            SymbolKind::Const => "const",
+            SymbolKind::Module => "mod",
+            SymbolKind::Macro => "macro",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SymbolFile {
+    kind: SymbolKind,
+    pattern: OneOrMany,
+}
+
+/// A line that defines something other than a function, its name captured as `n`.
+#[derive(Debug)]
+pub struct Symbol {
+    pub kind: SymbolKind,
+    pub patterns: Patterns,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RuleFile {
@@ -325,6 +372,10 @@ struct PackFile {
     config: Vec<String>,
     #[serde(default)]
     common_names: Vec<String>,
+    #[serde(default)]
+    keywords: Vec<String>,
+    #[serde(default, rename = "symbol")]
+    symbols: Vec<SymbolFile>,
     #[serde(default, rename = "rule")]
     rules: Vec<RuleFile>,
 }
@@ -415,6 +466,11 @@ pub struct Pack {
     /// Function names too common to find callers of by grepping for the word
     /// (`__construct`, `new`).
     pub common_names: Vec<String>,
+    /// Words of the language, offered last among a hunk's identifiers to look up.
+    pub keywords: Vec<String>,
+    /// Lines that define types, constants, modules and macros, for quick-open's
+    /// `@symbol` and peek; functions are [`Pack::definition`].
+    pub symbols: Vec<Symbol>,
     /// After a comment marker: something that reads as code rather than prose.
     pub code_like: Patterns,
     pub rules: Vec<Rule>,
@@ -465,6 +521,20 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
                 patterns: Patterns::compile(
                     &rule.pattern.into_vec(),
                     &at(&format!("rule {}", i + 1)),
+                )?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let symbols = f
+        .symbols
+        .into_iter()
+        .enumerate()
+        .map(|(i, sym)| {
+            Ok(Symbol {
+                kind: sym.kind,
+                patterns: Patterns::compile(
+                    &sym.pattern.into_vec(),
+                    &at(&format!("symbol {}", i + 1)),
                 )?,
             })
         })
@@ -520,6 +590,8 @@ pub fn parse(origin: &str, text: &str) -> Result<Pack, String> {
         test_file_paths: Globs::compile(&test_file_sources, &at("test_paths"))?,
         config: Globs::compile(&f.config, &at("config"))?,
         common_names: f.common_names,
+        keywords: f.keywords,
+        symbols,
         rules,
     })
 }
@@ -612,6 +684,35 @@ pub fn is_common_name(pack: &Pack, name: &str) -> bool {
     std::iter::once(pack)
         .chain(all().iter().filter(|p| p.name == "general"))
         .any(|p| p.common_names.iter().any(|n| n == name))
+}
+
+/// The packs that read a file `pack` covers: that pack, or every pack when none
+/// covers it.
+fn readers(pack: Option<&'static Pack>) -> impl Iterator<Item = &'static Pack> {
+    let all = all();
+    let one = pack.map(std::slice::from_ref);
+    one.unwrap_or(all).iter()
+}
+
+/// Whether `word` is a keyword in a file `pack` covers, by that pack or the
+/// general pack; in a file no pack covers, by any pack.
+pub fn is_keyword(pack: Option<&'static Pack>, word: &str) -> bool {
+    let general = all().iter().filter(|p| p.name == "general");
+    readers(pack)
+        .chain(general)
+        .any(|p| p.keywords.iter().any(|k| k == word))
+}
+
+/// The name a line defines and what it is (`"fn"`, `"struct"`, ...), by the
+/// pack that covers its file; in a file no pack covers, by any pack's patterns.
+pub fn definition_in(pack: Option<&'static Pack>, line: &str) -> Option<(String, &'static str)> {
+    readers(pack).find_map(|p| {
+        p.definition.capture_n(line).map(|n| (n, "fn")).or_else(|| {
+            p.symbols
+                .iter()
+                .find_map(|s| s.patterns.capture_n(line).map(|n| (n, s.kind.label())))
+        })
+    })
 }
 
 /// Whether a check's output shows a failure, by the patterns of any pack's tools.

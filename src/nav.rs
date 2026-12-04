@@ -8,56 +8,11 @@
 
 use crate::diff::{DLine, FileDiff, Hunk, Kind};
 use crate::packs;
-use fancy_regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{LazyLock, mpsc};
-
-/// Generic definition patterns for types, structs, classes, traits, constants, etc.
-/// Complements each language pack's function `def` patterns.
-static GENERIC_DEF_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        // Rust: struct, enum, trait, type, const, static, mod, macro_rules!
-        r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?(?:struct|enum|trait|union|type|const|static|mod)\s+(?<n>[A-Za-z_]\w*)\b",
-        r"^\s*macro_rules!\s+(?<n>[A-Za-z_]\w*)\b",
-        // JS/TS/Java/C#/PHP/Ruby/Python: class, interface, enum, type, namespace, module
-        r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+|final\s+|sealed\s+|public\s+|private\s+|protected\s+|internal\s+)*(?:class|interface|trait|enum|type|namespace|module|record|struct|protocol)\s+(?<n>[A-Za-z_]\w*)\b",
-        // Go: type Name ...
-        r"^\s*type\s+(?<n>[A-Za-z_]\w*)\b",
-        // C/C++: #define NAME
-        r"^\s*#\s*define\s+(?<n>[A-Za-z_]\w*)\b",
-    ]
-    .into_iter()
-    .filter_map(|p| Regex::new(p).ok())
-    .collect()
-});
-
-/// Generic function/method definition fallback when no language pack covers a file.
-static GENERIC_FN_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    [
-        r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern\s+\S+\s+)?fn\s+(?<n>[A-Za-z_]\w*)\b",
-        r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s+(?<n>[A-Za-z_$][\w$]*)\b",
-        r"^\s*(?:async\s+)?def\s+(?<n>[A-Za-z_]\w*)\b",
-        r"^\s*func\s+(?:\([^)]*\)\s*)?(?<n>[A-Za-z_]\w*)\b",
-    ]
-    .into_iter()
-    .filter_map(|p| Regex::new(p).ok())
-    .collect()
-});
-
-/// Common keywords to deprioritize when suggesting identifiers from a line/hunk.
-const KEYWORDS: &[&str] = &[
-    "if", "else", "for", "while", "loop", "match", "switch", "case", "break", "continue", "return",
-    "let", "mut", "const", "var", "val", "fn", "func", "function", "def", "class", "struct",
-    "enum", "trait", "impl", "type", "pub", "use", "import", "from", "export", "default", "async",
-    "await", "try", "catch", "finally", "throw", "new", "this", "self", "Self", "super", "true",
-    "false", "null", "nil", "None", "Some", "Ok", "Err", "in", "as", "is", "of", "not", "and",
-    "or", "where", "mod", "crate", "ref", "move", "static", "extern", "unsafe", "void", "int",
-    "str", "bool", "usize", "isize", "u8", "u16", "u32", "u64", "i32", "i64", "f32", "f64",
-    "String", "Vec", "Option", "Result",
-];
+use std::sync::mpsc;
 
 // ---------------------------------------------------------------------------
 // 1. Identifiers & Occurrence Matching
@@ -133,8 +88,9 @@ pub fn find_occurrences(line: &str, ident: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Deduplicated identifiers in `line`, with non-keywords first.
-pub fn identifiers_in_line(line: &str) -> Vec<String> {
+/// Deduplicated identifiers in `line`, with non-keywords first, by the keywords
+/// of `pack` ([`packs::is_keyword`]).
+pub fn identifiers_in_line(line: &str, pack: Option<&'static packs::Pack>) -> Vec<String> {
     let mut primary = Vec::new();
     let mut secondary = Vec::new();
     let mut seen = HashSet::new();
@@ -145,11 +101,11 @@ pub fn identifiers_in_line(line: &str) -> Vec<String> {
                 start = Some(i);
             }
         } else if let Some(s) = start.take() {
-            push_ident(&line[s..i], &mut seen, &mut primary, &mut secondary);
+            push_ident(&line[s..i], pack, &mut seen, &mut primary, &mut secondary);
         }
     }
     if let Some(s) = start {
-        push_ident(&line[s..], &mut seen, &mut primary, &mut secondary);
+        push_ident(&line[s..], pack, &mut seen, &mut primary, &mut secondary);
     }
     primary.extend(secondary);
     primary
@@ -157,6 +113,7 @@ pub fn identifiers_in_line(line: &str) -> Vec<String> {
 
 fn push_ident(
     tok: &str,
+    pack: Option<&'static packs::Pack>,
     seen: &mut HashSet<String>,
     primary: &mut Vec<String>,
     secondary: &mut Vec<String>,
@@ -164,7 +121,7 @@ fn push_ident(
     if tok.len() < 2 || !is_ident(tok) || !seen.insert(tok.to_owned()) {
         return;
     }
-    if KEYWORDS.contains(&tok) {
+    if packs::is_keyword(pack, tok) {
         secondary.push(tok.to_owned());
     } else {
         primary.push(tok.to_owned());
@@ -172,12 +129,16 @@ fn push_ident(
 }
 
 /// Deduplicated candidate identifiers for a hunk, preferring `preferred_line` (if any),
-/// then changed lines (`Add`/`Del`), then context lines.
-pub fn identifiers_in_hunk(hunk: &Hunk, preferred_line: Option<usize>) -> Vec<String> {
+/// then changed lines (`Add`/`Del`), then context lines. `pack` is the file's.
+pub fn identifiers_in_hunk(
+    hunk: &Hunk,
+    pack: Option<&'static packs::Pack>,
+    preferred_line: Option<usize>,
+) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut add_line = |text: &str| {
-        for id in identifiers_in_line(text) {
+        for id in identifiers_in_line(text, pack) {
             if seen.insert(id.clone()) {
                 out.push(id);
             }
@@ -276,58 +237,6 @@ impl QuickItem {
     }
 }
 
-/// Extract a symbol name and kind from a single code line, using the file's pack when available.
-pub fn extract_def(line: &str, pack: Option<&packs::Pack>) -> Option<(String, &'static str)> {
-    if let Some(p) = pack
-        && let Some(name) = p.definition.capture_n(line)
-    {
-        return Some((name, "fn"));
-    }
-    for re in GENERIC_DEF_PATTERNS.iter() {
-        if let Ok(Some(caps)) = re.captures(line)
-            && let Some(m) = caps.name("n")
-        {
-            let kind = def_kind_hint(line);
-            return Some((m.as_str().to_owned(), kind));
-        }
-    }
-    if pack.is_none() {
-        for re in GENERIC_FN_PATTERNS.iter() {
-            if let Ok(Some(caps)) = re.captures(line)
-                && let Some(m) = caps.name("n")
-            {
-                return Some((m.as_str().to_owned(), "fn"));
-            }
-        }
-    }
-    None
-}
-
-fn def_kind_hint(line: &str) -> &'static str {
-    let t = line.trim_start();
-    if t.contains("struct ") {
-        "struct"
-    } else if t.contains("enum ") {
-        "enum"
-    } else if t.contains("trait ") {
-        "trait"
-    } else if t.contains("interface ") {
-        "iface"
-    } else if t.contains("class ") {
-        "class"
-    } else if t.contains("type ") {
-        "type"
-    } else if t.contains("const ") || t.contains("static ") || t.starts_with('#') {
-        "const"
-    } else if t.contains("mod ") || t.contains("module ") || t.contains("namespace ") {
-        "mod"
-    } else if t.contains("macro_rules!") {
-        "macro"
-    } else {
-        "sym"
-    }
-}
-
 /// Collect all files and touched/defined symbols in the diff for `Ctrl+P` / `@symbol`.
 pub fn collect_quick_items(files: &[FileDiff]) -> Vec<QuickItem> {
     let mut items = Vec::with_capacity(files.len() * 2);
@@ -344,7 +253,7 @@ pub fn collect_quick_items(files: &[FileDiff]) -> Vec<QuickItem> {
         for (hi, h) in f.hunks.iter().enumerate() {
             // 1. Check hunk header context (`@@ -a,b +c,d @@ fn foo(...)`).
             if let Some(ctx) = hunk_header_context(&h.header)
-                && let Some((name, kind)) = extract_def(ctx, pack)
+                && let Some((name, kind)) = packs::definition_in(pack, ctx)
                 && seen_in_file.insert((hi, name.clone()))
             {
                 let line_no = h.lines.first().and_then(|l| l.new_no.or(l.old_no));
@@ -360,7 +269,7 @@ pub fn collect_quick_items(files: &[FileDiff]) -> Vec<QuickItem> {
             }
             // 2. Check added/removed/context lines in the hunk for definitions.
             for (li, l) in h.lines.iter().enumerate() {
-                if let Some((name, kind)) = extract_def(&l.text, pack)
+                if let Some((name, kind)) = packs::definition_in(pack, &l.text)
                     && seen_in_file.insert((hi, name.clone()))
                 {
                     items.push(QuickItem::Symbol {
@@ -591,7 +500,7 @@ fn classify_hits(
 
     for (path, line_no, content) in raw_hits {
         let pack = packs::for_file(&path, None);
-        let is_def = extract_def(&content, pack).is_some_and(|(n, _)| n == symbol);
+        let is_def = packs::definition_in(pack, &content).is_some_and(|(n, _)| n == symbol);
         if is_def && res.defs.len() >= max_defs {
             res.truncated = true;
             continue;
@@ -831,7 +740,11 @@ impl PeekPicker {
             .filter(|ls| ls.fi == fi && ls.hi == hi)
             .map(|ls| ls.cursor);
         PeekPicker {
-            candidates: identifiers_in_hunk(&r.files[fi].hunks[hi], pref),
+            candidates: identifiers_in_hunk(
+                &r.files[fi].hunks[hi],
+                packs::for_file(&r.files[fi].path, None),
+                pref,
+            ),
             ..Default::default()
         }
     }
@@ -1333,6 +1246,61 @@ mod tests {
         let line = "foo + foo_bar + bar_foo + foo()";
         let hits = find_occurrences(line, "foo");
         assert_eq!(hits, vec![0..3, 26..29]);
+    }
+
+    #[test]
+    fn definitions_come_from_the_files_pack_or_any_pack_when_none_covers_it() {
+        let def = |path: &str, line: &str| packs::definition_in(packs::for_file(path, None), line);
+        let named = |n: &str, k: &'static str| Some((n.to_owned(), k));
+        assert_eq!(
+            def("a.rs", "pub(crate) struct Totals {"),
+            named("Totals", "struct")
+        );
+        assert_eq!(def("a.rs", "pub const fn limit() {"), named("limit", "fn"));
+        assert_eq!(
+            def("a.rs", "static mut COUNT: u8 = 0;"),
+            named("COUNT", "const")
+        );
+        assert_eq!(def("a.rs", "macro_rules! hit {"), named("hit", "macro"));
+        assert_eq!(
+            def("a.ts", "export interface Props {"),
+            named("Props", "iface")
+        );
+        assert_eq!(def("a.go", "type Server struct {"), named("Server", "type"));
+        assert_eq!(def("a.kt", "enum class Color {"), named("Color", "enum"));
+        assert_eq!(def("a.rb", "module Billing"), named("Billing", "mod"));
+        // A JS `const` is a symbol at the top level only: locals would turn every
+        // function's `result` into a definition when peeking.
+        assert_eq!(
+            def("a.ts", "export const handler = () => {"),
+            named("handler", "const")
+        );
+        assert_eq!(def("a.ts", "    const result = total();"), None);
+        // A pack's patterns stay out of the files of other packs.
+        assert_eq!(def("a.py", "struct Totals {"), None);
+        // No pack covers C or C#: every pack's patterns apply, the general pack's too.
+        assert_eq!(def("a.c", "#define MAX 3"), named("MAX", "const"));
+        assert_eq!(
+            def("a.cs", "public sealed class Cart {"),
+            named("Cart", "class")
+        );
+        assert_eq!(def("a.zig", "fn add(a: i32) i32 {"), named("add", "fn"));
+    }
+
+    #[test]
+    fn keywords_of_the_files_pack_and_the_general_pack_come_last() {
+        let rust = packs::for_file("a.rs", None);
+        let python = packs::for_file("a.py", None);
+        let line = "if let Some(x) = None { return total; }";
+        assert_eq!(
+            identifiers_in_line(line, rust),
+            ["total", "if", "let", "Some", "None", "return"]
+        );
+        // `Some` is Rust's, not Python's.
+        assert_eq!(
+            identifiers_in_line(line, python),
+            ["Some", "total", "if", "let", "None", "return"]
+        );
     }
 
     #[test]

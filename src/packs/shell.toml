@@ -13,6 +13,9 @@ test_paths = ["**/*.bats"]
 
 # CI files and tools' config: loosening them makes checks pass quietly.
 config = ["**/.shellcheckrc"]
+
+# Words of the language, offered last when picking an identifier to look up.
+keywords = ["then", "fi", "do", "done", "esac", "elif", "local", "export", "function", "echo", "readonly"]
 # The commands of its tools, matched by whole words; installs run none of them.
 [commands]
 # What a failed run prints, to catch one a pipe hid from the exit code.

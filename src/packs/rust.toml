@@ -28,6 +28,9 @@ config = [
 # Function names too common to search callers of by name.
 common_names = ["new", "default", "from", "into", "fmt", "drop", "clone", "eq", "hash", "next", "len", "is_empty", "deref", "as_ref", "try_from", "from_str"]
 
+# Words of the language, offered last when picking an identifier to look up.
+keywords = ["let", "mut", "fn", "impl", "trait", "pub", "use", "mod", "crate", "ref", "move", "extern", "unsafe", "where", "match", "loop", "dyn", "Self", "super", "Some", "None", "Ok", "Err", "str", "usize", "isize", "u8", "u16", "u32", "u64", "i32", "i64", "f32", "f64", "String", "Vec", "Option", "Result"]
+
 [roles]
 # After a comment marker: what reads as code rather than prose.
 code_like = [
@@ -78,3 +81,34 @@ pattern = '\bdbg!\('
 file = "Cargo.toml"
 format = "toml"
 dependencies = ["dependencies", "dev-dependencies", "build-dependencies"]
+
+# Definitions other than functions, for quick-open's @symbol and peek: `kind` is
+# struct, enum, trait, interface, class, type, const, module or macro, and the
+# pattern captures the name as `n`.
+[[symbol]]
+kind = "struct"
+pattern = '^\s*(pub(\([^)]*\))?\s+)?(struct|union)\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "enum"
+pattern = '^\s*(pub(\([^)]*\))?\s+)?enum\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "trait"
+pattern = '^\s*(pub(\([^)]*\))?\s+)?(unsafe\s+)?trait\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "type"
+pattern = '^\s*(pub(\([^)]*\))?\s+)?type\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "const"
+pattern = '^\s*(pub(\([^)]*\))?\s+)?(const|static(\s+mut)?)\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "module"
+pattern = '^\s*(pub(\([^)]*\))?\s+)?mod\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "macro"
+pattern = '^\s*macro_rules!\s+(?<n>\w+)'

@@ -9,6 +9,12 @@ hatches or debug output, which files are lockfiles and tool configs, and which
 commands run its tests, linters and builds. Most [risk flags](risk-flags.md) and
 the [Turn overview](turn.md)'s list of checks come from the packs.
 
+The packs also drive [code navigation](keys.md). `Ctrl+P` with `@` finds the symbols a
+change defines, and `d` tells definitions from references, by each pack's
+`definition` patterns and `[[symbol]]` entries. When `d` offers a hunk's
+identifiers to pick from, the pack's `keywords` go last. A file no pack covers
+is read with every pack's patterns and keywords.
+
 ## The built-in packs
 
 | Pack | Files |
@@ -148,6 +154,7 @@ pattern = '!important\b'
 | `test_paths` | globs | test files (`**/*_test.go`) and test directories (`**/tests/**`). Debug output and escape hatches in them don't raise flags, and deleting a test file raises `test_removed`. |
 | `config` | globs | the config files of its tools (`**/tsconfig*.json`), which raise `ci_config` when they change |
 | `common_names` | strings | function names too common to search for callers by name (`new`, `__construct`) |
+| `keywords` | strings | the language's words (`let`, `def`, `nil`), which go last when `d` offers a hunk's identifiers. The `general` pack's keywords count for every file. |
 
 ### `[roles]`
 
@@ -157,7 +164,7 @@ Patterns verdict uses in its own checks. Each is a list of regular expressions.
 |---|---|
 | `test_def` | a line that defines a test |
 | `assert` | a line that asserts something. A hunk that removes more of these than it adds raises `assert_weakened`. |
-| `definition` | a line that defines a function, with the name captured as `(?<n>...)` |
+| `definition` | a line that defines a function, with the name captured as `(?<n>...)`. Quick-open's `@` and `d` use it too. |
 | `method` | a definition of a method, which is called on something rather than by its bare name |
 | `swallow_open` | an error handler left open at the end of its line (`except:`, `catch (e) {`) |
 | `swallow_body` | what closes that handler on the next line of code without doing anything (`pass`, `}`) |
@@ -214,3 +221,24 @@ A flag to raise when a pattern matches part of an added line.
 | `kind` | `test_skipped`, `assert_weakened`, `error_swallowed`, `escape_hatch`, `todo` or `debug` |
 | `pattern` | one regular expression, or a list of them |
 | `on` | which part of the line to match: `code` (default: string contents emptied, comments removed), `comment` (the comment text only) or `raw` (the line as written) |
+
+### `[[symbol]]`
+
+A line that defines something other than a function: a type, a constant, a
+module or a macro. Quick-open's `@` lists these with their kind, and `d` counts
+them as definitions. The first entry whose pattern matches wins, so list a
+narrow pattern before a wide one.
+
+| Key | Meaning |
+|---|---|
+| `kind` | `struct`, `enum`, `trait`, `interface`, `class`, `type`, `const`, `module` or `macro` |
+| `pattern` | one regular expression, or a list of them, with the name captured as `(?<n>...)` |
+
+```toml
+[[symbol]]
+kind = "struct"
+pattern = '^\s*(pub(\([^)]*\))?\s+)?(struct|union)\s+(?<n>\w+)'
+```
+
+The `general` pack's entries cover languages without a pack of their own, such
+as C's `#define` and C#'s `class`. They don't apply to files another pack covers.

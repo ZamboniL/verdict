@@ -18,6 +18,9 @@ config = ["**/checkstyle*.xml", "**/detekt*.yml"]
 # Function names too common to search callers of by name.
 common_names = ["toString", "equals", "hashCode", "compareTo", "close", "run", "call"]
 
+# Words of the language, offered last when picking an identifier to look up.
+keywords = ["val", "fun", "package", "extends", "implements", "final", "super", "interface", "override", "abstract", "throws", "instanceof", "when", "object"]
+
 [roles]
 # After a comment marker: what reads as code rather than prose.
 code_like = [
@@ -60,3 +63,22 @@ format = "any"
 [[manifest]]
 file = "build.gradle.kts"
 format = "any"
+
+# Definitions other than functions, for quick-open's @symbol and peek: `kind` is
+# struct, enum, trait, interface, class, type, const, module or macro, and the
+# pattern captures the name as `n`.
+[[symbol]]
+kind = "enum"
+pattern = '^\s*((public|protected|private|static|abstract|final|internal)\s+)*enum(\s+class)?\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "interface"
+pattern = '^\s*((public|protected|private|static|abstract|sealed|internal|fun)\s+)*@?interface\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "class"
+pattern = '^\s*((public|protected|private|static|abstract|final|sealed|non-sealed|open|data|inner|internal|value)\s+)*(class|record|object)\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "type"
+pattern = '^\s*((public|private|internal)\s+)?typealias\s+(?<n>\w+)'

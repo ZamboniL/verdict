@@ -17,6 +17,9 @@ config = ["**/.golangci.y*ml"]
 # Function names too common to search callers of by name.
 common_names = ["String", "Error", "Len", "Less", "Swap", "ServeHTTP", "Close", "Read", "Write"]
 
+# Words of the language, offered last when picking an identifier to look up.
+keywords = ["func", "package", "go", "defer", "chan", "map", "range", "select", "interface", "nil", "fallthrough"]
+
 [roles]
 # After a comment marker: what reads as code rather than prose.
 code_like = [
@@ -63,3 +66,14 @@ pattern = '\bfmt\.Print(ln|f)?\('
 file = "go.mod"
 format = "lines"
 dependencies = ["require"]
+
+# Definitions other than functions, for quick-open's @symbol and peek: `kind` is
+# struct, enum, trait, interface, class, type, const, module or macro, and the
+# pattern captures the name as `n`.
+[[symbol]]
+kind = "type"
+pattern = '^\s*type\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "const"
+pattern = '^\s*const\s+(?<n>\w+)'

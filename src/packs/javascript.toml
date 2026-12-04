@@ -29,6 +29,9 @@ config = [
 # Function names too common to search callers of by name.
 common_names = ["constructor", "toString", "valueOf", "toJSON", "then"]
 
+# Words of the language, offered last when picking an identifier to look up.
+keywords = ["let", "function", "export", "from", "yield", "typeof", "instanceof", "undefined", "interface", "extends", "implements", "super", "readonly", "declare"]
+
 [roles]
 # After a comment marker: what reads as code rather than prose.
 code_like = [
@@ -107,3 +110,30 @@ dependencies = ["catalog", "catalogs", "overrides"]
 file = "deno.json"
 format = "json"
 dependencies = ["imports"]
+
+# Definitions other than functions, for quick-open's @symbol and peek: `kind` is
+# struct, enum, trait, interface, class, type, const, module or macro, and the
+# pattern captures the name as `n`.
+[[symbol]]
+kind = "class"
+pattern = '^\s*(export\s+)?(default\s+)?(declare\s+)?(abstract\s+)?class\s+(?<n>[\w$]+)'
+
+[[symbol]]
+kind = "interface"
+pattern = '^\s*(export\s+)?(declare\s+)?interface\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "enum"
+pattern = '^\s*(export\s+)?(declare\s+)?(const\s+)?enum\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "type"
+pattern = '^\s*(export\s+)?(declare\s+)?type\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "module"
+pattern = '^\s*(export\s+)?(declare\s+)?(namespace|module)\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "const"
+pattern = '^(export\s+)?const\s+(?<n>[\w$]+)'

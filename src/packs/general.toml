@@ -32,6 +32,9 @@ config = [
 # Function names too common to search callers of by name.
 common_names = ["main", "init", "run", "get", "set", "update", "test", "setup", "teardown", "call", "apply", "load", "save", "open", "close", "read", "write", "start", "stop", "handle", "process", "execute", "create", "delete", "render", "build", "parse"]
 
+# Words of the language, offered last when picking an identifier to look up.
+keywords = ["if", "else", "for", "while", "do", "loop", "switch", "case", "break", "continue", "return", "true", "false", "null", "nil", "new", "this", "self", "try", "catch", "finally", "throw", "import", "export", "default", "in", "as", "is", "of", "not", "and", "or", "async", "await", "class", "struct", "enum", "type", "const", "var", "let", "static", "void", "int", "bool", "string", "public", "private", "protected"]
+
 [commands]
 # What a failed run prints, to catch one a pipe hid from the exit code. A count
 # only counts where a summary puts it, ending its line or a list item ("1 failed,
@@ -57,3 +60,30 @@ format = "any"
 file = "pubspec.yaml"
 format = "yaml"
 dependencies = ["dependencies", "dev_dependencies", "dependency_overrides"]
+
+# Definitions other than functions, for quick-open's @symbol and peek: `kind` is
+# struct, enum, trait, interface, class, type, const, module or macro, and the
+# pattern captures the name as `n`.
+[[symbol]]
+kind = "const"
+pattern = '^\s*#\s*define\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "struct"
+pattern = '^\s*((public|private|protected|internal|static|readonly|ref|partial|final|indirect)\s+)*(typedef\s+)?struct\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "enum"
+pattern = '^\s*((public|private|protected|internal|indirect)\s+)*(typedef\s+)?enum\s+(class\s+)?(?<n>\w+)'
+
+[[symbol]]
+kind = "interface"
+pattern = '^\s*((public|private|protected|internal|fileprivate|partial)\s+)*(interface|protocol)\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "class"
+pattern = '^\s*((public|private|protected|internal|fileprivate|open|abstract|final|sealed|static|partial)\s+)*(class|record)\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "module"
+pattern = '^\s*(namespace|module)\s+(?<n>\w+)'

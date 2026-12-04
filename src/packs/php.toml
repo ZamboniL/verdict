@@ -30,6 +30,9 @@ config = [
 # Function names too common to search callers of by name.
 common_names = ["__construct", "__destruct", "__get", "__set", "__call", "__invoke", "__toString", "boot", "register", "up", "down", "toArray", "authorize", "rules"]
 
+# Words of the language, offered last when picking an identifier to look up.
+keywords = ["function", "fn", "echo", "use", "namespace", "array", "foreach", "extends", "implements", "parent", "abstract", "final", "readonly", "match", "instanceof"]
+
 [roles]
 # After a comment marker: what reads as code rather than prose.
 code_like = [
@@ -114,3 +117,26 @@ pattern = [
 file = "composer.json"
 format = "json"
 dependencies = ["require", "require-dev"]
+
+# Definitions other than functions, for quick-open's @symbol and peek: `kind` is
+# struct, enum, trait, interface, class, type, const, module or macro, and the
+# pattern captures the name as `n`.
+[[symbol]]
+kind = "class"
+pattern = '^\s*((abstract|final|readonly)\s+)*class\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "interface"
+pattern = '^\s*interface\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "trait"
+pattern = '^\s*trait\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "enum"
+pattern = '^\s*enum\s+(?<n>\w+)'
+
+[[symbol]]
+kind = "const"
+pattern = '^\s*((public|protected|private|final)\s+)*const\s+(?<n>\w+)'
