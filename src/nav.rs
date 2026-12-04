@@ -295,69 +295,36 @@ fn hunk_header_context(header: &str) -> Option<&str> {
     (!ctx.is_empty()).then_some(ctx)
 }
 
-/// Case-insensitive subsequence fuzzy match. Returns `(score, matched_char_indices)`.
-/// Higher score = better match.
+/// Case-insensitive subsequence fuzzy match powered by `nucleo-matcher`.
+/// Returns `(score, matched_char_indices)`. Higher score = better match.
 pub fn fuzzy_score(haystack: &str, needle: &str) -> Option<(i32, Vec<usize>)> {
     let needle = needle.trim();
     if needle.is_empty() {
         return Some((0, Vec::new()));
     }
-    let h_chars: Vec<char> = haystack.chars().collect();
-    let n_chars: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
-    if n_chars.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let mut positions = Vec::with_capacity(n_chars.len());
-    let mut ni = 0;
-    let mut score: i32 = 0;
-    let mut prev_match: Option<usize> = None;
+    let mut matcher = nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
+    let mut hay_buf = Vec::new();
+    let mut pat_buf = Vec::new();
+    let mut indices = Vec::new();
+    let pat = nucleo_matcher::Utf32Str::new(needle, &mut pat_buf);
+    fuzzy_match_with(&mut matcher, &mut hay_buf, &mut indices, haystack, pat)
+}
 
-    for (hi, &hc) in h_chars.iter().enumerate() {
-        let lc = hc.to_lowercase().next().unwrap_or(hc);
-        if lc == n_chars[ni] {
-            positions.push(hi);
-            // Base match bonus.
-            score += 10;
-            // Consecutive match bonus.
-            if prev_match == Some(hi.saturating_sub(1)) && hi > 0 {
-                score += 15;
-            }
-            // Start of string or word/path boundary bonus.
-            if hi == 0 {
-                score += 20;
-            } else {
-                let prev = h_chars[hi - 1];
-                if matches!(prev, '/' | '\\' | '_' | '-' | '.' | ':' | ' ') {
-                    score += 16;
-                } else if prev.is_lowercase() && hc.is_uppercase() {
-                    score += 12;
-                }
-            }
-            // Exact case match slight bonus.
-            if hc == needle.chars().nth(ni).unwrap_or(hc) {
-                score += 2;
-            }
-            prev_match = Some(hi);
-            ni += 1;
-            if ni == n_chars.len() {
-                break;
-            }
-        }
-    }
-    if ni != n_chars.len() {
-        return None;
-    }
-    // Prefer shorter targets and tighter spans.
-    let span = positions.last().copied().unwrap_or(0) - positions.first().copied().unwrap_or(0);
-    score -= (span as i32).min(60);
-    score -= (h_chars.len() as i32 / 4).min(30);
-    // Bonus if the match is in the filename (after last `/`).
-    if let Some(slash) = h_chars.iter().rposition(|&c| c == '/' || c == '\\')
-        && positions.first().is_some_and(|&p| p > slash)
-    {
-        score += 18;
-    }
-    Some((score, positions))
+fn fuzzy_match_with(
+    matcher: &mut nucleo_matcher::Matcher,
+    hay_buf: &mut Vec<char>,
+    indices: &mut Vec<u32>,
+    haystack: &str,
+    pat: nucleo_matcher::Utf32Str<'_>,
+) -> Option<(i32, Vec<usize>)> {
+    hay_buf.clear();
+    indices.clear();
+    let hay = nucleo_matcher::Utf32Str::new(haystack, hay_buf);
+    let score = matcher.fuzzy_indices(hay, pat, indices)?;
+    Some((
+        i32::from(score),
+        indices.iter().map(|&i| i as usize).collect(),
+    ))
 }
 
 /// Filter and rank `items` for a Quick-Open query.
@@ -373,12 +340,30 @@ pub fn filter_quick_items<'a>(
     } else {
         (false, trimmed)
     };
+    if query.is_empty() {
+        return items
+            .iter()
+            .filter(|item| symbols_only == item.is_symbol())
+            .map(|item| (item, Vec::new()))
+            .collect();
+    }
+    let mut matcher = nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
+    let mut hay_buf = Vec::new();
+    let mut pat_buf = Vec::new();
+    let mut indices = Vec::new();
+    let pat = nucleo_matcher::Utf32Str::new(query, &mut pat_buf);
     let mut scored: Vec<(i32, usize, &QuickItem, Vec<usize>)> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
         if symbols_only != item.is_symbol() {
             continue;
         }
-        if let Some((score, pos)) = fuzzy_score(item.match_text(), query) {
+        if let Some((score, pos)) = fuzzy_match_with(
+            &mut matcher,
+            &mut hay_buf,
+            &mut indices,
+            item.match_text(),
+            pat,
+        ) {
             scored.push((score, idx, item, pos));
         }
     }
@@ -751,9 +736,26 @@ impl PeekPicker {
 
     /// The candidates the query matches, in their order, with the matched characters.
     pub fn matches(&self) -> Vec<(&str, Vec<usize>)> {
+        let q = self.query.trim();
+        if q.is_empty() {
+            return self
+                .candidates
+                .iter()
+                .map(|c| (c.as_str(), Vec::new()))
+                .collect();
+        }
+        let mut matcher =
+            nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
+        let mut hay_buf = Vec::new();
+        let mut pat_buf = Vec::new();
+        let mut indices = Vec::new();
+        let pat = nucleo_matcher::Utf32Str::new(q, &mut pat_buf);
         self.candidates
             .iter()
-            .filter_map(|c| fuzzy_score(c, &self.query).map(|(_, pos)| (c.as_str(), pos)))
+            .filter_map(|c| {
+                fuzzy_match_with(&mut matcher, &mut hay_buf, &mut indices, c, pat)
+                    .map(|(_, pos)| (c.as_str(), pos))
+            })
             .collect()
     }
 
@@ -1308,6 +1310,9 @@ mod tests {
         let (s1, _) = fuzzy_score("src/ui/gui/code.rs", "code").unwrap();
         let (s2, _) = fuzzy_score("src/commands/setup_old_data_extra.rs", "code").unwrap();
         assert!(s1 > s2, "expected {s1} > {s2}");
+        // Optimal DP picks the contiguous filename match over earlier scattered letters.
+        let (_, pos) = fuzzy_score("src/config/code.rs", "code").unwrap();
+        assert_eq!(pos, [11, 12, 13, 14]);
         assert!(fuzzy_score("src/main.rs", "zzz").is_none());
     }
 

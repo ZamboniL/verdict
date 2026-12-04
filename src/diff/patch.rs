@@ -41,26 +41,23 @@ struct PHunk {
     lines: Vec<(char, String)>,
 }
 
-/// Remove terminal colors (`git diff` piped to a pager is colored).
+/// Remove terminal escape sequences (`git diff` piped to a pager is colored,
+/// and tools like `delta` may emit OSC 8 hyperlinks).
 pub fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut it = s.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '\u{1b}' {
-            if it.peek() == Some(&'[') {
-                it.next();
-                // Parameters, then one final byte in @..~.
-                for d in it.by_ref() {
-                    if ('@'..='~').contains(&d) {
-                        break;
-                    }
-                }
-            } else {
-                it.next();
-            }
-            continue;
+    struct Strip<'a>(&'a mut String);
+    impl anstyle_parse::Perform for Strip<'_> {
+        fn print(&mut self, c: char) {
+            self.0.push(c);
         }
-        out.push(c);
+        fn execute(&mut self, byte: u8) {
+            self.0.push(byte as char);
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut parser = anstyle_parse::Parser::<anstyle_parse::DefaultCharAccumulator>::new();
+    let mut sink = Strip(&mut out);
+    for b in s.bytes() {
+        parser.advance(&mut sink, b);
     }
     out
 }
@@ -1100,5 +1097,13 @@ new mode 100755
         let files = files_from_patch(p, None).unwrap();
         let headers: Vec<&str> = files[0].hunks.iter().map(|h| h.header.as_str()).collect();
         assert_eq!(headers, [crate::diff::MODE_CHANGED]);
+    }
+
+    #[test]
+    fn strip_ansi_removes_csi_and_osc_sequences() {
+        let colored = "\x1b[32m+hello\x1b[0m\t\x1b]8;;https://example.com\x07link\x1b]8;;\x07\n";
+        assert_eq!(strip_ansi(colored), "+hello\tlink\n");
+        let st_osc = "\x1b]8;;file:///a.rs\x1b\\a.rs\x1b]8;;\x1b\\";
+        assert_eq!(strip_ansi(st_osc), "a.rs");
     }
 }

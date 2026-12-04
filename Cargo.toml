@@ -10,6 +10,8 @@ keywords = ["code-review", "git", "diff", "ai", "claude"]
 categories = ["development-tools", "command-line-utilities"]
 
 [dependencies]
+# Already built by clap; strips ANSI/OSC escape sequences from paged diffs.
+anstyle-parse = "1.0"
 clap = { version = "4.6", features = ["derive", "env"] }
 clap_complete = "4.6"
 crossterm = { version = "0.29", features = ["use-dev-tty"], optional = true }
@@ -19,6 +21,7 @@ giallo = { version = "0.6.0", default-features = false, features = ["dump"] }
 globset = { version = "0.4.22", default-features = false }
 # Already built by eframe; bounds the shaped-line galley cache.
 lru = { version = "0.18", optional = true }
+nucleo-matcher = "0.3.1"
 plist = "1.10.4"
 # Already built by eframe; used to save scripted screenshots.
 png = { version = "0.18", optional = true }
@@ -29,6 +32,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 similar = "3.2.1"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+tempfile = "3.27.0"
 toml = "1.2.3"
 # Already built by eframe; edits config.toml in place for `verdict configure`.
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }

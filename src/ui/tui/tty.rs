@@ -119,16 +119,17 @@ pub(super) fn install_panic_hook() {
 /// Edit `text` in $VISUAL / $EDITOR (default vi, or notepad on Windows). An error if
 /// the editor failed.
 pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String, String> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
     let ext = if ext.is_empty() { "txt" } else { ext };
-    let path = std::env::temp_dir().join(format!(
-        "verdict-{}-{}.{ext}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
+    let mut tmp = tempfile::Builder::new()
+        .prefix("verdict-")
+        .suffix(&format!(".{ext}"))
+        .tempfile()
+        .map_err(|e| format!("temp file: {e}"))?;
+    std::io::Write::write_all(&mut tmp, text.as_bytes())
+        .map_err(|e| format!("{}: {e}", tmp.path().display()))?;
+    // Close the handle before launching the editor (Windows editors can't overwrite open handles).
+    let path = tmp.into_temp_path();
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
-    std::fs::write(&path, text).map_err(fail)?;
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
@@ -144,7 +145,6 @@ pub(super) fn run_editor(tty: &mut Tty, text: &str, ext: &str) -> Result<String,
     })();
     let _ = tty.enter();
     let out = std::fs::read_to_string(&path);
-    let _ = std::fs::remove_file(&path);
     match status {
         Ok(s) if s.success() => out.map_err(fail),
         Ok(s) => Err(format!("{editor} exited with {s}")),

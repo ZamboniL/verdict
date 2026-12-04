@@ -708,7 +708,7 @@ pub fn filter_palette(query: &str, is_gui: bool) -> Vec<(&'static PaletteEntry, 
     let q = query.trim();
     let q_lower = q.to_ascii_lowercase();
     let q_chars = q_lower.chars().count();
-    let mut scored: Vec<(i32, usize, &'static PaletteEntry, Vec<usize>)> = Vec::new();
+    let mut scored: Vec<(u8, i32, usize, &'static PaletteEntry, Vec<usize>)> = Vec::new();
     for (idx, e) in PALETTE.iter().enumerate() {
         if is_gui && e.on == Where::Tui {
             continue;
@@ -717,7 +717,7 @@ pub fn filter_palette(query: &str, is_gui: bool) -> Vec<(&'static PaletteEntry, 
             continue;
         }
         if q.is_empty() {
-            scored.push((0, idx, e, Vec::new()));
+            scored.push((0, 0, idx, e, Vec::new()));
             continue;
         }
         // 1. Contiguous substring match in title (highest priority).
@@ -737,22 +737,29 @@ pub fn filter_palette(query: &str, is_gui: bool) -> Vec<(&'static PaletteEntry, 
             if char_start == 0 {
                 score += 20;
             }
-            scored.push((score, idx, e, pos));
+            scored.push((2, score, idx, e, pos));
             continue;
         }
         // 2. Fuzzy subsequence match in title.
         if let Some((score, pos)) = crate::nav::fuzzy_score(e.title, q) {
-            scored.push((score + 20, idx, e, pos));
+            scored.push((1, score, idx, e, pos));
             continue;
         }
         // 3. Fallback: match "Category: Title Shortcut".
         let full = format!("{}: {} {}", e.category, e.title, e.shortcut);
         if let Some((score, _)) = crate::nav::fuzzy_score(&full, q) {
-            scored.push((score, idx, e, Vec::new()));
+            scored.push((0, score, idx, e, Vec::new()));
         }
     }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    scored.into_iter().map(|(_, _, e, pos)| (e, pos)).collect()
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    scored
+        .into_iter()
+        .map(|(_, _, _, e, pos)| (e, pos))
+        .collect()
 }
 
 #[cfg(test)]

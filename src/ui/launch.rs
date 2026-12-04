@@ -21,13 +21,11 @@ pub(super) fn elsewhere(
         return None;
     }
     let exe = std::env::current_exe().ok()?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("verdict-{}-{nanos}", std::process::id()));
-    let r = child_review(repo, review, cfg, in_tmux, &exe, &dir);
-    let _ = std::fs::remove_dir_all(&dir);
-    Some(r)
+    let dir = match tempfile::Builder::new().prefix("verdict-").tempdir() {
+        Ok(d) => d,
+        Err(e) => return Some(Err(format!("temp dir: {e}"))),
+    };
+    Some(child_review(repo, review, cfg, in_tmux, &exe, dir.path()))
 }
 
 fn child_review(

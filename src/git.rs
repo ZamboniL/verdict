@@ -651,27 +651,24 @@ pub fn hash_objects(repo: &Path, contents: &[&[u8]]) -> Result<Vec<String>> {
     let Some(git) = git_dir(repo) else {
         return Err(Error::Invalid("no git directory".into()));
     };
-    let dir = git
-        .join("verdict")
-        .join(format!("blobs-{}", std::process::id()));
+    let parent = git.join("verdict");
+    std::fs::create_dir_all(&parent)
+        .map_err(|e| Error::Invalid(format!("{}: {e}", parent.display())))?;
+    let dir = tempfile::Builder::new()
+        .prefix("blobs-")
+        .tempdir_in(&parent)
+        .map_err(|e| Error::Invalid(format!("{}: {e}", parent.display())))?;
     // `--stdin-paths` takes one path per line and unquotes a leading '"'.
     let usable = dir
+        .path()
         .to_str()
         .is_some_and(|d| !d.contains(['\n', '\r']) && !d.starts_with('"'));
     if !usable {
         return contents.iter().map(|c| hash_object(repo, c)).collect();
     }
-    struct Cleanup<'a>(&'a Path);
-    impl Drop for Cleanup<'_> {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(self.0);
-        }
-    }
-    std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
-    let _cleanup = Cleanup(&dir);
     let mut input = String::new();
     for (i, c) in contents.iter().enumerate() {
-        let p = dir.join(i.to_string());
+        let p = dir.path().join(i.to_string());
         std::fs::write(&p, c).map_err(|e| Error::Invalid(format!("{}: {e}", p.display())))?;
         input.push_str(p.to_str().expect("checked above"));
         input.push('\n');
@@ -737,26 +734,16 @@ pub fn hash_files_both(repo: &Path, paths: &[&str]) -> Result<(Vec<String>, Vec<
 /// files are added to a temporary copy of git's index, removed afterwards: git's
 /// own index isn't touched. The blobs are written to the object database.
 fn add_to_index_copy(repo: &Path, paths: &[&str]) -> Result<Vec<String>> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
     let Some(git) = git_dir(repo) else {
         return Err(Error::Invalid("no git directory".into()));
     };
     let dir = git.join("verdict");
     std::fs::create_dir_all(&dir).map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
-    let copy = dir.join(format!(
-        "index-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    struct Cleanup(PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-            let _ = std::fs::remove_file(self.0.with_extension("lock"));
-        }
-    }
-    let _cleanup = Cleanup(copy.clone());
+    let tmp = tempfile::Builder::new()
+        .prefix("index-")
+        .tempdir_in(&dir)
+        .map_err(|e| Error::Invalid(format!("{}: {e}", dir.display())))?;
+    let copy = tmp.path().join("index");
     let out = run(repo, &["rev-parse", "--git-path", "index"])?;
     let index = repo.join(String::from_utf8_lossy(&out).trim());
     // Without an index yet, `git add` starts an empty one.
