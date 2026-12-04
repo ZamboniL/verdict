@@ -608,8 +608,15 @@ fn paint_code_row(
     if let Some(ident) = c.highlight_ident {
         paint_ident_occurrences(p, origin, &galley, ident, pal);
     }
-    if let Some(q) = c.search_query {
-        paint_search_matches(p, origin, &galley, q, c.active_match == Some(at.li), pal);
+    if let Some(search) = c.search {
+        paint_search_matches(
+            p,
+            origin,
+            &galley,
+            search,
+            c.active_match == Some(at.li),
+            pal,
+        );
     }
     if let Some(sel) = sel {
         paint_row_selection(p, origin, &galley, at.row, sel, pal);
@@ -1786,19 +1793,16 @@ fn paint_ident_occurrences(
     }
 }
 
-/// Paint amber highlights over every case-insensitive match of `query` in `galley`.
+/// Paint amber highlights over every match of `search` in `galley`.
 fn paint_search_matches(
     p: &egui::Painter,
     text_origin: egui::Pos2,
     galley: &egui::Galley,
-    query: &str,
+    search: &crate::search::CompiledSearch,
     is_active_line: bool,
     pal: &Palette,
 ) {
-    if query.is_empty() {
-        return;
-    }
-    let ranges = find_char_matches(galley.text(), query);
+    let ranges = search.find_char_ranges(galley.text());
     if ranges.is_empty() {
         return;
     }
@@ -1842,33 +1846,15 @@ fn paint_search_matches(
     }
 }
 
-/// Compile a literal case-insensitive regex for the search query.
-pub(super) fn search_regex(query: &str) -> Option<regex::Regex> {
-    if query.is_empty() {
-        return None;
-    }
-    regex::RegexBuilder::new(&regex::escape(query))
-        .case_insensitive(true)
-        .build()
-        .ok()
-}
-
 /// Non-overlapping case-insensitive character index ranges of `query` in `haystack`.
+#[cfg(test)]
 pub(super) fn find_char_matches(haystack: &str, query: &str) -> Vec<(usize, usize)> {
-    let Some(re) = search_regex(query) else {
+    let Ok(Some(re)) =
+        crate::search::CompiledSearch::compile(query, crate::search::SearchOpts::default())
+    else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    let mut byte_pos = 0;
-    let mut char_pos = 0;
-    for m in re.find_iter(haystack) {
-        char_pos += haystack[byte_pos..m.start()].chars().count();
-        let start = char_pos;
-        char_pos += haystack[m.start()..m.end()].chars().count();
-        byte_pos = m.end();
-        out.push((start, char_pos));
-    }
-    out
+    re.find_char_ranges(haystack)
 }
 
 /// Paint the selection highlight for one row's galley (handling both single-line

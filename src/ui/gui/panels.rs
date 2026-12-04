@@ -662,29 +662,118 @@ impl App {
             });
     }
 
-    /// Quiet left file rail with 2-line file rows and bottom triage actions.
+    /// Quiet left file rail with flat/tree view, quick filters, and bottom triage actions.
     pub(super) fn file_list(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         let c = self.r.counts();
         let decided = c.total - c.pending;
+        let visible_files = self
+            .rail_filter
+            .filter_files(&self.r.files, &self.r.insight);
+        let filtered = self.rail_filter.is_active();
 
-        // Top heading
+        // Top heading: Files count + Tree toggle + decided/total
         ui.horizontal(|ui| {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
+            let title = if filtered {
+                format!("Files ({}/{})", visible_files.len(), self.r.files.len())
+            } else {
+                format!("Files ({})", self.r.files.len())
+            };
             ui.label(
-                RichText::new(format!("Files ({})", self.r.files.len()))
+                RichText::new(title)
                     .font(sans_semibold(11.5))
                     .color(pal.muted),
             );
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(6.0);
+                ui.add_space(4.0);
+                if toggle_button(ui, "Tree", None, self.tree_view, true, pal)
+                    .on_hover_text("Toggle flat list / collapsible directory tree  (T)")
+                    .clicked()
+                {
+                    self.tree_view = !self.tree_view;
+                }
                 ui.label(
                     RichText::new(format!("{decided}/{}", c.total))
-                        .font(mono_light(11.0))
+                        .font(mono_light(10.5))
                         .color(pal.faint),
                 );
             });
         });
+        ui.add_space(5.0);
+
+        // Quick filters: Undecided, Flagged, Clear
+        ui.horizontal(|ui| {
+            ui.add_space(2.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if toggle_button(
+                ui,
+                "Undecided",
+                None,
+                self.rail_filter.undecided_only,
+                true,
+                pal,
+            )
+            .on_hover_text("Show only files with pending hunks  (U)")
+            .clicked()
+            {
+                self.rail_filter.undecided_only = !self.rail_filter.undecided_only;
+            }
+            if toggle_button(
+                ui,
+                "Flagged",
+                None,
+                self.rail_filter.flagged_only,
+                true,
+                pal,
+            )
+            .on_hover_text("Show only files with risk flags  (F)")
+            .clicked()
+            {
+                self.rail_filter.flagged_only = !self.rail_filter.flagged_only;
+            }
+            if filtered {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(4.0);
+                    if text_link(ui, "Clear", pal.faint, pal.text)
+                        .on_hover_text("Clear all file rail filters")
+                        .clicked()
+                    {
+                        self.rail_filter.clear();
+                    }
+                });
+            }
+        });
+        ui.add_space(4.0);
+
+        // Path / glob filter input
+        let filter_id = egui::Id::unique("rail_path_filter");
+        let filter_resp = ui.add(
+            egui::TextEdit::singleline(&mut self.rail_filter.path_query)
+                .id(filter_id)
+                .hint_text("Filter path or glob (e.g. *.rs)…")
+                .desired_width(ui.available_width())
+                .font(mono_light(11.0)),
+        );
+        if std::mem::take(&mut self.focus_rail_filter) {
+            filter_resp.request_focus();
+        }
+        if filter_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if !self.rail_filter.path_query.is_empty() {
+                self.rail_filter.path_query.clear();
+            } else {
+                filter_resp.surrender_focus();
+            }
+        }
         ui.add_space(6.0);
+
+        let rows = crate::rail::build_rail_rows(
+            &self.r.files,
+            &self.r.insight,
+            &self.r.collapsed,
+            &visible_files,
+            self.tree_view,
+            &self.collapsed_dirs,
+        );
 
         // Reserve bottom space for rail actions
         let noise = self.r.noise_files();
@@ -692,40 +781,250 @@ impl App {
         let list_h = (ui.available_height() - bottom_h).max(80.0);
 
         let mut jump = None;
+        let mut toggle_dir: Option<String> = None;
+        let mut fold_dir: Option<(String, Vec<usize>)> = None;
+        let mut approve_dir: Option<(String, Vec<usize>)> = None;
+        let tree_mode = self.tree_view;
+
         egui::ScrollArea::vertical()
             .id_salt("file_rail_scroll")
             .max_height(list_h)
             .auto_shrink(false)
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                let cur_file = self.r.cur_file();
-                for (fi, f) in self.r.files.iter().enumerate() {
-                    let (rect, resp) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
-                    if resp.clicked() {
-                        jump = Some(fi);
-                    }
-                    if !ui.is_rect_visible(rect) {
-                        continue;
-                    }
-                    let hover = match &f.old_path {
-                        Some(from) => format!("{}\nrenamed from {from}", f.path),
-                        None => f.path.clone(),
-                    };
-                    let resp = resp
-                        .on_hover_text(hover)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    file_row(
-                        ui.painter(),
-                        rect,
-                        f,
-                        (cur_file == Some(fi), resp.hovered()),
-                        self.r.insight.get(fi),
-                        pal,
+                ui.spacing_mut().item_spacing.y = if tree_mode { 2.0 } else { 3.0 };
+                if rows.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("No files match the current filter.")
+                            .font(sans_light(11.5))
+                            .color(pal.faint),
                     );
+                    return;
+                }
+                let cur_file = self.r.cur_file();
+                for row in &rows {
+                    match row {
+                        crate::rail::RailRow::Dir {
+                            path,
+                            label,
+                            depth,
+                            collapsed,
+                            file_indices,
+                            decided,
+                            total,
+                            has_reject,
+                            has_risk,
+                            all_folded,
+                        } => {
+                            let indent = (*depth as f32) * 12.0;
+                            let (rect, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 26.0),
+                                Sense::hover(),
+                            );
+                            if !ui.is_rect_visible(rect) {
+                                continue;
+                            }
+                            let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
+                            if hovered {
+                                ui.painter().rect_filled(rect, 5, pal.subtle);
+                            }
+
+                            // Folder action buttons on the right when hovered (fold & approve)
+                            let mut right_edge = rect.right() - 6.0;
+                            if hovered {
+                                let has_pending = *decided < *total;
+                                // Approve folder button
+                                if has_pending {
+                                    let btn = Rect::from_min_max(
+                                        pos2(right_edge - 20.0, rect.top() + 3.0),
+                                        pos2(right_edge, rect.bottom() - 3.0),
+                                    );
+                                    let bresp = ui
+                                        .interact(
+                                            btn,
+                                            ui.scope_id().with(("dir_approve", path)),
+                                            Sense::click(),
+                                        )
+                                        .on_hover_text(format!("Approve pending hunks in {path}/"))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if bresp.hovered() {
+                                        ui.painter().rect_filled(btn, 4, pal.green_bg);
+                                    }
+                                    ui.painter().text(
+                                        btn.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "✓",
+                                        mono_medium(11.0),
+                                        if bresp.hovered() {
+                                            pal.green
+                                        } else {
+                                            pal.muted
+                                        },
+                                    );
+                                    if bresp.clicked() {
+                                        approve_dir = Some((path.clone(), file_indices.clone()));
+                                    }
+                                    right_edge -= 22.0;
+                                }
+                                // Fold/unfold folder files button
+                                let btn = Rect::from_min_max(
+                                    pos2(right_edge - 20.0, rect.top() + 3.0),
+                                    pos2(right_edge, rect.bottom() - 3.0),
+                                );
+                                let bresp = ui
+                                    .interact(
+                                        btn,
+                                        ui.scope_id().with(("dir_fold", path)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_text(if *all_folded {
+                                        format!("Unfold all files in {path}/")
+                                    } else {
+                                        format!("Fold all files in {path}/")
+                                    })
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if bresp.hovered() {
+                                    ui.painter().rect_filled(btn, 4, pal.hover);
+                                }
+                                ui.painter().text(
+                                    btn.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    if *all_folded { "+" } else { "−" },
+                                    mono_medium(11.5),
+                                    if bresp.hovered() { pal.text } else { pal.muted },
+                                );
+                                if bresp.clicked() {
+                                    fold_dir = Some((path.clone(), file_indices.clone()));
+                                }
+                                right_edge -= 24.0;
+                            } else {
+                                // Show decided/total count on right when not hovering actions
+                                let prog = format!("{decided}/{total}");
+                                let prog_col = if *has_reject {
+                                    pal.red
+                                } else if *decided == *total && *total > 0 {
+                                    pal.green
+                                } else {
+                                    pal.faint
+                                };
+                                let g =
+                                    ui.painter()
+                                        .layout_no_wrap(prog, mono_light(10.0), prog_col);
+                                let w = g.size().x;
+                                ui.painter().galley(
+                                    pos2(right_edge - w, rect.center().y - g.size().y / 2.0),
+                                    g,
+                                    prog_col,
+                                );
+                                right_edge -= w + 6.0;
+                                if *has_risk {
+                                    let c = pos2(right_edge - 5.0, rect.center().y);
+                                    icons::paint(ui.painter(), c, Icon::Warning, pal.amber);
+                                    right_edge -= 14.0;
+                                }
+                            }
+
+                            // Clickable folder label area to collapse/expand tree node
+                            let main_rect = Rect::from_min_max(
+                                rect.min,
+                                pos2(right_edge.max(rect.left() + 16.0), rect.bottom()),
+                            );
+                            let main_resp = ui
+                                .interact(
+                                    main_rect,
+                                    ui.scope_id().with(("dir_toggle", path)),
+                                    Sense::click(),
+                                )
+                                .on_hover_text(format!(
+                                    "{path}/ ({} file{})\nClick to {}",
+                                    file_indices.len(),
+                                    if file_indices.len() == 1 { "" } else { "s" },
+                                    if *collapsed { "expand" } else { "collapse" }
+                                ))
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if main_resp.clicked() {
+                                toggle_dir = Some(path.clone());
+                            }
+
+                            let left_x = rect.left() + 6.0 + indent;
+                            let chev = if *collapsed { "▸" } else { "▾" };
+                            ui.painter().text(
+                                pos2(left_x + 4.0, rect.center().y),
+                                egui::Align2::CENTER_CENTER,
+                                chev,
+                                mono_light(10.5),
+                                pal.faint,
+                            );
+                            let name_x = left_x + 14.0;
+                            let room = (right_edge - name_x - 4.0).max(12.0);
+                            let dir_text = format!("{label}/");
+                            let dir_font = sans_medium(11.5);
+                            let fit = fit_end(
+                                &dir_text,
+                                room,
+                                text_width(ui.painter(), dir_font.clone()),
+                            );
+                            let g = ui.painter().layout_no_wrap(fit, dir_font, pal.muted);
+                            ui.painter().galley(
+                                pos2(name_x, rect.center().y - g.size().y / 2.0),
+                                g,
+                                pal.muted,
+                            );
+                        }
+                        crate::rail::RailRow::File { fi, depth } => {
+                            let fi = *fi;
+                            let f = &self.r.files[fi];
+                            let row_h = if tree_mode { 28.0 } else { 42.0 };
+                            let (rect, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), row_h),
+                                Sense::click(),
+                            );
+                            if resp.clicked() {
+                                jump = Some(fi);
+                            }
+                            if !ui.is_rect_visible(rect) {
+                                continue;
+                            }
+                            let hover = match &f.old_path {
+                                Some(from) => format!("{}\nrenamed from {from}", f.path),
+                                None => f.path.clone(),
+                            };
+                            let resp = resp
+                                .on_hover_text(hover)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let ins = self.r.insight.get(fi);
+                            let state = (cur_file == Some(fi), resp.hovered());
+                            if tree_mode {
+                                tree_file_row(ui.painter(), rect, f, *depth, state, ins, pal);
+                            } else {
+                                file_row(ui.painter(), rect, f, state, ins, pal);
+                            }
+                        }
+                    }
                 }
             });
 
+        if let Some(dir) = toggle_dir
+            && !self.collapsed_dirs.remove(&dir)
+        {
+            self.collapsed_dirs.insert(dir);
+        }
+        if let Some((path, indices)) = fold_dir {
+            let folded = self.r.toggle_fold_files(&indices);
+            self.notice = Some(format!(
+                "{} {} file(s) in {path}/.",
+                if folded { "Folded" } else { "Unfolded" },
+                indices.len()
+            ));
+        }
+        if let Some((path, indices)) = approve_dir {
+            let n = self.r.approve_files(&indices);
+            self.notice = Some(if n > 0 {
+                format!("Approved {n} pending hunk(s) in {path}/.")
+            } else {
+                format!("No pending hunks left in {path}/.")
+            });
+        }
         if let Some(fi) = jump {
             self.r.select_file(fi);
             self.tab = Tab::Review;
@@ -1123,6 +1422,55 @@ fn file_row(
         g_sub,
         pal.faint,
     );
+}
+
+/// Compact single-line file row indented under its parent directory in tree mode.
+fn tree_file_row(
+    p: &egui::Painter,
+    rect: Rect,
+    f: &FileDiff,
+    depth: usize,
+    (selected, hovered): (bool, bool),
+    insight: Option<&crate::risk::Insight>,
+    pal: &Palette,
+) {
+    let risk = insight.and_then(|i| i.max());
+    let noise = insight.is_some_and(|i| i.noise);
+    if selected {
+        p.rect_filled(rect, 5, pal.surface);
+        p.rect_stroke(
+            rect,
+            5,
+            Stroke::new(1.0, pal.border_soft),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered {
+        p.rect_filled(rect, 5, pal.subtle);
+    }
+
+    let left_x = rect.left() + 8.0 + (depth as f32) * 12.0;
+    let right = rect.right() - 8.0;
+    let cy = rect.center().y;
+
+    let mut pips_w = paint_pips(p, f, right, cy, pal);
+    if let Some(s) = risk {
+        let c = pos2(right - pips_w - 8.0, cy);
+        icons::paint(p, c, Icon::Warning, pal.severity_color(s));
+        pips_w += 18.0;
+    }
+
+    let (_, name) = split_path(&f.path);
+    let (name_col, name_font) = if noise {
+        (pal.faint, sans_light(12.0))
+    } else if selected {
+        (pal.text, sans_medium(12.0))
+    } else {
+        (pal.muted, FontId::proportional(12.0))
+    };
+    let name_room = (right - pips_w - 6.0 - left_x).max(16.0);
+    let name = fit_end(name, name_room, text_width(p, name_font.clone()));
+    let g_name = p.layout_no_wrap(name, name_font, name_col);
+    p.galley(pos2(left_x, cy - g_name.size().y / 2.0), g_name, name_col);
 }
 
 /// One pip per hunk in its decision's color, or "decided/total" when > 8.

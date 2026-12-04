@@ -48,8 +48,16 @@ impl App {
         }
         let rows = std::mem::take(&mut self.rows_cache);
         let h = area.height as usize;
+        let line_jump = self.scroll_to_line.take();
         if self.r.take_moved() {
             self.scroll_into_view(&rows, h);
+        }
+        if let Some((fi, hi, li)) = line_jump
+            && let Some(at) = rows.iter().position(|r| {
+                (r.fi, r.hi) == (fi, Some(hi)) && [r.lines().0, r.lines().1].contains(&Some(li))
+            })
+        {
+            self.scroll = top_for(&rows, at, h);
         }
         self.scroll = self.scroll.min(rows.len().saturating_sub(1));
         self.visible.clear();
@@ -415,20 +423,43 @@ impl App {
             Kind::Add => pal::ADD_EMPH,
             _ => pal::DEL_EMPH,
         };
-        // The highlighted identifier's occurrences, cut out the same way as the
-        // changed words.
+        // The highlighted identifier's occurrences and the search's matches, cut out
+        // the same way as the changed words. A search match is drawn over the rest.
         let occurrences = c
             .ident
             .map(|ident| crate::nav::find_occurrences(&l.text, ident))
             .unwrap_or_default();
+        let search_ranges = if self.search_active {
+            self.search
+                .compiled
+                .as_ref()
+                .map(|c| c.find_byte_ranges(&l.text))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let emphasized = diff::cut_emph(raw, &l.emph)
             .into_iter()
             .map(|(text, st, inside)| (text, if inside { st.bg(emph) } else { st }));
-        let segs = diff::cut_emph(emphasized, &occurrences)
+        let marked =
+            diff::cut_emph(emphasized, &occurrences)
+                .into_iter()
+                .map(|(text, st, ident)| {
+                    let st = if ident {
+                        st.bg(pal::IDENT).add_modifier(Modifier::UNDERLINED)
+                    } else {
+                        st
+                    };
+                    (text, st)
+                });
+        let segs = diff::cut_emph(marked, &search_ranges)
             .into_iter()
-            .map(|(text, st, ident)| {
-                let st = if ident {
-                    st.bg(pal::IDENT).add_modifier(Modifier::UNDERLINED)
+            .map(|(text, st, hit)| {
+                let st = if hit {
+                    Style::new()
+                        .fg(Color::Black)
+                        .bg(pal::AMBER)
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     st
                 };

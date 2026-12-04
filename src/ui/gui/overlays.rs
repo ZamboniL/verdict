@@ -21,6 +21,15 @@ pub(super) struct QuickOpenState {
     pub items: Vec<QuickItem>,
 }
 
+/// State for the `Ctrl+Shift+P` searchable Command Palette.
+#[derive(Default)]
+pub(super) struct CommandPaletteState {
+    pub open: bool,
+    pub query: String,
+    pub focus_input: bool,
+    pub selected: usize,
+}
+
 /// The Peek Definition & Find References popup, when it's open.
 #[derive(Default)]
 pub(super) struct PeekState {
@@ -33,11 +42,230 @@ impl App {
     /// Open the Quick-Open (`Ctrl+P`) palette, indexing the current diff's files and symbols.
     pub(super) fn open_quick_open(&mut self) {
         self.peek.popup = None;
+        self.cmd_palette.open = false;
         self.quick_open.items = nav::collect_quick_items(&self.r.files);
         self.quick_open.query.clear();
         self.quick_open.selected = 0;
         self.quick_open.focus_input = true;
         self.quick_open.open = true;
+    }
+
+    /// Open the Command Palette (`Ctrl+Shift+P`).
+    pub(super) fn open_command_palette(&mut self) {
+        self.peek.popup = None;
+        self.quick_open.open = false;
+        self.cmd_palette.query.clear();
+        self.cmd_palette.selected = 0;
+        self.cmd_palette.focus_input = true;
+        self.cmd_palette.open = true;
+    }
+
+    /// Render the Command Palette (`Ctrl+Shift+P`) floating modal when open.
+    pub(super) fn command_palette_overlay(&mut self, ctx: &egui::Context, pal: &Palette) {
+        if !self.cmd_palette.open {
+            return;
+        }
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("cmd_palette_scrim"))
+            .order(Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let resp = ui.allocate_response(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(screen, 0, Color32::from_black_alpha(110));
+                if resp.clicked() {
+                    self.cmd_palette.open = false;
+                }
+            });
+        if !self.cmd_palette.open {
+            return;
+        }
+
+        let w = (screen.width() - 64.0).clamp(380.0, 640.0);
+        let x = screen.center().x - w / 2.0;
+        let y = (screen.top() + 72.0).min(screen.bottom() - 260.0).max(24.0);
+
+        let (up, down, enter, esc) = ctx.input(|i| {
+            let up = i.key_pressed(Key::ArrowUp) || (i.modifiers.ctrl && i.key_pressed(Key::P));
+            let down = i.key_pressed(Key::ArrowDown) || (i.modifiers.ctrl && i.key_pressed(Key::N));
+            let enter = i.key_pressed(Key::Enter);
+            let esc = i.key_pressed(Key::Escape);
+            (up, down, enter, esc)
+        });
+        if esc {
+            self.cmd_palette.open = false;
+            return;
+        }
+
+        let filtered = crate::ui::keys::filter_palette(&self.cmd_palette.query, true);
+        let count = filtered.len();
+        let mut run_cmd: Option<crate::ui::keys::Command> = None;
+        let mut close = false;
+
+        if count == 0 {
+            self.cmd_palette.selected = 0;
+        } else {
+            if self.cmd_palette.selected >= count {
+                self.cmd_palette.selected = count - 1;
+            }
+            if up {
+                self.cmd_palette.selected = if self.cmd_palette.selected == 0 {
+                    count - 1
+                } else {
+                    self.cmd_palette.selected - 1
+                };
+            }
+            if down {
+                self.cmd_palette.selected = (self.cmd_palette.selected + 1) % count;
+            }
+            if enter {
+                run_cmd = Some(filtered[self.cmd_palette.selected].0.command);
+                close = true;
+            }
+        }
+
+        egui::Area::new(egui::Id::unique("cmd_palette_modal"))
+            .order(Order::Foreground)
+            .fixed_pos(pos2(x, y))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 24.0);
+                        ui.spacing_mut().item_spacing.y = 8.0;
+
+                        let input_id = egui::Id::unique("cmd_palette_input");
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.cmd_palette.query)
+                                .id(input_id)
+                                .hint_text("Type a command…")
+                                .desired_width(f32::INFINITY)
+                                .font(FontId::monospace(13.0)),
+                        );
+                        if self.cmd_palette.focus_input {
+                            resp.request_focus();
+                            self.cmd_palette.focus_input = false;
+                        }
+                        if resp.changed() {
+                            self.cmd_palette.selected = 0;
+                        }
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Commands ({count})"))
+                                    .font(mono_light(11.0))
+                                    .color(pal.muted),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new("↑↓ move · Enter run · Esc close")
+                                        .font(mono_light(10.5))
+                                        .color(pal.faint),
+                                );
+                            });
+                        });
+
+                        ui.painter().hline(
+                            ui.available_rect_before_wrap().x_range(),
+                            ui.cursor().top(),
+                            Stroke::new(1.0, pal.border),
+                        );
+                        ui.add_space(2.0);
+
+                        let max_list_h = (screen.height() * 0.5).clamp(180.0, 420.0);
+                        let list_h = if filtered.is_empty() {
+                            40.0
+                        } else {
+                            (filtered.len() as f32 * 28.0).min(max_list_h)
+                        };
+                        egui::ScrollArea::vertical()
+                            .id_salt("cmd_palette_list")
+                            .min_scrolled_height(list_h)
+                            .max_height(list_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                if filtered.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new("No matching commands.")
+                                            .font(mono_light(12.0))
+                                            .color(pal.muted),
+                                    );
+                                    ui.add_space(8.0);
+                                    return;
+                                }
+                                for (idx, (entry, positions)) in filtered.iter().enumerate() {
+                                    let is_sel = idx == self.cmd_palette.selected;
+                                    let row_w = ui.available_width();
+                                    let (rect, row_resp) =
+                                        ui.allocate_exact_size(vec2(row_w, 26.0), Sense::click());
+                                    if is_sel {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            CornerRadius::same(4),
+                                            pal.hover,
+                                        );
+                                        if up || down {
+                                            row_resp.scroll_to_me(None);
+                                        }
+                                    } else if row_resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            CornerRadius::same(4),
+                                            pal.sidebar,
+                                        );
+                                    }
+
+                                    let mut rui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+                                            .layout(egui::Layout::left_to_right(Align::Center)),
+                                    );
+                                    rui.label(
+                                        RichText::new(format!("{:<9}", entry.category))
+                                            .font(mono_medium(10.5))
+                                            .color(pal.faint),
+                                    );
+                                    let job = highlighted_job(
+                                        entry.title,
+                                        positions,
+                                        FontId::proportional(12.5),
+                                        sans_semibold(12.5),
+                                        pal.text,
+                                        pal.blue,
+                                    );
+                                    rui.label(job);
+                                    if !entry.shortcut.is_empty() {
+                                        rui.with_layout(
+                                            egui::Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(entry.shortcut)
+                                                        .font(mono_light(11.0))
+                                                        .color(pal.muted),
+                                                );
+                                            },
+                                        );
+                                    }
+                                    if row_resp.clicked() {
+                                        run_cmd = Some(entry.command);
+                                        close = true;
+                                    }
+                                }
+                            });
+                    });
+            });
+
+        if close {
+            self.cmd_palette.open = false;
+        }
+        if let Some(cmd) = run_cmd {
+            self.run(cmd, ctx);
+        }
     }
 
     /// Render the Quick-Open (`Ctrl+P`) floating modal when open.
@@ -133,6 +361,15 @@ impl App {
                             self.quick_open.focus_input = false;
                         }
                         if resp.changed() {
+                            if let Some(rest) = self.quick_open.query.strip_prefix('>') {
+                                let q = rest.to_owned();
+                                self.quick_open.open = false;
+                                self.cmd_palette.open = true;
+                                self.cmd_palette.query = q;
+                                self.cmd_palette.selected = 0;
+                                self.cmd_palette.focus_input = true;
+                                return;
+                            }
                             self.quick_open.selected = 0;
                         }
 
@@ -308,6 +545,7 @@ impl App {
     /// Open the Peek Definition & Find References popup for `symbol`.
     pub(super) fn open_peek(&mut self, symbol: &str, tab: PeekTab) {
         self.quick_open.open = false;
+        self.cmd_palette.open = false;
         self.peek.popup = Some(Peek::search(&self.repo, &self.r, symbol.to_owned(), tab));
     }
 

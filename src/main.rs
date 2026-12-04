@@ -16,8 +16,10 @@ mod nav;
 mod notes;
 mod packs;
 mod plugins;
+mod rail;
 mod review;
 mod risk;
+mod search;
 mod session;
 mod store;
 #[cfg(test)]

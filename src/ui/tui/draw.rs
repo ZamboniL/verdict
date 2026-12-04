@@ -3,7 +3,7 @@
 //! and the help and agent-message boxes over the review.
 
 use super::theme::{fg, pal, severity_color, status_color, tone_color};
-use super::{App, Input, QuickOpen, State, Target, cells};
+use super::{App, CommandPalette, Input, QuickOpen, State, Target, cells};
 use crate::brief;
 use crate::diff::Decision;
 use crate::nav::{Peek, PeekHit, PeekPicker, PeekResult, PeekTab};
@@ -53,7 +53,9 @@ impl App {
             .saturating_add(10)
             .min(area.width / 3)
             .min(48);
-        if area.width >= 90 && self.r.files.len() > 1 {
+        if area.width >= 90
+            && (self.r.files.len() > 1 || self.rail_filter.is_active() || self.tree_view)
+        {
             let [list, main] =
                 Layout::horizontal([Constraint::Length(list_w), Constraint::Min(1)]).areas(mid);
             self.file_list(f, list);
@@ -61,6 +63,7 @@ impl App {
             self.diff_view(f, main);
         } else {
             self.list_area = Rect::default();
+            self.list_inner = Rect::default();
             self.diff_view(f, mid);
         }
         self.bottom_bar(f, bottom);
@@ -73,6 +76,9 @@ impl App {
         }
         if let State::QuickOpen(qo) = &self.state {
             quick_open_box(f, area, qo);
+        }
+        if let State::CommandPalette(cp) = &self.state {
+            command_palette_box(f, area, cp);
         }
         if let State::Peek(peek) = &self.state {
             peek_box(f, area, peek);
@@ -161,66 +167,189 @@ impl App {
             .border_style(fg(pal::SEL));
         let inner = block.inner(area);
         f.render_widget(block, area);
+        if inner.height == 0 {
+            self.list_inner = Rect::default();
+            return;
+        }
+        let [header_area, list_area] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+        self.list_inner = list_area;
+
+        let visible_files = self
+            .rail_filter
+            .filter_files(&self.r.files, &self.r.insight);
+        let rows = crate::rail::build_rail_rows(
+            &self.r.files,
+            &self.r.insight,
+            &self.r.collapsed,
+            &visible_files,
+            self.tree_view,
+            &self.collapsed_dirs,
+        );
+
+        // Header line: count, tree badge, and active filter badges
+        let mut hdr = vec![Span::styled(
+            if self.rail_filter.is_active() {
+                format!(" Files {}/{}", visible_files.len(), self.r.files.len())
+            } else {
+                format!(" Files ({})", self.r.files.len())
+            },
+            Style::new().fg(pal::TEXT).add_modifier(Modifier::BOLD),
+        )];
+        if self.tree_view {
+            hdr.push(Span::styled(" [Tree]", fg(pal::ACCENT)));
+        }
+        if self.rail_filter.undecided_only {
+            hdr.push(Span::styled(" [U]", fg(pal::AMBER)));
+        }
+        if self.rail_filter.flagged_only {
+            hdr.push(Span::styled(" [F]", fg(pal::RED)));
+        }
+        if !self.rail_filter.path_query.trim().is_empty() {
+            hdr.push(Span::styled(
+                format!(" [{}]", self.rail_filter.path_query.trim()),
+                fg(pal::TEAL),
+            ));
+        }
+        f.buffer_mut()
+            .set_style(header_area, Style::new().bg(pal::PANEL));
+        f.render_widget(Line::from(hdr), header_area);
+
         let cur = self.r.cur_file();
-        let h = inner.height as usize;
-        if let Some(c) = cur {
-            if c < self.list_top {
-                self.list_top = c;
-            } else if h > 0 && c >= self.list_top + h {
-                self.list_top = c + 1 - h;
+        let cur_row = cur.and_then(|c| {
+            rows.iter()
+                .position(|r| matches!(r, crate::rail::RailRow::File { fi, .. } if *fi == c))
+        });
+        let h = list_area.height as usize;
+        if let Some(cr) = cur_row {
+            if cr < self.list_top {
+                self.list_top = cr;
+            } else if h > 0 && cr >= self.list_top + h {
+                self.list_top = cr + 1 - h;
             }
         }
-        for (row, fi) in (self.list_top..self.r.files.len()).take(h).enumerate() {
-            let file = &self.r.files[fi];
-            let decided = file
-                .hunks
-                .iter()
-                .filter(|h| h.decision != Decision::Pending)
-                .count();
-            let total = file.hunks.len();
-            let prog_col = if file.hunks.iter().any(|h| h.decision == Decision::Reject) {
-                pal::RED
-            } else if decided == total {
-                pal::GREEN
-            } else {
-                pal::DIM
-            };
-            let prog = format!(" {decided}/{total}");
-            let room = (inner.width as usize).saturating_sub(4 + prog.chars().count());
-            let ins = self.r.insight.get(fi);
-            let (mark, mark_col) = match ins.and_then(|i| i.max()) {
-                Some(s) => ("!", severity_color(s)),
-                None => (" ", pal::DIM),
-            };
-            let path_col = if ins.is_some_and(|i| i.noise) {
-                pal::DIM
-            } else {
-                pal::TEXT
-            };
+        if self.list_top >= rows.len() {
+            self.list_top = 0;
+        }
+        if rows.is_empty() && h > 0 {
+            f.render_widget(
+                Line::from(Span::styled(" (no matching files)", fg(pal::DIM))),
+                list_area,
+            );
+            self.rail_rows = rows;
+            return;
+        }
+
+        for (row, entry) in rows.iter().skip(self.list_top).take(h).enumerate() {
             let rect = Rect {
-                y: inner.y.saturating_add(cells(row)),
+                y: list_area.y.saturating_add(cells(row)),
                 height: 1,
-                ..inner
+                ..list_area
             };
-            if cur == Some(fi) {
-                f.buffer_mut().set_style(rect, Style::new().bg(pal::SEL));
+            match entry {
+                crate::rail::RailRow::Dir {
+                    label,
+                    depth,
+                    collapsed,
+                    decided,
+                    total,
+                    has_reject,
+                    has_risk,
+                    ..
+                } => {
+                    let indent = "  ".repeat(*depth);
+                    let chev = if *collapsed { "▸ " } else { "▾ " };
+                    let prog = format!(" {decided}/{total}");
+                    let prog_col = if *has_reject {
+                        pal::RED
+                    } else if *decided == *total && *total > 0 {
+                        pal::GREEN
+                    } else {
+                        pal::DIM
+                    };
+                    let lead_w = indent.len() + 2 + usize::from(*has_risk) * 2;
+                    let room = (list_area.width as usize)
+                        .saturating_sub(lead_w + prog.chars().count() + 1);
+                    let mut spans = vec![Span::raw(indent)];
+                    if *has_risk {
+                        spans.push(Span::styled(
+                            "! ",
+                            fg(pal::AMBER).add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                    spans.push(Span::styled(chev, fg(pal::DIM)));
+                    spans.push(Span::styled(
+                        format!("{}/", truncate_left(label, room)),
+                        Style::new().fg(pal::ACCENT),
+                    ));
+                    f.render_widget(Line::from(spans), rect);
+                    f.render_widget(
+                        Line::from(Span::styled(prog, fg(prog_col))).right_aligned(),
+                        rect,
+                    );
+                }
+                crate::rail::RailRow::File { fi, depth } => {
+                    let fi = *fi;
+                    let file = &self.r.files[fi];
+                    let decided = file
+                        .hunks
+                        .iter()
+                        .filter(|h| h.decision != Decision::Pending)
+                        .count();
+                    let total = file.hunks.len();
+                    let prog_col = if file.hunks.iter().any(|h| h.decision == Decision::Reject) {
+                        pal::RED
+                    } else if decided == total {
+                        pal::GREEN
+                    } else {
+                        pal::DIM
+                    };
+                    let prog = format!(" {decided}/{total}");
+                    let ins = self.r.insight.get(fi);
+                    let (mark, mark_col) = match ins.and_then(|i| i.max()) {
+                        Some(s) => ("!", severity_color(s)),
+                        None => (" ", pal::DIM),
+                    };
+                    let path_col = if ins.is_some_and(|i| i.noise) {
+                        pal::DIM
+                    } else {
+                        pal::TEXT
+                    };
+                    if cur == Some(fi) {
+                        f.buffer_mut().set_style(rect, Style::new().bg(pal::SEL));
+                    }
+                    let indent = if self.tree_view {
+                        "  ".repeat(*depth)
+                    } else {
+                        String::new()
+                    };
+                    let display_name = if self.tree_view {
+                        file.path.rsplit('/').next().unwrap_or(&file.path)
+                    } else {
+                        &file.path
+                    };
+                    let room = (list_area.width as usize)
+                        .saturating_sub(4 + indent.len() + prog.chars().count());
+                    f.render_widget(
+                        Line::from(vec![
+                            Span::raw(indent),
+                            Span::styled(mark, fg(mark_col).add_modifier(Modifier::BOLD)),
+                            Span::styled(
+                                format!("{} ", file.status.letter()),
+                                fg(status_color(file.status)),
+                            ),
+                            Span::styled(truncate_left(display_name, room), fg(path_col)),
+                        ]),
+                        rect,
+                    );
+                    f.render_widget(
+                        Line::from(Span::styled(prog, fg(prog_col))).right_aligned(),
+                        rect,
+                    );
+                }
             }
-            f.render_widget(
-                Line::from(vec![
-                    Span::styled(mark, fg(mark_col).add_modifier(Modifier::BOLD)),
-                    Span::styled(
-                        format!("{} ", file.status.letter()),
-                        fg(status_color(file.status)),
-                    ),
-                    Span::styled(truncate_left(&file.path, room), fg(path_col)),
-                ]),
-                rect,
-            );
-            f.render_widget(
-                Line::from(Span::styled(prog, fg(prog_col))).right_aligned(),
-                rect,
-            );
         }
+        self.rail_rows = rows;
     }
 
     fn bottom_bar(&self, f: &mut Frame, area: Rect) {
@@ -242,6 +371,38 @@ impl App {
                     keys,
                 );
             }
+            State::Search => {
+                self.search_bar(f, status);
+                f.render_widget(
+                    hint(" Enter jump · ↑↓/Ctrl+N/P next/prev · Alt+C case · Alt+W word · Alt+R regex · Esc close"),
+                    keys,
+                );
+            }
+            State::FilterPath => {
+                let prompt = " Filter path/glob: ";
+                f.render_widget(
+                    Line::from(vec![
+                        Span::styled(
+                            prompt,
+                            Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(&self.rail_filter.path_query, fg(pal::TEXT)),
+                    ]),
+                    status,
+                );
+                f.set_cursor_position(Position {
+                    x: status
+                        .x
+                        .saturating_add(cells(prompt.width()))
+                        .saturating_add(cells(self.rail_filter.path_query.width()))
+                        .min(status.right().saturating_sub(1)),
+                    y: status.y,
+                });
+                f.render_widget(
+                    hint(" Enter apply · Esc clear · supports substrings and globs (e.g. *.rs, src/**)"),
+                    keys,
+                );
+            }
             State::ConfirmQuit => {
                 let what = if self.mode == Mode::Hook {
                     "let the agent finish"
@@ -258,6 +419,7 @@ impl App {
             | State::Help
             | State::Agent(_)
             | State::QuickOpen(_)
+            | State::CommandPalette(_)
             | State::Peek(_) => {
                 f.render_widget(self.status_line(), status);
                 f.render_widget(self.key_line(), keys);
@@ -329,10 +491,80 @@ impl App {
         format!(" Submit your review: {what}?{pending} (y/N)")
     }
 
-    /// A message, else the general message to the agent, else how to write one.
+    /// The in-diff search bar (`/` or `Ctrl+F`) with Aa / \b / .* mode badges and match count.
+    fn search_bar(&self, f: &mut Frame, area: Rect) {
+        let mut spans = vec![
+            Span::styled(
+                " / ",
+                Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(&self.search.query, fg(pal::TEXT)),
+        ];
+        f.render_widget(Line::from(spans.clone()), area);
+        f.set_cursor_position(Position {
+            x: area
+                .x
+                .saturating_add(3)
+                .saturating_add(cells(self.search.query.width()))
+                .min(area.right().saturating_sub(1)),
+            y: area.y,
+        });
+
+        let badge = |label: &'static str, on: bool| {
+            if on {
+                Span::styled(
+                    format!(" {label} "),
+                    Style::new().fg(Color::Black).bg(pal::ACCENT),
+                )
+            } else {
+                Span::styled(format!(" {label} "), fg(pal::DIM))
+            }
+        };
+        let mut right = vec![
+            badge("Aa", self.search.opts.case_sensitive),
+            Span::raw(" "),
+            badge("\\b", self.search.opts.whole_word),
+            Span::raw(" "),
+            badge(".*", self.search.opts.regex),
+            Span::raw("  "),
+        ];
+        if let Some(err) = &self.search.error {
+            right.push(Span::styled(format!("regex error: {err} "), fg(pal::RED)));
+        } else if !self.search.query.is_empty() {
+            if self.search.matches.is_empty() {
+                right.push(Span::styled("no matches ", fg(pal::RED)));
+            } else {
+                right.push(Span::styled(
+                    format!("{}/{} ", self.search.current + 1, self.search.matches.len()),
+                    fg(pal::ACCENT),
+                ));
+            }
+        }
+        spans.clear();
+        f.render_widget(Line::from(right).right_aligned(), area);
+    }
+
+    /// A message, else active search summary, else the general message to the agent.
     fn status_line(&self) -> Line<'static> {
         if let Some((msg, col)) = &self.flash {
             Line::from(Span::styled(format!(" {msg}"), fg(*col)))
+        } else if self.search_active && !self.search.query.is_empty() {
+            let count = if let Some(err) = &self.search.error {
+                format!("regex error: {err}")
+            } else if self.search.matches.is_empty() {
+                "no matches".into()
+            } else {
+                format!(
+                    "{}/{} (N next · / edit · Esc clear)",
+                    self.search.current + 1,
+                    self.search.matches.len()
+                )
+            };
+            Line::from(vec![
+                Span::styled(" Search: ", fg(pal::ACCENT)),
+                Span::styled(self.search.query.clone(), fg(pal::TEXT)),
+                Span::styled(format!("  · {count}"), fg(pal::DIM)),
+            ])
         } else if self.r.rules.iter().any(|r| !r.trim().is_empty()) {
             let rules: Vec<&str> = self
                 .r
@@ -362,7 +594,7 @@ impl App {
     fn key_line(&self) -> Line<'static> {
         let Some(l) = self.r.lines else {
             return hint(
-                " j/k move · Ctrl+P jump · d peek · e editor · a/r/c/w hunk · A/R/C file · x clear · v lines · f full · s split · t turn · ? help · S submit · q quit",
+                " j/k move · / find · Ctrl+P jump · Ctrl+Shift+P cmds · T tree · U/F/\\ filter · a/r/c/w hunk · ? help · S submit",
             );
         };
         let (a, b) = l.range();
@@ -530,6 +762,97 @@ fn help(f: &mut Frame, area: Rect) {
         ),
         rect,
     );
+}
+
+fn command_palette_box(f: &mut Frame, area: Rect, cp: &CommandPalette) {
+    let w = 74.min(area.width.saturating_sub(2)).max(24).min(area.width);
+    let h = 18
+        .min(area.height.saturating_sub(2))
+        .max(8)
+        .min(area.height);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 4,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(" Command Palette (↑↓ move · Enter run · Esc close) ")
+        .border_style(fg(pal::ACCENT))
+        .style(Style::new().bg(pal::PANEL));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    let [input_row, list_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    f.render_widget(
+        Line::from(vec![
+            Span::styled(
+                " > ",
+                Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(&cp.query, fg(pal::TEXT)),
+        ]),
+        input_row,
+    );
+    f.set_cursor_position(Position {
+        x: input_row
+            .x
+            .saturating_add(3)
+            .saturating_add(cells(cp.query.width()))
+            .min(input_row.right().saturating_sub(1)),
+        y: input_row.y,
+    });
+
+    let filtered = crate::ui::keys::filter_palette(&cp.query, false);
+    if filtered.is_empty() {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " No matching commands.",
+                fg(pal::DIM),
+            ))),
+            list_area,
+        );
+        return;
+    }
+    let visible_rows = list_area.height as usize;
+    let sel = cp.selected.min(filtered.len() - 1);
+    let start = sel.saturating_sub(visible_rows.saturating_sub(1));
+    for (row, (entry, _pos)) in filtered.iter().skip(start).take(visible_rows).enumerate() {
+        let idx = start + row;
+        let row_rect = Rect {
+            y: list_area.y.saturating_add(cells(row)),
+            height: 1,
+            ..list_area
+        };
+        if idx == sel {
+            f.buffer_mut()
+                .set_style(row_rect, Style::new().bg(pal::SEL));
+        }
+        let max_w = row_rect.width.saturating_sub(2) as usize;
+        let key_w = entry.shortcut.chars().count();
+        let cat = format!(" {:<9}", entry.category);
+        let title_room = max_w.saturating_sub(cat.len() + key_w + 2);
+        let title = truncate_left(entry.title, title_room);
+        f.render_widget(
+            Line::from(vec![
+                Span::styled(cat, fg(pal::DIM)),
+                Span::styled(title, fg(pal::TEXT)),
+            ]),
+            row_rect,
+        );
+        if !entry.shortcut.is_empty() {
+            f.render_widget(
+                Line::from(Span::styled(
+                    format!("{} ", entry.shortcut),
+                    fg(pal::ACCENT),
+                ))
+                .right_aligned(),
+                row_rect,
+            );
+        }
+    }
 }
 
 fn quick_open_box(f: &mut Frame, area: Rect, qo: &QuickOpen) {
@@ -855,12 +1178,20 @@ mod tests {
             quit: false,
             main_area: Rect::default(),
             list_area: Rect::default(),
+            list_inner: Rect::default(),
             visible: Vec::new(),
             list_top: 0,
             drafts,
             rows_cache: Vec::new(),
             rows_key: None,
             line_drag: None,
+            search: super::super::TuiSearch::default(),
+            search_active: false,
+            scroll_to_line: None,
+            tree_view: false,
+            collapsed_dirs: std::collections::HashSet::new(),
+            rail_filter: crate::rail::RailFilter::default(),
+            rail_rows: Vec::new(),
         };
         let mut term = Terminal::new(TestBackend::new(60, 1)).unwrap();
         term.draw(|f| app.text_box(f, Rect::new(0, 0, 60, 1), &inp))

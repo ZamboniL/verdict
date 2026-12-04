@@ -23,8 +23,8 @@ plist = "1.10.4"
 # Already built by eframe; used to save scripted screenshots.
 png = { version = "0.18", optional = true }
 ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm_0_29", "underline-color", "unstable-rendered-line-info"] }
-# Already built by giallo; case-insensitive diff search in the window.
-regex = { version = "1.13", optional = true }
+# Already built by giallo; diff search in both interfaces.
+regex = "1.13"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 similar = "3.2.1"
@@ -53,7 +53,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"], optional 
 [features]
 default = ["gui", "tui"]
 # The native egui window.
-gui = ["dep:eframe", "dep:winit", "dep:png", "dep:lru", "dep:regex", "dep:libloading"]
+gui = ["dep:eframe", "dep:winit", "dep:png", "dep:lru", "dep:libloading"]
 # The terminal interface.
 tui = ["dep:ratatui", "dep:crossterm", "dep:unicode-width", "dep:unicode-truncate", "dep:windows-sys"]
 

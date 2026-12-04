@@ -50,11 +50,12 @@ pub(super) enum ExpandDir {
     All,
 }
 
-/// In-diff search (`Ctrl+F`) state.
+/// In-diff search (`Ctrl+F` / `/`) state.
 #[derive(Default)]
 pub(super) struct SearchState {
     pub open: bool,
     pub query: String,
+    pub opts: crate::search::SearchOpts,
     pub focus_input: bool,
     pub current: usize,
     pub jump: bool,
@@ -161,7 +162,12 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 expanded_gaps: HashMap::new(),
                 search: SearchState::default(),
                 quick_open: overlays::QuickOpenState::default(),
+                cmd_palette: overlays::CommandPaletteState::default(),
                 peek: overlays::PeekState::default(),
+                tree_view: false,
+                collapsed_dirs: HashSet::new(),
+                rail_filter: crate::rail::RailFilter::default(),
+                focus_rail_filter: false,
                 ruler_scroll_y: None,
             }))
         }),
@@ -214,12 +220,22 @@ struct App {
     hscroll_cmd: Option<code::HScrollCmd>,
     /// Incrementally expanded unchanged lines per `(fi, gap_idx)`.
     expanded_gaps: HashMap<(usize, usize), ExpandedGap>,
-    /// In-diff search (`Ctrl+F`).
+    /// In-diff search (`Ctrl+F` / `/`).
     search: SearchState,
     /// Quick-open fuzzy file & `@symbol` jump (`Ctrl+P`).
     quick_open: overlays::QuickOpenState,
+    /// Searchable command palette (`Ctrl+Shift+P`).
+    cmd_palette: overlays::CommandPaletteState,
     /// Unified Peek Definition & Find References popup (`d` / `Ctrl+Click`).
     peek: overlays::PeekState,
+    /// File rail: collapsible directory tree (`true`) vs flat list (`false`).
+    tree_view: bool,
+    /// Collapsed directory paths in tree view.
+    collapsed_dirs: HashSet<String>,
+    /// File rail quick filters (undecided, flagged, path/glob).
+    rail_filter: crate::rail::RailFilter,
+    /// Request focus on the file rail path/glob filter box on the next frame.
+    focus_rail_filter: bool,
     /// One-shot vertical scroll offset requested by clicking/dragging the overview ruler.
     ruler_scroll_y: Option<f32>,
 }
@@ -400,7 +416,7 @@ impl App {
     /// The first key press this frame that's a shortcut, carried out. While a text
     /// box has focus only submitting counts: every other key is typing.
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if self.quick_open.open || self.peek.popup.is_some() {
+        if self.quick_open.open || self.cmd_palette.open || self.peek.popup.is_some() {
             return;
         }
         let typing = ctx.text_edit_focused();
@@ -442,8 +458,16 @@ impl App {
                 }
                 let k = key_of(*key, modifiers.shift)?;
                 let cmd = keys::command(k, modifiers.command, line_mode)?;
-                (!typing || matches!(cmd, Command::Submit | Command::Search | Command::QuickOpen))
-                    .then_some((n, cmd))
+                (!typing
+                    || (modifiers.command
+                        && matches!(
+                            cmd,
+                            Command::Submit
+                                | Command::Search
+                                | Command::QuickOpen
+                                | Command::Palette
+                        )))
+                .then_some((n, cmd))
             })
         });
         let Some((n, cmd)) = found else {
@@ -457,6 +481,12 @@ impl App {
                 | Command::GeneralNote
                 | Command::Help
                 | Command::Reload
+                | Command::Palette
+                | Command::ToggleFileTree
+                | Command::FilterUndecided
+                | Command::FilterFlagged
+                | Command::FilterPath
+                | Command::ClearFilters
         ) && self.r.sel_pair().is_none()
         {
             return;
@@ -597,7 +627,47 @@ impl App {
                 self.search.open = true;
                 self.search.focus_input = true;
             }
+            Command::SearchMatch { forward } => {
+                if self.search.open && !self.search.query.is_empty() {
+                    if let Ok(Some(c)) =
+                        crate::search::CompiledSearch::compile(&self.search.query, self.search.opts)
+                    {
+                        let n = crate::search::collect_matches(&self.r.files, &c).len();
+                        if n > 0 {
+                            let step: isize = if forward { 1 } else { -1 };
+                            self.search.current = (self.search.current as isize + step)
+                                .rem_euclid(n as isize)
+                                as usize;
+                            self.search.jump = true;
+                        }
+                    }
+                } else {
+                    self.tab = Tab::Review;
+                    self.search.open = true;
+                    self.search.focus_input = true;
+                }
+            }
             Command::QuickOpen => self.open_quick_open(),
+            Command::Palette => self.open_command_palette(),
+            Command::ToggleFileTree => {
+                self.tab = Tab::Review;
+                self.tree_view = !self.tree_view;
+            }
+            Command::FilterUndecided => {
+                self.tab = Tab::Review;
+                self.rail_filter.undecided_only = !self.rail_filter.undecided_only;
+            }
+            Command::FilterFlagged => {
+                self.tab = Tab::Review;
+                self.rail_filter.flagged_only = !self.rail_filter.flagged_only;
+            }
+            Command::FilterPath => {
+                self.tab = Tab::Review;
+                self.focus_rail_filter = true;
+            }
+            Command::ClearFilters => {
+                self.rail_filter.clear();
+            }
             Command::PeekSymbol => self.trigger_peek_key(),
             Command::OpenEditor => match crate::nav::current_editor_target(&self.repo, &self.r) {
                 Ok(target) => self.open_editor_target(target),
@@ -779,6 +849,7 @@ impl eframe::App for App {
         }
 
         self.quick_open_overlay(&ctx, &pal);
+        self.command_palette_overlay(&ctx, &pal);
         self.peek_overlay(&ctx, &pal);
 
         if self.frame == chrome::Frame::Own {
@@ -863,7 +934,12 @@ mod tests {
             expanded_gaps: HashMap::new(),
             search: SearchState::default(),
             quick_open: overlays::QuickOpenState::default(),
+            cmd_palette: overlays::CommandPaletteState::default(),
             peek: overlays::PeekState::default(),
+            tree_view: false,
+            collapsed_dirs: HashSet::new(),
+            rail_filter: crate::rail::RailFilter::default(),
+            focus_rail_filter: false,
             ruler_scroll_y: None,
         };
         let ctx = egui::Context::default();

@@ -1114,6 +1114,53 @@ impl Review {
         self.touch_view();
     }
 
+    /// Fold all files in `indices` if any is currently unfolded; otherwise unfold all of them.
+    /// Returns `true` if the files are now folded, `false` if unfolded.
+    pub fn toggle_fold_files(&mut self, indices: &[usize]) -> bool {
+        let any_open = indices
+            .iter()
+            .any(|&fi| fi < self.files.len() && !self.collapsed.contains(&fi));
+        for &fi in indices {
+            if fi < self.files.len() {
+                if any_open {
+                    self.collapsed.insert(fi);
+                } else {
+                    self.collapsed.remove(&fi);
+                }
+            }
+        }
+        self.touch_view();
+        any_open
+    }
+
+    /// Approve every pending hunk across `indices` (folder-level approve).
+    /// Returns how many hunks were approved.
+    pub fn approve_files(&mut self, indices: &[usize]) -> usize {
+        let mut n = 0;
+        for &fi in indices {
+            let Some(f) = self.files.get_mut(fi) else {
+                continue;
+            };
+            for h in &mut f.hunks {
+                if h.decision == Decision::Pending {
+                    h.decision = Decision::Approve;
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            self.dirty = true;
+            self.touch();
+            if self
+                .sel_pair()
+                .is_some_and(|(fi, hi)| self.files[fi].hunks[hi].decision != Decision::Pending)
+            {
+                self.next_pending();
+            }
+        }
+        n
+    }
+
     /// Show or hide the whole of file `fi` around its hunks (`f`).
     pub fn toggle_full(&mut self, fi: usize) -> Effect {
         if self.full.remove(&fi).is_none() {

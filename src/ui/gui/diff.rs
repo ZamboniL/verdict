@@ -4,13 +4,13 @@
 //! headings with generous vertical separation, and flat hunks with zero double
 //! card framing.
 
-use super::code::{HScrollCmd, MarkKind, RulerMark, gap_ui, max_chars, search_regex};
+use super::code::{HScrollCmd, MarkKind, RulerMark, gap_ui, max_chars};
 use super::hunk::{CardNote, HunkCtx, fold_arrow, hunk_ui, pinned_hunk_header, pinned_ui};
 use super::icons::{self, Icon};
 use super::theme::{Palette, mono_light, mono_medium, sans_light, sans_semibold};
 use super::widgets::{
     fit_end, fit_start, line_stats, measure_width, note_box_id, pill, reason_chips, split_path,
-    text_link, text_width,
+    text_link, text_width, toggle_button,
 };
 use super::{App, ExpandDir, ExpandedGap, Focus};
 use crate::diff::{DLine, Decision, FileDiff};
@@ -90,7 +90,7 @@ struct View<'a> {
     hscroll_cmd: Option<HScrollCmd>,
     sel: Option<(usize, usize)>,
     lines: Option<LineSel>,
-    search_query: Option<&'a str>,
+    search: Option<&'a crate::search::CompiledSearch>,
     search_by_hunk: &'a HashMap<(usize, usize), Vec<usize>>,
     active_match: Option<(usize, usize, usize)>,
     scroll_to_match: bool,
@@ -231,10 +231,17 @@ impl App {
         let mut clicks = Clicks::default();
 
         // Collect in-diff search matches and render the search bar when open.
-        let search_matches = if self.search.open && !self.search.query.is_empty() {
-            collect_search_matches(&self.r.files, &self.search.query)
+        let (compiled_search, search_err) = if self.search.open {
+            match crate::search::CompiledSearch::compile(&self.search.query, self.search.opts) {
+                Ok(c) => (c, None),
+                Err(e) => (None, Some(e)),
+            }
         } else {
-            Vec::new()
+            (None, None)
+        };
+        let search_matches = match &compiled_search {
+            Some(c) => crate::search::collect_matches(&self.r.files, c),
+            None => Vec::new(),
         };
         if self.search.open {
             if !search_matches.is_empty() {
@@ -242,7 +249,7 @@ impl App {
             } else {
                 self.search.current = 0;
             }
-            self.search_bar(ui, pal, search_matches.len());
+            self.search_bar(ui, pal, search_matches.len(), search_err.as_deref());
             if self.search.jump
                 && let Some(&(fi, hi, _)) = search_matches.get(self.search.current)
             {
@@ -274,8 +281,6 @@ impl App {
         }
         let active_match = scroll_line_jump.or(active_match);
         let scroll_to_match = std::mem::take(&mut self.search.jump) || scroll_line_jump.is_some();
-        let search_query =
-            (self.search.open && !self.search.query.is_empty()).then(|| self.search.query.clone());
         let mut search_by_hunk: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
         for &(fi, hi, li) in &search_matches {
             search_by_hunk.entry((fi, hi)).or_default().push(li);
@@ -339,7 +344,7 @@ impl App {
                 hscroll_cmd,
                 sel: sel_pair,
                 lines: line_sel,
-                search_query: search_query.as_deref(),
+                search: compiled_search.as_ref(),
                 search_by_hunk: &search_by_hunk,
                 active_match,
                 scroll_to_match,
@@ -420,9 +425,16 @@ impl App {
     }
 
     /// Slim top bar for in-diff search (`Ctrl+F`).
-    fn search_bar(&mut self, ui: &mut egui::Ui, pal: &Palette, match_count: usize) {
+    fn search_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        match_count: usize,
+        err: Option<&str>,
+    ) {
         let mut close = false;
         let mut step: isize = 0;
+        let mut opts_changed = false;
         egui::Frame::new()
             .fill(pal.sidebar)
             .inner_margin(egui::Margin::symmetric(18, 6))
@@ -440,7 +452,7 @@ impl App {
                         egui::TextEdit::singleline(&mut self.search.query)
                             .id(id)
                             .hint_text("Search in diff…")
-                            .desired_width(260.0)
+                            .desired_width(240.0)
                             .font(FontId::monospace(12.0)),
                     );
                     if self.search.focus_input {
@@ -457,19 +469,58 @@ impl App {
                         } else if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             let back = ui.input(|i| i.modifiers.shift);
                             step = if back { -1 } else { 1 };
+                        } else if ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::C)) {
+                            self.search.opts.case_sensitive = !self.search.opts.case_sensitive;
+                            opts_changed = true;
+                        } else if ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::W)) {
+                            self.search.opts.whole_word = !self.search.opts.whole_word;
+                            opts_changed = true;
+                        } else if ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::R)) {
+                            self.search.opts.regex = !self.search.opts.regex;
+                            opts_changed = true;
                         }
                     }
 
-                    let count_text = if self.search.query.is_empty() {
-                        String::new()
-                    } else if match_count == 0 {
-                        "No matches".into()
+                    if toggle_button(ui, "Aa", None, self.search.opts.case_sensitive, true, pal)
+                        .on_hover_text("Match case  (Alt+C)")
+                        .clicked()
+                    {
+                        self.search.opts.case_sensitive = !self.search.opts.case_sensitive;
+                        opts_changed = true;
+                    }
+                    if toggle_button(ui, "\\b", None, self.search.opts.whole_word, true, pal)
+                        .on_hover_text("Match whole word  (Alt+W)")
+                        .clicked()
+                    {
+                        self.search.opts.whole_word = !self.search.opts.whole_word;
+                        opts_changed = true;
+                    }
+                    if toggle_button(ui, ".*", None, self.search.opts.regex, true, pal)
+                        .on_hover_text("Use regular expression  (Alt+R)")
+                        .clicked()
+                    {
+                        self.search.opts.regex = !self.search.opts.regex;
+                        opts_changed = true;
+                    }
+
+                    if let Some(e) = err {
+                        ui.label(
+                            RichText::new(format!("Regex error: {e}"))
+                                .font(mono_light(11.0))
+                                .color(pal.red),
+                        );
                     } else {
-                        format!("{} / {match_count}", self.search.current + 1)
-                    };
-                    if !count_text.is_empty() {
-                        let col = if match_count == 0 { pal.red } else { pal.muted };
-                        ui.label(RichText::new(count_text).font(mono_light(11.5)).color(col));
+                        let count_text = if self.search.query.is_empty() {
+                            String::new()
+                        } else if match_count == 0 {
+                            "No matches".into()
+                        } else {
+                            format!("{} / {match_count}", self.search.current + 1)
+                        };
+                        if !count_text.is_empty() {
+                            let col = if match_count == 0 { pal.red } else { pal.muted };
+                            ui.label(RichText::new(count_text).font(mono_light(11.5)).color(col));
+                        }
                     }
 
                     if match_count > 0 {
@@ -500,6 +551,9 @@ impl App {
 
         if close {
             self.search.open = false;
+        } else if opts_changed {
+            self.search.current = 0;
+            self.search.jump = true;
         } else if step != 0 && match_count > 0 {
             let len = match_count as isize;
             self.search.current = (self.search.current as isize + step).rem_euclid(len) as usize;
@@ -1120,7 +1174,7 @@ fn file_hunks(
         notes_expanded: false,
         reasons: sec.reasons,
         id_salt: (fi, 0),
-        search_query: view.search_query,
+        search: view.search,
         search_lines: &[],
         active_match: None,
         scroll_to_match: false,
@@ -1382,24 +1436,6 @@ fn expandable_gap_ui(
             clicks.split_ratio = Some(ratio);
         }
     }
-}
-
-/// Collect `(fi, hi, li)` for every diff line matching `query` (case-insensitive).
-fn collect_search_matches(files: &[FileDiff], query: &str) -> Vec<(usize, usize, usize)> {
-    let mut out = Vec::new();
-    let Some(re) = search_regex(query) else {
-        return out;
-    };
-    for (fi, f) in files.iter().enumerate() {
-        for (hi, h) in f.hunks.iter().enumerate() {
-            for (li, l) in h.lines.iter().enumerate() {
-                if re.is_match(&l.text) {
-                    out.push((fi, hi, li));
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Map a content-space vertical span `[y0, y1]` (screen coords relative to

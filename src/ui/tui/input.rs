@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Keys and the mouse.
 
-use super::{Action, App, Input, QuickOpen, State, Target};
+use super::{Action, App, CommandPalette, Input, QuickOpen, State, Target};
 use crate::diff;
 use crate::nav::{Peek, PeekGo, PeekTab};
 use crate::ui::keys::{self, Command, Key};
@@ -46,6 +46,17 @@ impl App {
         if !matches!(self.state, State::Normal) {
             return self.modal_key(k);
         }
+        // Esc in normal mode dismisses an active in-diff search.
+        if k.code == KeyCode::Esc && self.search_active && self.r.lines.is_none() {
+            self.search_active = false;
+            self.search.compiled = None;
+            return Action::None;
+        }
+        // N steps through active search matches in normal mode.
+        if k.code == KeyCode::Char('N') && !ctrl && self.search_active {
+            self.step_search(1);
+            return Action::None;
+        }
         match cmd {
             Some(c) => self.run(c),
             None => Action::None,
@@ -56,6 +67,8 @@ impl App {
     fn modal_key(&mut self, k: KeyEvent) -> Action {
         match &mut self.state {
             State::Input(_) => return self.input_key(k),
+            State::Search => return self.search_key(k),
+            State::FilterPath => return self.filter_path_key(k),
             State::ConfirmQuit => {
                 if matches!(k.code, KeyCode::Char('y' | 'Y')) {
                     self.drafts.discard();
@@ -83,6 +96,7 @@ impl App {
                 _ => {}
             },
             State::QuickOpen(_) => return self.quick_open_key(k),
+            State::CommandPalette(_) => return self.command_palette_key(k),
             State::Peek(_) => return self.peek_key(k),
             State::Normal => {}
         }
@@ -186,7 +200,20 @@ impl App {
                 self.hscroll_right = 0;
             }
             Command::Help => self.state = State::Help,
-            Command::Search => {}
+            Command::Search => {
+                self.search_active = true;
+                self.search.recompute(&self.r.files);
+                self.state = State::Search;
+            }
+            Command::SearchMatch { forward } => {
+                if self.search_active && !self.search.matches.is_empty() {
+                    self.step_search(if forward { 1 } else { -1 });
+                } else {
+                    self.search_active = true;
+                    self.search.recompute(&self.r.files);
+                    self.state = State::Search;
+                }
+            }
             Command::QuickOpen => {
                 let items = crate::nav::collect_quick_items(&self.r.files);
                 self.state = State::QuickOpen(QuickOpen {
@@ -194,6 +221,43 @@ impl App {
                     selected: 0,
                     items,
                 });
+            }
+            Command::Palette => {
+                self.state = State::CommandPalette(CommandPalette {
+                    query: String::new(),
+                    selected: 0,
+                });
+            }
+            Command::ToggleFileTree => {
+                self.tree_view = !self.tree_view;
+                self.info(if self.tree_view {
+                    "file rail: directory tree (click dir to collapse · Shift+click fold · right-click approve)"
+                } else {
+                    "file rail: flat list"
+                });
+            }
+            Command::FilterUndecided => {
+                self.rail_filter.undecided_only = !self.rail_filter.undecided_only;
+                self.info(if self.rail_filter.undecided_only {
+                    "file rail filter: undecided files only"
+                } else {
+                    "file rail filter: showing all decision states"
+                });
+            }
+            Command::FilterFlagged => {
+                self.rail_filter.flagged_only = !self.rail_filter.flagged_only;
+                self.info(if self.rail_filter.flagged_only {
+                    "file rail filter: flagged files only"
+                } else {
+                    "file rail filter: showing flagged and unflagged files"
+                });
+            }
+            Command::FilterPath => {
+                self.state = State::FilterPath;
+            }
+            Command::ClearFilters => {
+                self.rail_filter.clear();
+                self.info("cleared all file rail filters");
             }
             Command::PeekSymbol => self.open_peek(),
             Command::OpenEditor => match crate::nav::current_editor_target(&self.repo, &self.r) {
@@ -276,10 +340,46 @@ impl App {
                 self.line_drag = None;
                 if inside(self.main_area) {
                     self.click_diff(x - self.main_area.x, y - self.main_area.y, shift);
-                } else if inside(self.list_area) {
-                    let fi = self.list_top + (y - self.list_area.y) as usize;
-                    if fi < self.r.files.len() {
-                        self.r.select_file(fi);
+                } else if inside(self.list_inner) {
+                    let row = self.list_top + (y - self.list_inner.y) as usize;
+                    if let Some(entry) = self.rail_rows.get(row).cloned() {
+                        match entry {
+                            crate::rail::RailRow::File { fi, .. } => {
+                                if fi < self.r.files.len() {
+                                    self.r.select_file(fi);
+                                }
+                            }
+                            crate::rail::RailRow::Dir {
+                                path, file_indices, ..
+                            } => {
+                                if shift {
+                                    let folded = self.r.toggle_fold_files(&file_indices);
+                                    self.info(format!(
+                                        "{} {} file(s) in {path}/",
+                                        if folded { "folded" } else { "unfolded" },
+                                        file_indices.len()
+                                    ));
+                                } else if !self.collapsed_dirs.remove(&path) {
+                                    self.collapsed_dirs.insert(path);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            MouseEventKind::Down(MouseButton::Right) if matches!(self.state, State::Normal) => {
+                if inside(self.list_inner) {
+                    let row = self.list_top + (y - self.list_inner.y) as usize;
+                    if let Some(crate::rail::RailRow::Dir {
+                        path, file_indices, ..
+                    }) = self.rail_rows.get(row).cloned()
+                    {
+                        let n = self.r.approve_files(&file_indices);
+                        self.info(if n > 0 {
+                            format!("approved {n} pending hunk(s) in {path}/")
+                        } else {
+                            format!("no pending hunks left in {path}/")
+                        });
                     }
                 }
             }
@@ -514,8 +614,187 @@ impl App {
                 qo.selected = 0;
             }
             KeyCode::Char(c) if !ctrl => {
+                if qo.query.is_empty() && c == '>' {
+                    self.state = State::CommandPalette(CommandPalette {
+                        query: String::new(),
+                        selected: 0,
+                    });
+                    return Action::None;
+                }
                 qo.query.push(c);
                 qo.selected = 0;
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn command_palette_key(&mut self, k: KeyEvent) -> Action {
+        let State::CommandPalette(cp) = &mut self.state else {
+            return Action::None;
+        };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Esc => {
+                self.state = State::Normal;
+            }
+            KeyCode::Up => {
+                let n = keys::filter_palette(&cp.query, false).len();
+                if n > 0 {
+                    cp.selected = if cp.selected == 0 {
+                        n - 1
+                    } else {
+                        cp.selected - 1
+                    };
+                }
+            }
+            KeyCode::Down => {
+                let n = keys::filter_palette(&cp.query, false).len();
+                if n > 0 {
+                    cp.selected = (cp.selected + 1) % n;
+                }
+            }
+            KeyCode::Char('p') if ctrl => {
+                let n = keys::filter_palette(&cp.query, false).len();
+                if n > 0 {
+                    cp.selected = if cp.selected == 0 {
+                        n - 1
+                    } else {
+                        cp.selected - 1
+                    };
+                }
+            }
+            KeyCode::Char('n') if ctrl => {
+                let n = keys::filter_palette(&cp.query, false).len();
+                if n > 0 {
+                    cp.selected = (cp.selected + 1) % n;
+                }
+            }
+            KeyCode::Enter => {
+                let filtered = keys::filter_palette(&cp.query, false);
+                let cmd = filtered.get(cp.selected).map(|(e, _)| e.command);
+                self.state = State::Normal;
+                if let Some(cmd) = cmd {
+                    return self.run(cmd);
+                }
+            }
+            KeyCode::Char('u') if ctrl => {
+                cp.query.clear();
+                cp.selected = 0;
+            }
+            KeyCode::Backspace => {
+                cp.query.pop();
+                cp.selected = 0;
+            }
+            KeyCode::Char(c) if !ctrl => {
+                cp.query.push(c);
+                cp.selected = 0;
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn search_key(&mut self, k: KeyEvent) -> Action {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        match k.code {
+            KeyCode::Esc => {
+                self.search_active = false;
+                self.search.compiled = None;
+                self.state = State::Normal;
+            }
+            KeyCode::Enter => {
+                if shift {
+                    self.step_search(-1);
+                } else {
+                    self.jump_to_current_search();
+                    self.state = State::Normal;
+                }
+            }
+            KeyCode::Down => self.step_search(1),
+            KeyCode::Up => self.step_search(-1),
+            KeyCode::Char('n') if ctrl => self.step_search(1),
+            KeyCode::Char('p') if ctrl => self.step_search(-1),
+            KeyCode::Char('c' | 'C') if alt => {
+                self.search.opts.case_sensitive = !self.search.opts.case_sensitive;
+                self.search.current = 0;
+                self.search.recompute(&self.r.files);
+                self.jump_to_current_search();
+            }
+            KeyCode::Char('w' | 'W') if alt => {
+                self.search.opts.whole_word = !self.search.opts.whole_word;
+                self.search.current = 0;
+                self.search.recompute(&self.r.files);
+                self.jump_to_current_search();
+            }
+            KeyCode::Char('r' | 'R') if alt => {
+                self.search.opts.regex = !self.search.opts.regex;
+                self.search.current = 0;
+                self.search.recompute(&self.r.files);
+                self.jump_to_current_search();
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.search.query.clear();
+                self.search.current = 0;
+                self.search.recompute(&self.r.files);
+            }
+            KeyCode::Backspace => {
+                self.search.query.pop();
+                self.search.current = 0;
+                self.search.recompute(&self.r.files);
+                self.jump_to_current_search();
+            }
+            KeyCode::Char(c) if !ctrl && !alt => {
+                self.search.query.push(c);
+                self.search.current = 0;
+                self.search.recompute(&self.r.files);
+                self.jump_to_current_search();
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn step_search(&mut self, delta: isize) {
+        let len = self.search.matches.len();
+        if len == 0 {
+            return;
+        }
+        self.search.current =
+            (self.search.current as isize + delta).rem_euclid(len as isize) as usize;
+        self.jump_to_current_search();
+    }
+
+    fn jump_to_current_search(&mut self) {
+        if let Some(&(fi, hi, li)) = self.search.matches.get(self.search.current) {
+            if self.r.collapsed.remove(&fi) {
+                self.r.touch_view();
+            }
+            self.r.select_hunk(fi, hi);
+            self.scroll_to_line = Some((fi, hi, li));
+        }
+    }
+
+    fn filter_path_key(&mut self, k: KeyEvent) -> Action {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Esc => {
+                self.rail_filter.path_query.clear();
+                self.state = State::Normal;
+            }
+            KeyCode::Enter => {
+                self.state = State::Normal;
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.rail_filter.path_query.clear();
+            }
+            KeyCode::Backspace => {
+                self.rail_filter.path_query.pop();
+            }
+            KeyCode::Char(c) if !ctrl => {
+                self.rail_filter.path_query.push(c);
             }
             _ => {}
         }
@@ -672,6 +951,7 @@ pub(super) mod tests {
             quit: false,
             main_area: Rect::new(0, 2, 80, 10),
             list_area: Rect::default(),
+            list_inner: Rect::default(),
             visible: vec![
                 (0, Some(0), (Some(0), Some(0))),
                 (0, Some(0), (Some(1), Some(1))),
@@ -683,6 +963,13 @@ pub(super) mod tests {
             rows_cache: Vec::new(),
             rows_key: None,
             line_drag: None,
+            search: super::super::TuiSearch::default(),
+            search_active: false,
+            scroll_to_line: None,
+            tree_view: false,
+            collapsed_dirs: std::collections::HashSet::new(),
+            rail_filter: crate::rail::RailFilter::default(),
+            rail_rows: Vec::new(),
         }
     }
 

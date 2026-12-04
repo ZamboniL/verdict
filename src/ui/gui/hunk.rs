@@ -65,9 +65,9 @@ pub(super) struct HunkCtx<'a> {
     pub reasons: &'a [String],
     /// Unique salt for horizontal scroll area per hunk.
     pub id_salt: (usize, usize),
-    /// Active case-insensitive in-diff search query, if any.
-    pub search_query: Option<&'a str>,
-    /// Sorted line indices within this hunk that match `search_query`.
+    /// Active compiled in-diff search query, if any.
+    pub search: Option<&'a crate::search::CompiledSearch>,
+    /// Sorted line indices within this hunk that match `search`.
     pub search_lines: &'a [usize],
     /// Line index in this hunk of the currently focused search match, if any.
     pub active_match: Option<usize>,
