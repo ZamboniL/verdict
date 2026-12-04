@@ -24,6 +24,28 @@ pub(super) enum Icon {
     Again,
     /// A checkmark: approve.
     Check,
+    /// A gear: settings.
+    Settings,
+    /// A magnifying glass: search.
+    Search,
+    /// A cross: close modal or remove item.
+    Close,
+    /// Stacked rows: unified layout.
+    Rows,
+    /// Two side-by-side columns: split layout.
+    Columns,
+    /// Responsive frame: auto layout.
+    AutoLayout,
+    /// Crescent moon: Graphite dark theme.
+    Moon,
+    /// Sun with rays: Stone Light theme.
+    Sun,
+    /// Desktop display: System default theme.
+    Monitor,
+    /// Downward chevron: closed dropdown.
+    ChevronDown,
+    /// Upward chevron: open dropdown.
+    ChevronUp,
 }
 
 /// Draw `icon` centered at `c`, in `color`.
@@ -107,6 +129,84 @@ pub(super) fn paint(p: &egui::Painter, c: Pos2, icon: Icon, color: Color32) {
         }
         Icon::Check => {
             line(&[(-4.2, 0.3), (-1.2, 3.3), (4.3, -3.2)]);
+        }
+        Icon::Settings => {
+            p.circle_stroke(c, 2.2, s);
+            p.circle_stroke(c, 4.6, s);
+            for i in 0..6 {
+                let a = i as f32 * std::f32::consts::TAU / 6.0;
+                let (dx, dy) = (a.cos(), a.sin());
+                line(&[(dx * 4.6, dy * 4.6), (dx * 6.3, dy * 6.3)]);
+            }
+        }
+        Icon::Search => {
+            p.circle_stroke(at(-1.2, -1.2), 4.0, s);
+            line(&[(1.8, 1.8), (5.5, 5.5)]);
+        }
+        Icon::Close => {
+            line(&[(-4.0, -4.0), (4.0, 4.0)]);
+            line(&[(4.0, -4.0), (-4.0, 4.0)]);
+        }
+        Icon::Rows => {
+            rect(-5.5, -5.0, 5.5, 5.0, 1.8);
+            line(&[(-3.2, -1.8), (3.2, -1.8)]);
+            line(&[(-3.2, 1.8), (3.2, 1.8)]);
+        }
+        Icon::Columns => {
+            rect(-5.5, -5.0, 5.5, 5.0, 1.8);
+            line(&[(0.0, -5.0), (0.0, 5.0)]);
+        }
+        Icon::AutoLayout => {
+            rect(-5.5, -5.0, 5.5, 5.0, 1.8);
+            line(&[(0.0, -5.0), (0.0, 5.0)]);
+            line(&[(-3.5, 0.0), (-1.8, 0.0)]);
+            line(&[(1.8, 0.0), (3.5, 0.0)]);
+        }
+        Icon::Moon => {
+            // Exact circle-circle intersection for a smooth crescent moon:
+            // outer circle at (0, 0) with radius R, inner cutout circle offset
+            // toward top-right (-45 deg) by distance d with radius r.
+            let big_r = 5.3_f32;
+            let small_r = 4.3_f32;
+            let d = 3.5_f32;
+            let axis = -std::f32::consts::FRAC_PI_4;
+            let a = (big_r * big_r - small_r * small_r + d * d) / (2.0 * d);
+            let h = (big_r * big_r - a * a).max(0.0).sqrt();
+            let alpha1 = h.atan2(a);
+            let alpha2 = h.atan2(a - d);
+            let cx = d * axis.cos();
+            let cy = d * axis.sin();
+            let mut pts = Vec::with_capacity(28);
+            for i in 0..=16 {
+                let t =
+                    (axis + alpha1) + (i as f32 / 16.0) * (std::f32::consts::TAU - 2.0 * alpha1);
+                pts.push((big_r * t.cos(), big_r * t.sin()));
+            }
+            for i in 1..10 {
+                let t = (axis + std::f32::consts::TAU - alpha2)
+                    - (i as f32 / 10.0) * (std::f32::consts::TAU - 2.0 * alpha2);
+                pts.push((cx + small_r * t.cos(), cy + small_r * t.sin()));
+            }
+            closed(&pts);
+        }
+        Icon::Sun => {
+            p.circle_stroke(c, 2.8, s);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let (dx, dy) = (a.cos(), a.sin());
+                line(&[(dx * 4.5, dy * 4.5), (dx * 6.2, dy * 6.2)]);
+            }
+        }
+        Icon::Monitor => {
+            rect(-5.5, -4.5, 5.5, 2.5, 1.5);
+            line(&[(0.0, 2.5), (0.0, 5.0)]);
+            line(&[(-3.0, 5.0), (3.0, 5.0)]);
+        }
+        Icon::ChevronDown => {
+            line(&[(-3.5, -1.5), (0.0, 2.0), (3.5, -1.5)]);
+        }
+        Icon::ChevronUp => {
+            line(&[(-3.5, 1.5), (0.0, -2.0), (3.5, 1.5)]);
         }
     }
 }

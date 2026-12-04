@@ -8,6 +8,49 @@ use eframe::egui::{
     vec2,
 };
 
+/// The user's window theme preference, persisted in `window.json`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum ThemePref {
+    /// Follow the operating system's dark/light preference.
+    #[default]
+    System,
+    Graphite,
+    StoneLight,
+}
+
+impl ThemePref {
+    /// Resolve this preference against the OS theme reported by egui/winit.
+    pub(super) fn resolve(self, system: Option<egui::Theme>) -> ThemeKind {
+        match self {
+            Self::Graphite => ThemeKind::Graphite,
+            Self::StoneLight => ThemeKind::StoneLight,
+            Self::System => match system {
+                Some(egui::Theme::Light) => ThemeKind::StoneLight,
+                _ => ThemeKind::Graphite,
+            },
+        }
+    }
+
+    /// The preference picked last time, from `window.json` in the config dir.
+    pub(super) fn load() -> Self {
+        load_theme(&window_state_path())
+    }
+
+    /// Remember this preference for the next window. Failing to write only means
+    /// the next window opens in the default theme, so errors are ignored.
+    pub(super) fn save(self) {
+        let _ = save_theme(&window_state_path(), self);
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Graphite => "dark",
+            Self::StoneLight => "light",
+        }
+    }
+}
+
 /// The built-in window themes: Graphite (dark) and Stone Light (light).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(super) enum ThemeKind {
@@ -17,43 +60,10 @@ pub(super) enum ThemeKind {
 }
 
 impl ThemeKind {
-    pub(super) fn toggle(self) -> Self {
-        match self {
-            Self::Graphite => Self::StoneLight,
-            Self::StoneLight => Self::Graphite,
-        }
-    }
-
     pub(super) fn palette(self) -> Palette {
         match self {
             Self::Graphite => Palette::GRAPHITE,
             Self::StoneLight => Palette::STONE_LIGHT,
-        }
-    }
-
-    /// Syntax theme override for giallo (`None` uses the user's configured dark theme).
-    pub(super) fn syntax_theme(self) -> Option<String> {
-        match self {
-            Self::Graphite => None,
-            Self::StoneLight => Some("light-plus".into()),
-        }
-    }
-
-    /// The theme picked last time, from `window.json` in the config dir.
-    pub(super) fn load() -> Self {
-        load_theme(&window_state_path())
-    }
-
-    /// Remember this theme for the next window. Failing to write only means the
-    /// next window opens in the default theme, so errors are ignored.
-    pub(super) fn save(self) {
-        let _ = save_theme(&window_state_path(), self);
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Graphite => "dark",
-            Self::StoneLight => "light",
         }
     }
 }
@@ -63,19 +73,20 @@ fn window_state_path() -> std::path::PathBuf {
     crate::highlight::config_dir().join("window.json")
 }
 
-fn load_theme(path: &std::path::Path) -> ThemeKind {
+fn load_theme(path: &std::path::Path) -> ThemePref {
     let theme = std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v.get("theme")?.as_str().map(str::to_owned));
     match theme.as_deref() {
-        Some("light") => ThemeKind::StoneLight,
-        _ => ThemeKind::Graphite,
+        Some("dark") => ThemePref::Graphite,
+        Some("light") => ThemePref::StoneLight,
+        _ => ThemePref::System,
     }
 }
 
 /// Set `theme` in `path`, keeping any other keys the file has.
-fn save_theme(path: &std::path::Path, theme: ThemeKind) -> std::io::Result<()> {
+fn save_theme(path: &std::path::Path, theme: ThemePref) -> std::io::Result<()> {
     let mut state = std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&t).ok())
@@ -686,28 +697,39 @@ mod tests {
     fn remembers_the_theme_and_keeps_other_keys() {
         let dir = testutil::temp_dir("window-theme");
         let p = dir.join("window.json");
-        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        assert_eq!(load_theme(&p), ThemePref::System);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&p, r#"{"other": 1}"#).unwrap();
-        save_theme(&p, ThemeKind::StoneLight).unwrap();
-        assert_eq!(load_theme(&p), ThemeKind::StoneLight);
+        save_theme(&p, ThemePref::StoneLight).unwrap();
+        assert_eq!(load_theme(&p), ThemePref::StoneLight);
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["other"], 1);
-        save_theme(&p, ThemeKind::Graphite).unwrap();
-        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        save_theme(&p, ThemePref::Graphite).unwrap();
+        assert_eq!(load_theme(&p), ThemePref::Graphite);
+        save_theme(&p, ThemePref::System).unwrap();
+        assert_eq!(load_theme(&p), ThemePref::System);
+        assert_eq!(
+            ThemePref::System.resolve(Some(egui::Theme::Light)),
+            ThemeKind::StoneLight
+        );
+        assert_eq!(
+            ThemePref::System.resolve(Some(egui::Theme::Dark)),
+            ThemeKind::Graphite
+        );
+        assert_eq!(ThemePref::System.resolve(None), ThemeKind::Graphite);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn unreadable_state_falls_back_to_graphite() {
+    fn unreadable_state_falls_back_to_system() {
         let dir = testutil::temp_dir("window-theme-bad");
         let p = dir.join("window.json");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&p, "not json").unwrap();
-        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        assert_eq!(load_theme(&p), ThemePref::System);
         std::fs::write(&p, r#"{"theme": "sepia"}"#).unwrap();
-        assert_eq!(load_theme(&p), ThemeKind::Graphite);
+        assert_eq!(load_theme(&p), ThemePref::System);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -717,11 +739,11 @@ mod tests {
         let p = dir.join("window.json");
         assert_eq!(load_split_ratio_from(&p, 0.5, 0.15, 0.85), 0.5);
         std::fs::create_dir_all(&dir).unwrap();
-        save_theme(&p, ThemeKind::StoneLight).unwrap();
+        save_theme(&p, ThemePref::StoneLight).unwrap();
         save_split_ratio_to(&p, 0.35).unwrap();
         assert!((load_split_ratio_from(&p, 0.5, 0.15, 0.85) - 0.35).abs() < 1e-5);
         // Keeps the saved theme untouched.
-        assert_eq!(load_theme(&p), ThemeKind::StoneLight);
+        assert_eq!(load_theme(&p), ThemePref::StoneLight);
         // Out-of-range ratios clamp cleanly.
         save_split_ratio_to(&p, 0.99).unwrap();
         assert_eq!(load_split_ratio_from(&p, 0.5, 0.15, 0.85), 0.85);

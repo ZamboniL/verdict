@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Reading and in-place editing of `config.toml` for the Settings modal.
+//!
+//! Uses `toml_edit` so user comments, formatting, and untouched keys stay intact
+//! whenever a setting changes.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use toml_edit::{DocumentMut, Item, Value};
+
+/// Default syntax theme for the Stone Light window palette.
+pub const DEFAULT_LIGHT_THEME: &str = "light-plus";
+
+/// All user-configurable settings from `config.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// `[ui] mode`: `"auto"`, `"gui"`, or `"tui"`.
+    pub mode: String,
+    /// `[ui] layout`: `"unified"`, `"split"`, or `"auto"`.
+    pub layout: String,
+    /// `[ui] tmux`: `"popup"`, `"split"`, or `"window"`.
+    pub tmux: String,
+    /// `[ui] terminal`: command + args for launching a terminal emulator.
+    pub terminal: Vec<String>,
+    /// `[ui] editor`: external editor command or template (empty = unset).
+    pub editor: String,
+    /// `[highlight] theme`: syntax theme name (for dark mode & TUI).
+    pub syntax_theme: String,
+    /// `[highlight] light_theme`: syntax theme name for Stone Light mode.
+    pub light_syntax_theme: String,
+    /// `[review] order`: `"risk"` or `"path"`.
+    pub order: String,
+    /// `[review] rules_file`: repo-relative path for project rules.
+    pub rules_file: String,
+    /// `[review] commit_when_approved`: ask agent to commit when all approved.
+    pub commit_when_approved: bool,
+    /// `[review] noise_defaults`: include built-in lockfile/generated globs.
+    pub noise_defaults: bool,
+    /// `[review] noise`: extra noise globs.
+    pub noise: Vec<String>,
+    /// `[review] checks`: shell commands run on working-tree reviews.
+    pub checks: Vec<String>,
+    /// `[review] reasons`: quick-pick rejection/comment chips.
+    pub reasons: Vec<String>,
+    /// `[languages]`: file glob -> language name associations.
+    pub languages: Vec<(String, String)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let review = crate::config::ReviewConfig::default();
+        Self {
+            mode: "auto".into(),
+            layout: "unified".into(),
+            tmux: "popup".into(),
+            terminal: Vec::new(),
+            editor: String::new(),
+            syntax_theme: crate::highlight::DEFAULT_THEME.into(),
+            light_syntax_theme: DEFAULT_LIGHT_THEME.into(),
+            order: if review.risk_order { "risk" } else { "path" }.into(),
+            rules_file: review.rules_file,
+            commit_when_approved: review.commit_when_approved,
+            noise_defaults: review.noise_defaults,
+            noise: review.noise,
+            checks: review.checks,
+            reasons: review.reasons,
+            languages: Vec::new(),
+        }
+    }
+}
+
+/// Path to `config.toml`.
+pub fn config_path() -> PathBuf {
+    crate::highlight::config_dir().join("config.toml")
+}
+
+/// Parse all settings from `text` (`config.toml`). `fallback_theme` is used when
+/// `[highlight] theme` is absent or empty.
+pub fn parse(text: &str, fallback_theme: &str) -> Settings {
+    let review = crate::config::parse(text);
+    let table = text.parse::<toml::Table>().unwrap_or_default();
+    let ui = table.get("ui").and_then(toml::Value::as_table);
+
+    let ui_str = |key: &str, ok: &[&str], default: &str| {
+        let v = ui
+            .and_then(|u| u.get(key))
+            .and_then(toml::Value::as_str)
+            .map(|v| v.trim().to_ascii_lowercase());
+        match v.as_deref() {
+            Some("window") if key == "mode" => "gui".to_owned(),
+            Some("terminal") if key == "mode" => "tui".to_owned(),
+            Some(v) if ok.contains(&v) => v.to_owned(),
+            _ => default.to_owned(),
+        }
+    };
+
+    let terminal = match ui.and_then(|u| u.get("terminal")) {
+        Some(toml::Value::String(s)) => s.split_whitespace().map(String::from).collect(),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    let editor = ui
+        .and_then(|u| u.get("editor"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+
+    let highlight = table.get("highlight").and_then(toml::Value::as_table);
+    let syntax_theme = highlight
+        .and_then(|h| h.get("theme"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_theme)
+        .to_owned();
+    let light_syntax_theme = highlight
+        .and_then(|h| h.get("light_theme"))
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_LIGHT_THEME)
+        .to_owned();
+
+    let languages = table
+        .get("languages")
+        .and_then(toml::Value::as_table)
+        .map(|t| {
+            let sorted: BTreeMap<String, String> = t
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect();
+            sorted.into_iter().collect()
+        })
+        .unwrap_or_default();
+
+    Settings {
+        mode: ui_str("mode", &["auto", "gui", "tui"], "auto"),
+        layout: ui_str("layout", &["unified", "split", "auto"], "unified"),
+        tmux: ui_str("tmux", &["popup", "split", "window"], "popup"),
+        terminal,
+        editor,
+        syntax_theme,
+        light_syntax_theme,
+        order: if review.risk_order { "risk" } else { "path" }.into(),
+        rules_file: review.rules_file,
+        commit_when_approved: review.commit_when_approved,
+        noise_defaults: review.noise_defaults,
+        noise: review.noise,
+        checks: review.checks,
+        reasons: review.reasons,
+        languages,
+    }
+}
+
+/// Read `[highlight] light_theme` from `config.toml`, defaulting to `"light-plus"`.
+pub fn load_light_theme() -> String {
+    let Ok(text) = std::fs::read_to_string(config_path()) else {
+        return DEFAULT_LIGHT_THEME.to_owned();
+    };
+    parse(&text, crate::highlight::DEFAULT_THEME).light_syntax_theme
+}
+
+/// Load settings from `config.toml`, returning any TOML parse error without
+/// discarding defaults.
+pub fn load(fallback_theme: &str) -> (Settings, Option<String>) {
+    let path = config_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return (
+            Settings {
+                syntax_theme: fallback_theme.to_owned(),
+                ..Settings::default()
+            },
+            None,
+        );
+    };
+    if let Err(e) = text.parse::<DocumentMut>() {
+        return (
+            parse(&text, fallback_theme),
+            Some(format!(
+                "config.toml has invalid TOML ({e}); fix it before saving"
+            )),
+        );
+    }
+    (parse(&text, fallback_theme), None)
+}
+
+/// Set `key` in `table` (creating the table if missing), preserving comments
+/// around the replaced value.
+fn set(doc: &mut DocumentMut, table: &str, key: &str, v: Value) -> Result<(), String> {
+    let t = doc
+        .entry(table)
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .ok_or_else(|| format!("[{table}] in config.toml isn't a table"))?;
+    match t.get_mut(key).and_then(Item::as_value_mut) {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = v;
+            *old.decor_mut() = decor;
+        }
+        None => {
+            t.insert(key, Item::Value(v));
+        }
+    }
+    Ok(())
+}
+
+fn remove(doc: &mut DocumentMut, table: &str, key: &str) {
+    if let Some(t) = doc.get_mut(table).and_then(Item::as_table_like_mut) {
+        t.remove(key);
+    }
+}
+
+fn array(items: &[String]) -> Value {
+    Value::Array(items.iter().map(String::as_str).collect())
+}
+
+/// Return `text` with every key that differs between `old` and `new` updated.
+pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, String> {
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e| format!("config.toml isn't valid TOML ({e}); fix it first"))?;
+
+    let strs = [
+        ("ui", "mode", &old.mode, &new.mode),
+        ("ui", "layout", &old.layout, &new.layout),
+        ("ui", "tmux", &old.tmux, &new.tmux),
+        ("highlight", "theme", &old.syntax_theme, &new.syntax_theme),
+        (
+            "highlight",
+            "light_theme",
+            &old.light_syntax_theme,
+            &new.light_syntax_theme,
+        ),
+        ("review", "order", &old.order, &new.order),
+        ("review", "rules_file", &old.rules_file, &new.rules_file),
+    ];
+    for (table, key, o, n) in strs {
+        if o != n {
+            set(&mut doc, table, key, n.as_str().into())?;
+        }
+    }
+
+    if old.editor != new.editor {
+        let trimmed = new.editor.trim();
+        if trimmed.is_empty() {
+            remove(&mut doc, "ui", "editor");
+        } else {
+            set(&mut doc, "ui", "editor", trimmed.into())?;
+        }
+    }
+
+    if old.terminal != new.terminal {
+        if new.terminal.is_empty() {
+            remove(&mut doc, "ui", "terminal");
+        } else {
+            set(&mut doc, "ui", "terminal", array(&new.terminal))?;
+        }
+    }
+
+    if old.commit_when_approved != new.commit_when_approved {
+        set(
+            &mut doc,
+            "review",
+            "commit_when_approved",
+            new.commit_when_approved.into(),
+        )?;
+    }
+
+    if old.noise_defaults != new.noise_defaults {
+        set(
+            &mut doc,
+            "review",
+            "noise_defaults",
+            new.noise_defaults.into(),
+        )?;
+    }
+
+    if old.noise != new.noise {
+        set(&mut doc, "review", "noise", array(&new.noise))?;
+    }
+
+    if old.checks != new.checks {
+        set(&mut doc, "review", "checks", array(&new.checks))?;
+        remove(&mut doc, "review", "check");
+    }
+
+    if old.reasons != new.reasons {
+        set(&mut doc, "review", "reasons", array(&new.reasons))?;
+    }
+
+    if old.languages != new.languages {
+        let old_keys: Vec<String> = old.languages.iter().map(|(k, _)| k.clone()).collect();
+        let new_map: BTreeMap<&str, &str> = new
+            .languages
+            .iter()
+            .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
+            .map(|(k, v)| (k.trim(), v.trim()))
+            .collect();
+        if let Some(t) = doc.get_mut("languages").and_then(Item::as_table_like_mut) {
+            for k in &old_keys {
+                if !new_map.contains_key(k.as_str()) {
+                    t.remove(k);
+                }
+            }
+        }
+        for (k, v) in new_map {
+            set(&mut doc, "languages", k, v.into())?;
+        }
+    }
+
+    Ok(doc.to_string())
+}
+
+/// Persist changes from `old` to `new` into `config.toml` atomically.
+pub fn save(old: &Settings, new: &Settings) -> Result<(), String> {
+    if old == new {
+        return Ok(());
+    }
+    let dir = crate::highlight::config_dir();
+    let file = dir.join("config.toml");
+    let existing = std::fs::read_to_string(&file).ok();
+    let text = existing
+        .clone()
+        .unwrap_or_else(|| crate::highlight::EXAMPLE_CONFIG.to_owned());
+    let out = apply(&text, old, new)?;
+    if existing.as_deref() == Some(out.as_str()) {
+        return Ok(());
+    }
+    for sub in ["grammars", "themes", "extensions", "plugins"] {
+        std::fs::create_dir_all(dir.join(sub))
+            .map_err(|e| format!("{}: {e}", dir.join(sub).display()))?;
+    }
+    crate::store::write_atomic(&file, &out).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_round_trips_all_keys() {
+        let text = r#"# user comment
+[ui]
+mode = "gui"
+layout = "split"
+tmux = "window"
+terminal = ["kitty", "--single"]
+editor = "nvim"
+
+[highlight]
+theme = "nord"
+light_theme = "github-light"
+
+[review]
+order = "path"
+rules_file = "AGENTS.md"
+commit_when_approved = true
+noise_defaults = false
+noise = ["docs/gen/**"]
+checks = ["cargo test"]
+reasons = ["Needs a test"]
+
+[languages]
+"*.mdx" = "markdown"
+"#;
+        let old = parse(text, "dark-plus");
+        assert_eq!(old.mode, "gui");
+        assert_eq!(old.layout, "split");
+        assert_eq!(old.tmux, "window");
+        assert_eq!(old.terminal, ["kitty", "--single"]);
+        assert_eq!(old.editor, "nvim");
+        assert_eq!(old.syntax_theme, "nord");
+        assert_eq!(old.light_syntax_theme, "github-light");
+        assert_eq!(old.order, "path");
+        assert_eq!(old.rules_file, "AGENTS.md");
+        assert!(old.commit_when_approved);
+        assert!(!old.noise_defaults);
+        assert_eq!(old.noise, ["docs/gen/**"]);
+        assert_eq!(old.checks, ["cargo test"]);
+        assert_eq!(old.reasons, ["Needs a test"]);
+        assert_eq!(old.languages, vec![("*.mdx".into(), "markdown".into())]);
+
+        // No-op apply leaves file untouched.
+        assert_eq!(apply(text, &old, &old).unwrap(), text);
+
+        // Changing a subset preserves comments and untouched keys.
+        let mut new = old.clone();
+        new.layout = "auto".into();
+        new.light_syntax_theme = "catppuccin-latte".into();
+        new.editor = String::new();
+        new.noise_defaults = true;
+        new.languages.push(("Justfile".into(), "make".into()));
+        let out = apply(text, &old, &new).unwrap();
+        assert!(out.contains("# user comment"));
+        assert!(out.contains("layout = \"auto\""));
+        assert!(!out.contains("editor ="));
+        assert!(out.contains("noise_defaults = true"));
+        assert!(out.contains("Justfile = \"make\""));
+        let reparsed = parse(&out, "dark-plus");
+        assert_eq!(reparsed.layout, "auto");
+        assert_eq!(reparsed.light_syntax_theme, "catppuccin-latte");
+        assert_eq!(reparsed.editor, "");
+        assert!(reparsed.noise_defaults);
+        assert_eq!(
+            reparsed.languages,
+            vec![
+                ("*.mdx".into(), "markdown".into()),
+                ("Justfile".into(), "make".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_invalid_toml() {
+        let old = Settings::default();
+        let mut new = old.clone();
+        new.layout = "split".into();
+        assert!(apply("[ui\n", &old, &new).is_err());
+    }
+}

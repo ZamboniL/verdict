@@ -21,6 +21,8 @@ mod review;
 mod risk;
 mod search;
 mod session;
+#[cfg(feature = "gui")]
+mod settings;
 mod store;
 #[cfg(test)]
 mod testutil;

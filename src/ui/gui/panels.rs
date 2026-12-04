@@ -72,6 +72,18 @@ impl App {
                     self.submit(ui.ctx());
                 }
 
+                if icon_button(
+                    ui,
+                    Icon::Settings,
+                    "Settings  (Ctrl+, or ,)",
+                    self.settings.is_some(),
+                    pal,
+                )
+                .clicked()
+                {
+                    self.open_settings();
+                }
+
                 // Left zone: Serif "Verdict" / repo (+ subtle read-only or warning pills)
                 let mut left_w = ui.available_width();
                 if switcher {

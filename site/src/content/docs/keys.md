@@ -72,6 +72,7 @@ Pressing the key of a hunk's current decision clears it.
 | `Space` | fold or unfold the file | |
 | `t` | switch to the Turn overview tab (or open the turn panel in the terminal) | |
 | `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks | |
+| `Ctrl+,`, `,` | open the settings modal | window |
 | `?` | show the keys | |
 
 ## Submitting and leaving

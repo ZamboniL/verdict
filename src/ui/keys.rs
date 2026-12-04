@@ -101,6 +101,8 @@ pub enum Command {
     QuickOpen,
     /// Searchable command palette (`Ctrl+Shift+P`).
     Palette,
+    /// Open the Settings modal (`Ctrl+,` / `,`).
+    Settings,
     /// Toggle flat vs collapsible directory tree in the file rail (`T`).
     ToggleFileTree,
     /// Toggle "undecided only" filter in the file rail (`U`).
@@ -143,6 +145,7 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
             K::Char('P') => Some(C::Palette),
             K::Char('o') => Some(C::OpenEditor),
             K::Char('r') => Some(C::Reload),
+            K::Char(',') => Some(C::Settings),
             _ => None,
         };
     }
@@ -214,6 +217,7 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::PageDown => C::ScrollPage { down: true },
         K::PageUp => C::ScrollPage { down: false },
         K::Char('?') => C::Help,
+        K::Char(',') => C::Settings,
         K::Char('/') => C::Search,
         K::Char('T') => C::ToggleFileTree,
         K::Char('U') => C::FilterUndecided,
@@ -320,6 +324,7 @@ pub const HELP: &[HelpRow] = {
         ),
         row("Ctrl+P", "quick-open file or @symbol in the diff", Both),
         row("Ctrl+Shift+P", "command palette: search all actions", Both),
+        row("Ctrl+,, ,", "open settings", Gui),
         row("T", "toggle flat list / directory tree in file rail", Both),
         row(
             "U / F / \\",
@@ -620,6 +625,7 @@ pub const PALETTE: &[PaletteEntry] = {
         ),
         entry("View", "Reset horizontal scroll", "0", Both, C::ScrollHome),
         entry("View", "Show keyboard shortcuts help", "?", Both, C::Help),
+        entry("View", "Open settings", "Ctrl+, / ,", Gui, C::Settings),
         // Session
         entry("Review", "Reload diff from git", "Ctrl+R", Both, C::Reload),
         entry(
@@ -848,6 +854,17 @@ mod tests {
     fn every_help_key_is_bound() {
         // The first key of each row, as typed.
         for r in HELP {
+            if r.keys.starts_with("Ctrl+,") {
+                assert_eq!(
+                    command(Key::Char(','), true, false),
+                    Some(Command::Settings)
+                );
+                assert_eq!(
+                    command(Key::Char(','), false, false),
+                    Some(Command::Settings)
+                );
+                continue;
+            }
             let first = r.keys.trim().split([',', ' ']).next().unwrap();
             let key = match first {
                 "Enter" => Key::Enter,

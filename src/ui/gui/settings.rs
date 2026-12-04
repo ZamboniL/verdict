@@ -1,0 +1,1967 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Settings modal (`Ctrl+,` / `,` or the top-bar gear icon): a two-pane
+//! floating modal with sidebar navigation, live search, visual layout/theme
+//! cards, grouped setting rows, and automatic in-place saving to `config.toml`.
+
+use super::App;
+use super::icons::{self, Icon};
+use super::theme::{Palette, ThemePref, mono_light, mono_medium, sans_medium, sans_semibold, tint};
+use super::widgets::text_link;
+use crate::settings::{self, Settings};
+use crate::ui::REG;
+use crate::ui::keys::{HELP, Where};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, FontId, Key, Order, Rect, RichText, Sense, Stroke,
+    TextFormat, pos2, text::LayoutJob, vec2,
+};
+use std::collections::HashMap;
+
+/// Sidebar sections of the Settings modal.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Section {
+    General,
+    Appearance,
+    Review,
+    ChecksAndReasons,
+    Languages,
+    Shortcuts,
+}
+
+impl Section {
+    const ALL: &'static [Section] = &[
+        Section::General,
+        Section::Appearance,
+        Section::Review,
+        Section::ChecksAndReasons,
+        Section::Languages,
+        Section::Shortcuts,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Section::General => "General",
+            Section::Appearance => "Appearance",
+            Section::Review => "Review",
+            Section::ChecksAndReasons => "Checks & Reasons",
+            Section::Languages => "Languages",
+            Section::Shortcuts => "Shortcuts",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Section::General => {
+                "Configure default diff layout, interface mode, and external tools."
+            }
+            Section::Appearance => {
+                "Choose the window palette, syntax theme, and session view options."
+            }
+            Section::Review => {
+                "Control file ordering, commit prompts, project rules, and noise filters."
+            }
+            Section::ChecksAndReasons => {
+                "Manage automatic review checks and quick-pick feedback reasons."
+            }
+            Section::Languages => "Map file path globs to syntax highlighting languages.",
+            Section::Shortcuts => "Keyboard shortcuts available in the review window.",
+        }
+    }
+}
+
+/// Which syntax-theme picker dropdown (if any) is currently expanded.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum ThemePicker {
+    Dark,
+    Light,
+}
+
+/// Live state for the open Settings modal.
+pub(super) struct SettingsModal {
+    section: Section,
+    search: String,
+    /// Last persisted snapshot of `config.toml`, used for minimal diffed writes.
+    saved: Settings,
+    /// Current draft being edited in the modal.
+    draft: Settings,
+    /// Space-joined editing buffer for `[ui] terminal` so untouched entries with
+    /// spaces in arguments are never mangled.
+    terminal_buf: String,
+    /// Available syntax themes from the highlight registry.
+    themes: Vec<String>,
+    /// Which inline syntax-theme picker dropdown is expanded, if any.
+    theme_picker: Option<ThemePicker>,
+    theme_search: String,
+    /// Theme currently hovered in an open picker dropdown, for live preview.
+    hovered_theme: Option<(ThemePicker, String)>,
+    /// Cached syntax-highlighted preview lines per theme name.
+    preview_cache: HashMap<String, Vec<crate::highlight::Line>>,
+    /// Inline "add item" buffers for list settings.
+    new_noise: String,
+    new_check: String,
+    new_reason: String,
+    new_lang_glob: String,
+    new_lang_name: String,
+    /// Error from loading or saving `config.toml` (refuses to overwrite broken TOML).
+    error: Option<String>,
+    /// Short status line shown in the sidebar footer after saving.
+    status: Option<String>,
+    /// Focus the sidebar search input on the next frame.
+    focus_search: bool,
+}
+
+impl SettingsModal {
+    fn open(current_syntax_theme: Option<&str>) -> Self {
+        let reg_theme = REG
+            .get()
+            .map(|r| r.theme_name.as_str())
+            .unwrap_or(crate::highlight::DEFAULT_THEME);
+        let fallback = current_syntax_theme.unwrap_or(reg_theme);
+        let (loaded, error) = settings::load(fallback);
+        let mut themes: Vec<String> = REG
+            .get()
+            .map(|r| r.themes.iter().map(|(name, _)| name.clone()).collect())
+            .unwrap_or_else(|| vec![crate::highlight::DEFAULT_THEME.to_owned()]);
+        if !themes.iter().any(|t| t == &loaded.syntax_theme) {
+            themes.push(loaded.syntax_theme.clone());
+        }
+        if !themes.iter().any(|t| t == &loaded.light_syntax_theme) {
+            themes.push(loaded.light_syntax_theme.clone());
+        }
+        themes.sort();
+        let terminal_buf = loaded.terminal.join(" ");
+        Self {
+            section: Section::General,
+            search: String::new(),
+            saved: loaded.clone(),
+            draft: loaded,
+            terminal_buf,
+            themes,
+            theme_picker: None,
+            theme_search: String::new(),
+            hovered_theme: None,
+            preview_cache: HashMap::new(),
+            new_noise: String::new(),
+            new_check: String::new(),
+            new_reason: String::new(),
+            new_lang_glob: String::new(),
+            new_lang_name: String::new(),
+            error,
+            status: None,
+            focus_search: true,
+        }
+    }
+
+    /// Persist any changes in `self.draft` to `config.toml`. Returns `true` if
+    /// something was written.
+    fn persist(&mut self) -> bool {
+        if self.draft == self.saved {
+            return false;
+        }
+        match settings::save(&self.saved, &self.draft) {
+            Ok(()) => {
+                self.saved = self.draft.clone();
+                self.error = None;
+                self.status = Some("Saved to config.toml".into());
+                true
+            }
+            Err(e) => {
+                self.error = Some(e);
+                false
+            }
+        }
+    }
+}
+
+/// Immediate side-effects requested by widgets inside the Settings modal.
+#[derive(Default)]
+struct LiveChanges {
+    set_theme: Option<ThemePref>,
+    set_syntax_theme: Option<String>,
+    set_light_syntax_theme: Option<String>,
+    set_split: Option<bool>,
+    toggle_wrap: bool,
+    toggle_sync_scroll: bool,
+    toggle_whitespace: bool,
+    toggle_tree: bool,
+    open_config_in_editor: bool,
+}
+
+impl App {
+    /// Open the Settings modal, closing any other floating overlay.
+    pub(super) fn open_settings(&mut self) {
+        self.quick_open = None;
+        self.cmd_palette = None;
+        self.peek.popup = None;
+        self.settings = Some(SettingsModal::open(self.syntax_theme_override.as_deref()));
+    }
+
+    /// Render the Antigravity-inspired Settings modal when open.
+    pub(super) fn settings_overlay(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let Some(mut modal) = self.settings.take() else {
+            return;
+        };
+        let mut close = false;
+        let screen = ctx.content_rect();
+
+        // Dimmed scrim; clicking outside closes the modal.
+        let scrim_alpha = if pal.is_light { 95 } else { 150 };
+        egui::Area::new(egui::Id::unique("settings_scrim"))
+            .order(Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let resp = ui.allocate_response(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(screen, 0, Color32::from_black_alpha(scrim_alpha));
+                if resp.clicked() {
+                    close = true;
+                }
+            });
+
+        // Escape closes the theme picker first, or closes the modal.
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if modal.theme_picker.is_some() {
+                modal.theme_picker = None;
+                modal.hovered_theme = None;
+            } else {
+                close = true;
+            }
+        }
+
+        if close {
+            modal.persist();
+            self.apply_review_settings(&modal.draft);
+            return;
+        }
+
+        let modal_w = (screen.width() - 80.0).clamp(640.0, 920.0);
+        let modal_h = (screen.height() - 64.0).clamp(460.0, 680.0);
+        let modal_rect = Rect::from_center_size(screen.center(), vec2(modal_w, modal_h));
+        let sidebar_w = 216.0_f32.min(modal_w * 0.30);
+
+        let mut changes = LiveChanges::default();
+        let cur_theme_pref = self.theme_pref;
+        let cur_wrap = self.wrap;
+        let cur_sync = self.sync_scroll;
+        let cur_ws = self.r.ignore_ws;
+        let cur_tree = self.rail.tree;
+
+        egui::Area::new(egui::Id::unique("settings_modal"))
+            .order(Order::Foreground)
+            .fixed_pos(modal_rect.min)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(pal.canvas)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(CornerRadius::same(12))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if pal.is_light { 36 } else { 140 }),
+                    })
+                    .show(ui, |ui| {
+                        let inner_rect = Rect::from_min_size(ui.cursor().min, modal_rect.size());
+                        ui.allocate_rect(inner_rect, Sense::hover());
+
+                        let sidebar_rect = Rect::from_min_size(
+                            inner_rect.min,
+                            vec2(sidebar_w, inner_rect.height()),
+                        );
+                        let content_rect = Rect::from_min_max(
+                            pos2(sidebar_rect.right(), inner_rect.top()),
+                            inner_rect.max,
+                        );
+
+                        // Paint left sidebar background with matching left rounded corners.
+                        ui.painter().rect_filled(
+                            sidebar_rect,
+                            CornerRadius {
+                                nw: 12,
+                                sw: 12,
+                                ne: 0,
+                                se: 0,
+                            },
+                            pal.sidebar,
+                        );
+                        ui.painter().vline(
+                            sidebar_rect.right(),
+                            inner_rect.y_range(),
+                            Stroke::new(1.0, pal.border),
+                        );
+
+                        // ── Left Sidebar ──
+                        let mut side_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(sidebar_rect.shrink2(vec2(12.0, 14.0)))
+                                .layout(egui::Layout::top_down(Align::Min)),
+                        );
+                        draw_sidebar(&mut side_ui, &mut modal, pal, &mut changes);
+
+                        // ── Right Content Pane ──
+                        let mut body_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(content_rect.shrink2(vec2(28.0, 22.0)))
+                                .layout(egui::Layout::top_down(Align::Min)),
+                        );
+                        if draw_content(
+                            &mut body_ui,
+                            &mut modal,
+                            pal,
+                            cur_theme_pref,
+                            cur_wrap,
+                            cur_sync,
+                            cur_ws,
+                            cur_tree,
+                            &mut changes,
+                        ) {
+                            close = true;
+                        }
+                    });
+            });
+
+        // Persist any changes to config.toml and apply live updates to the open review.
+        let saved_now = modal.persist();
+        if saved_now {
+            self.apply_review_settings(&modal.draft);
+        }
+        if let Some(pref) = changes.set_theme {
+            self.set_theme_pref(ctx, pref);
+        }
+        if let Some(st) = changes.set_syntax_theme {
+            self.set_syntax_theme(ctx, st);
+        }
+        if let Some(lt) = changes.set_light_syntax_theme {
+            self.set_light_syntax_theme(ctx, lt);
+        }
+        if let Some(split) = changes.set_split
+            && self.r.split != split
+        {
+            self.r.toggle_split();
+        }
+        if changes.toggle_wrap {
+            self.wrap = !self.wrap;
+        }
+        if changes.toggle_sync_scroll {
+            self.sync_scroll = !self.sync_scroll;
+        }
+        if changes.toggle_whitespace {
+            self.r.toggle_ignore_ws();
+            self.expanded_gaps.clear();
+            super::code::clear_galley_cache(ctx);
+        }
+        if changes.toggle_tree {
+            self.rail.tree = !self.rail.tree;
+        }
+        if changes.open_config_in_editor {
+            let path = settings::config_path();
+            self.open_editor_target(crate::nav::EditorTarget { path, line: 1 });
+        }
+
+        if !close {
+            self.settings = Some(modal);
+        }
+    }
+
+    /// Sync live `ReviewConfig` fields from updated `Settings` into the open review.
+    fn apply_review_settings(&mut self, s: &Settings) {
+        self.r.cfg.risk_order = s.order != "path";
+        self.r.cfg.rules_file = if s.rules_file.trim().is_empty() {
+            "CLAUDE.md".into()
+        } else {
+            s.rules_file.clone()
+        };
+        self.r.cfg.commit_when_approved = s.commit_when_approved;
+        self.r.cfg.noise_defaults = s.noise_defaults;
+        self.r.cfg.noise = s.noise.clone();
+        self.r.cfg.checks = s.checks.clone();
+        self.r.cfg.reasons = s.reasons.clone();
+    }
+}
+
+fn draw_sidebar(
+    ui: &mut egui::Ui,
+    modal: &mut SettingsModal,
+    pal: &Palette,
+    changes: &mut LiveChanges,
+) {
+    let full = ui.max_rect();
+    let footer_h = 56.0;
+    let nav_rect = Rect::from_min_max(full.min, pos2(full.right(), full.bottom() - footer_h));
+    let footer_rect = Rect::from_min_max(pos2(full.left(), full.bottom() - footer_h), full.max);
+
+    // Top search + nav list
+    let mut nav_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(nav_rect)
+            .layout(egui::Layout::top_down(Align::Min)),
+    );
+    nav_ui.spacing_mut().item_spacing.y = 4.0;
+
+    // Rounded pill search box with leading magnifying glass icon
+    egui::Frame::new()
+        .fill(pal.subtle)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(8, 5))
+        .show(&mut nav_ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                icons::label(ui, Icon::Search, pal.faint);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut modal.search)
+                        .id(egui::Id::unique("settings_search_input"))
+                        .frame(egui::Frame::NONE)
+                        .hint_text(
+                            RichText::new("Search settings")
+                                .font(FontId::proportional(12.5))
+                                .color(pal.faint),
+                        )
+                        .desired_width(f32::INFINITY)
+                        .font(FontId::proportional(12.5)),
+                );
+                if std::mem::take(&mut modal.focus_search) {
+                    resp.request_focus();
+                }
+            });
+        });
+
+    nav_ui.add_space(10.0);
+    nav_ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Settings")
+                .font(sans_medium(11.0))
+                .color(pal.faint),
+        );
+    });
+    nav_ui.add_space(2.0);
+
+    let searching = !modal.search.trim().is_empty();
+    for &sec in Section::ALL {
+        let active = !searching && modal.section == sec;
+        let w = nav_ui.available_width();
+        let (rect, resp) = nav_ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if nav_ui.is_rect_visible(rect) {
+            let fill = if active {
+                pal.hover
+            } else if resp.hovered() {
+                pal.subtle
+            } else {
+                Color32::TRANSPARENT
+            };
+            if fill != Color32::TRANSPARENT {
+                nav_ui
+                    .painter()
+                    .rect_filled(rect, CornerRadius::same(7), fill);
+            }
+            let (font, col) = if active {
+                (sans_medium(13.0), pal.text)
+            } else if resp.hovered() {
+                (FontId::proportional(13.0), pal.text)
+            } else {
+                (FontId::proportional(13.0), pal.muted)
+            };
+            let galley = nav_ui
+                .painter()
+                .layout_no_wrap(sec.label().to_owned(), font, col);
+            let pos = pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0);
+            nav_ui.painter().galley(pos, galley, col);
+        }
+        if resp.clicked() {
+            modal.section = sec;
+            modal.search.clear();
+            modal.theme_picker = None;
+            modal.hovered_theme = None;
+        }
+    }
+
+    // Bottom footer: save status + config.toml link
+    let mut foot_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(footer_rect)
+            .layout(egui::Layout::top_down(Align::Min)),
+    );
+    foot_ui.painter().hline(
+        footer_rect.x_range(),
+        footer_rect.top(),
+        Stroke::new(1.0, pal.border_soft),
+    );
+    foot_ui.add_space(8.0);
+    if let Some(err) = &modal.error {
+        foot_ui
+            .label(
+                RichText::new("TOML error")
+                    .font(sans_medium(11.0))
+                    .color(pal.red),
+            )
+            .on_hover_text(err);
+    } else if let Some(status) = &modal.status {
+        foot_ui.label(
+            RichText::new(status)
+                .font(FontId::proportional(11.0))
+                .color(pal.green),
+        );
+    } else {
+        foot_ui.label(
+            RichText::new("Changes save automatically")
+                .font(FontId::proportional(11.0))
+                .color(pal.faint),
+        );
+    }
+    foot_ui.add_space(2.0);
+    let cfg_path = settings::config_path();
+    let short_path = short_config_path(&cfg_path);
+    if text_link(&mut foot_ui, &short_path, pal.muted, pal.text)
+        .on_hover_text(format!("Open {} in external editor", cfg_path.display()))
+        .clicked()
+    {
+        changes.open_config_in_editor = true;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_content(
+    ui: &mut egui::Ui,
+    modal: &mut SettingsModal,
+    pal: &Palette,
+    cur_theme_pref: ThemePref,
+    cur_wrap: bool,
+    cur_sync: bool,
+    cur_ws: bool,
+    cur_tree: bool,
+    changes: &mut LiveChanges,
+) -> bool {
+    let mut close = false;
+    let query = modal.search.trim().to_ascii_lowercase();
+    let searching = !query.is_empty();
+
+    // Header row: Title + subtitle on left, × close button on right
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let title = if searching {
+                "Search results"
+            } else {
+                modal.section.label()
+            };
+            ui.label(
+                RichText::new(title)
+                    .font(sans_semibold(18.5))
+                    .color(pal.text),
+            );
+            let sub = if searching {
+                format!("Settings matching \"{}\"", modal.search.trim())
+            } else {
+                modal.section.subtitle().to_owned()
+            };
+            ui.label(
+                RichText::new(sub)
+                    .font(FontId::proportional(12.5))
+                    .color(pal.muted),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
+            let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+            let resp = resp
+                .on_hover_text("Close settings  (Esc)")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.hovered() {
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(6), pal.hover);
+            }
+            let col = if resp.hovered() { pal.text } else { pal.muted };
+            icons::paint(ui.painter(), rect.center(), Icon::Close, col);
+            if resp.clicked() {
+                close = true;
+            }
+        });
+    });
+
+    if let Some(err) = &modal.error {
+        ui.add_space(10.0);
+        egui::Frame::new()
+            .fill(pal.red_bg)
+            .stroke(Stroke::new(1.0, pal.red_bd))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(err)
+                        .font(FontId::proportional(12.0))
+                        .color(pal.red),
+                );
+            });
+    }
+
+    ui.add_space(16.0);
+
+    egui::ScrollArea::vertical()
+        .id_salt(("settings_scroll", modal.section, searching))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 18.0;
+            if searching {
+                draw_search_results(
+                    ui,
+                    modal,
+                    pal,
+                    &query,
+                    cur_theme_pref,
+                    cur_wrap,
+                    cur_sync,
+                    cur_ws,
+                    cur_tree,
+                    changes,
+                );
+            } else {
+                match modal.section {
+                    Section::General => draw_general(ui, modal, pal, changes),
+                    Section::Appearance => draw_appearance(
+                        ui,
+                        modal,
+                        pal,
+                        cur_theme_pref,
+                        cur_wrap,
+                        cur_sync,
+                        cur_ws,
+                        cur_tree,
+                        changes,
+                    ),
+                    Section::Review => draw_review(ui, modal, pal),
+                    Section::ChecksAndReasons => draw_checks_and_reasons(ui, modal, pal),
+                    Section::Languages => draw_languages(ui, modal, pal),
+                    Section::Shortcuts => draw_shortcuts(ui, pal, ""),
+                }
+            }
+            ui.add_space(12.0);
+        });
+
+    close
+}
+
+fn draw_general(
+    ui: &mut egui::Ui,
+    modal: &mut SettingsModal,
+    pal: &Palette,
+    changes: &mut LiveChanges,
+) {
+    // 1. Visual Interface Layout cards (inspired by Antigravity's layout cards)
+    group_heading(
+        ui,
+        "Diff Layout",
+        Some("How hunks open by default. Press s to toggle while reviewing."),
+        pal,
+    );
+    ui.columns(3, |cols| {
+        let cards = [
+            (
+                "unified",
+                Icon::Rows,
+                "Unified",
+                "Single column with removed and added lines interleaved.",
+            ),
+            (
+                "split",
+                Icon::Columns,
+                "Split",
+                "Old and new versions shown side by side.",
+            ),
+            (
+                "auto",
+                Icon::AutoLayout,
+                "Auto",
+                "Side by side when the window is wide enough, unified otherwise.",
+            ),
+        ];
+        for (i, (val, icon, title, desc)) in cards.into_iter().enumerate() {
+            let selected = modal.draft.layout == val;
+            if choice_card(&mut cols[i], icon, title, desc, selected, pal).clicked() {
+                modal.draft.layout = val.to_owned();
+                if val == "unified" {
+                    changes.set_split = Some(false);
+                } else if val == "split" {
+                    changes.set_split = Some(true);
+                }
+            }
+        }
+    });
+
+    // 2. Application & External Tools card
+    group_heading(
+        ui,
+        "Interface & Tools",
+        Some("Choose how verdict launches and which external tools it calls."),
+        pal,
+    );
+    setting_card(ui, pal, |ui| {
+        setting_row(
+            ui,
+            "Default interface",
+            "Window when a display is available, or always force window or terminal.",
+            pal,
+            false,
+            |ui| {
+                segmented_control(
+                    ui,
+                    &mut modal.draft.mode,
+                    &[("auto", "Auto"), ("gui", "Window"), ("tui", "Terminal")],
+                    pal,
+                );
+            },
+        );
+        setting_row(
+            ui,
+            "External editor",
+            "Opened on e / Ctrl+O (e.g. code, nvim, zed, or template with {file} {line}).",
+            pal,
+            true,
+            |ui| {
+                text_input(ui, &mut modal.draft.editor, "code, nvim, zed…", 220.0, pal);
+            },
+        );
+        setting_row(
+            ui,
+            "tmux placement",
+            "Where the Claude Code hook opens the terminal interface inside tmux.",
+            pal,
+            true,
+            |ui| {
+                segmented_control(
+                    ui,
+                    &mut modal.draft.tmux,
+                    &[("popup", "Popup"), ("split", "Split"), ("window", "Window")],
+                    pal,
+                );
+            },
+        );
+        setting_row(
+            ui,
+            "Terminal emulator",
+            "Command prefix for launching terminal reviews or terminal editors outside tmux.",
+            pal,
+            true,
+            |ui| {
+                let resp = text_input(ui, &mut modal.terminal_buf, "wezterm start --", 220.0, pal);
+                if resp.changed() {
+                    modal.draft.terminal = modal
+                        .terminal_buf
+                        .split_whitespace()
+                        .map(String::from)
+                        .collect();
+                }
+            },
+        );
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_appearance(
+    ui: &mut egui::Ui,
+    modal: &mut SettingsModal,
+    pal: &Palette,
+    cur_theme_pref: ThemePref,
+    cur_wrap: bool,
+    cur_sync: bool,
+    cur_ws: bool,
+    cur_tree: bool,
+    changes: &mut LiveChanges,
+) {
+    // 1. Window Theme visual cards
+    group_heading(
+        ui,
+        "Window Theme",
+        Some("Switch the window palette immediately. Remembered in window.json."),
+        pal,
+    );
+    ui.columns(3, |cols| {
+        if choice_card(
+            &mut cols[0],
+            Icon::Monitor,
+            "System",
+            "Follow your operating system's light or dark appearance.",
+            cur_theme_pref == ThemePref::System,
+            pal,
+        )
+        .clicked()
+        {
+            changes.set_theme = Some(ThemePref::System);
+        }
+        if choice_card(
+            &mut cols[1],
+            Icon::Moon,
+            "Graphite",
+            "Dark surface palette paired with your dark syntax theme.",
+            cur_theme_pref == ThemePref::Graphite,
+            pal,
+        )
+        .clicked()
+        {
+            changes.set_theme = Some(ThemePref::Graphite);
+        }
+        if choice_card(
+            &mut cols[2],
+            Icon::Sun,
+            "Stone Light",
+            "Warm light palette paired with your light syntax theme.",
+            cur_theme_pref == ThemePref::StoneLight,
+            pal,
+        )
+        .clicked()
+        {
+            changes.set_theme = Some(ThemePref::StoneLight);
+        }
+    });
+
+    // 2. Syntax Highlighting card
+    group_heading(
+        ui,
+        "Syntax Highlighting",
+        Some("Any built-in theme or custom VS Code theme in ~/.config/verdict/themes/."),
+        pal,
+    );
+    setting_card(ui, pal, |ui| {
+        setting_row(
+            ui,
+            "Dark syntax theme",
+            "Used in Graphite dark mode and the terminal interface.",
+            pal,
+            false,
+            |ui| {
+                let open = modal.theme_picker == Some(ThemePicker::Dark);
+                if dropdown_button(ui, &modal.draft.syntax_theme, open, pal).clicked() {
+                    modal.theme_picker = (!open).then_some(ThemePicker::Dark);
+                    modal.theme_search.clear();
+                    modal.hovered_theme = None;
+                }
+            },
+        );
+        let dark_preview_name = modal
+            .hovered_theme
+            .as_ref()
+            .filter(|(p, _)| *p == ThemePicker::Dark)
+            .map(|(_, name)| name.as_str())
+            .unwrap_or(&modal.draft.syntax_theme)
+            .to_owned();
+        syntax_preview(
+            ui,
+            &dark_preview_name,
+            &Palette::GRAPHITE,
+            &mut modal.preview_cache,
+        );
+        if modal.theme_picker == Some(ThemePicker::Dark) {
+            let (picked, hovered) = theme_picker_drawer(
+                ui,
+                ThemePicker::Dark,
+                &modal.themes,
+                &mut modal.theme_search,
+                &modal.draft.syntax_theme,
+                pal,
+            );
+            modal.hovered_theme = hovered.map(|n| (ThemePicker::Dark, n));
+            if let Some(picked) = picked {
+                modal.draft.syntax_theme = picked.clone();
+                modal.theme_picker = None;
+                modal.hovered_theme = None;
+                changes.set_syntax_theme = Some(picked);
+            }
+        }
+
+        setting_row(
+            ui,
+            "Light syntax theme",
+            "Used in Stone Light mode.",
+            pal,
+            true,
+            |ui| {
+                let open = modal.theme_picker == Some(ThemePicker::Light);
+                if dropdown_button(ui, &modal.draft.light_syntax_theme, open, pal).clicked() {
+                    modal.theme_picker = (!open).then_some(ThemePicker::Light);
+                    modal.theme_search.clear();
+                    modal.hovered_theme = None;
+                }
+            },
+        );
+        let light_preview_name = modal
+            .hovered_theme
+            .as_ref()
+            .filter(|(p, _)| *p == ThemePicker::Light)
+            .map(|(_, name)| name.as_str())
+            .unwrap_or(&modal.draft.light_syntax_theme)
+            .to_owned();
+        syntax_preview(
+            ui,
+            &light_preview_name,
+            &Palette::STONE_LIGHT,
+            &mut modal.preview_cache,
+        );
+        if modal.theme_picker == Some(ThemePicker::Light) {
+            let (picked, hovered) = theme_picker_drawer(
+                ui,
+                ThemePicker::Light,
+                &modal.themes,
+                &mut modal.theme_search,
+                &modal.draft.light_syntax_theme,
+                pal,
+            );
+            modal.hovered_theme = hovered.map(|n| (ThemePicker::Light, n));
+            if let Some(picked) = picked {
+                modal.draft.light_syntax_theme = picked.clone();
+                modal.theme_picker = None;
+                modal.hovered_theme = None;
+                changes.set_light_syntax_theme = Some(picked);
+            }
+        }
+    });
+
+    // 3. Current Session View toggles
+    group_heading(
+        ui,
+        "Current Session View",
+        Some("Live toggles for the open review window."),
+        pal,
+    );
+    setting_card(ui, pal, |ui| {
+        setting_row(
+            ui,
+            "Word wrap",
+            "Soft-wrap long code lines instead of scrolling horizontally (W).",
+            pal,
+            false,
+            |ui| {
+                if bool_segmented(ui, cur_wrap, pal) {
+                    changes.toggle_wrap = true;
+                }
+            },
+        );
+        setting_row(
+            ui,
+            "Sync horizontal scroll",
+            "Keep old and new split panes aligned when scrolling sideways.",
+            pal,
+            true,
+            |ui| {
+                if bool_segmented(ui, cur_sync, pal) {
+                    changes.toggle_sync_scroll = true;
+                }
+            },
+        );
+        setting_row(
+            ui,
+            "Ignore whitespace",
+            "Hide whitespace-only line changes (b).",
+            pal,
+            true,
+            |ui| {
+                if bool_segmented(ui, cur_ws, pal) {
+                    changes.toggle_whitespace = true;
+                }
+            },
+        );
+        setting_row(
+            ui,
+            "Directory tree rail",
+            "Group files into collapsible folders in the left rail (T).",
+            pal,
+            true,
+            |ui| {
+                if bool_segmented(ui, cur_tree, pal) {
+                    changes.toggle_tree = true;
+                }
+            },
+        );
+    });
+}
+
+fn draw_review(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette) {
+    group_heading(
+        ui,
+        "Workflow",
+        Some("Configure how files are ordered and what happens on submit."),
+        pal,
+    );
+    setting_card(ui, pal, |ui| {
+        setting_row(
+            ui,
+            "File order",
+            "Show files with risk flags first, or keep git's path order.",
+            pal,
+            false,
+            |ui| {
+                segmented_control(
+                    ui,
+                    &mut modal.draft.order,
+                    &[("risk", "Risk first"), ("path", "Git path")],
+                    pal,
+                );
+            },
+        );
+        setting_row(
+            ui,
+            "Commit when approved",
+            "Ask the agent to commit automatically when every hunk is approved with no feedback.",
+            pal,
+            true,
+            |ui| {
+                if bool_segmented(ui, modal.draft.commit_when_approved, pal) {
+                    modal.draft.commit_when_approved = !modal.draft.commit_when_approved;
+                }
+            },
+        );
+        setting_row(
+            ui,
+            "Project rules file",
+            "Repo-relative file where the agent adds lasting rules created with !.",
+            pal,
+            true,
+            |ui| {
+                text_input(ui, &mut modal.draft.rules_file, "CLAUDE.md", 200.0, pal);
+            },
+        );
+    });
+
+    group_heading(
+        ui,
+        "Noise Filtering",
+        Some("Noise files start folded, sort last, and can be approved together with z."),
+        pal,
+    );
+    setting_card(ui, pal, |ui| {
+        setting_row(
+            ui,
+            "Built-in noise globs",
+            "Treat lockfiles, minified, and generated files from language packs as noise.",
+            pal,
+            false,
+            |ui| {
+                if bool_segmented(ui, modal.draft.noise_defaults, pal) {
+                    modal.draft.noise_defaults = !modal.draft.noise_defaults;
+                }
+            },
+        );
+        row_divider(ui, pal);
+        list_editor(
+            ui,
+            "Extra noise globs",
+            "Repo-relative globs like docs/api/** or **/*.snap.",
+            &mut modal.draft.noise,
+            &mut modal.new_noise,
+            "Add glob pattern…",
+            true,
+            pal,
+        );
+    });
+}
+
+fn draw_checks_and_reasons(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette) {
+    group_heading(
+        ui,
+        "Review Checks",
+        Some("Shell commands run in the background when a working-tree review opens."),
+        pal,
+    );
+    setting_card(ui, pal, |ui| {
+        list_editor(
+            ui,
+            "Check commands",
+            "Failures appear in the Turn tab and are included in review feedback.",
+            &mut modal.draft.checks,
+            &mut modal.new_check,
+            "Add command (e.g. cargo test)…",
+            true,
+            pal,
+        );
+    });
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Quick-Pick Reasons")
+                .font(sans_medium(13.0))
+                .color(pal.text),
+        );
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if text_link(ui, "Reset defaults", pal.muted, pal.text).clicked() {
+                modal.draft.reasons = crate::config::DEFAULT_REASONS
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect();
+            }
+        });
+    });
+    setting_card(ui, pal, |ui| {
+        list_editor(
+            ui,
+            "Saved reason chips",
+            "Clickable chips shown inside reject and comment composers.",
+            &mut modal.draft.reasons,
+            &mut modal.new_reason,
+            "Add a saved reason…",
+            false,
+            pal,
+        );
+    });
+}
+
+fn draw_languages(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette) {
+    group_heading(
+        ui,
+        "File Associations",
+        Some("Map file names or repo-relative globs to a grammar from `verdict langs`."),
+        pal,
+    );
+    setting_card(ui, pal, |ui| {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if modal.draft.languages.is_empty() {
+                    ui.label(
+                        RichText::new("No custom file associations configured.")
+                            .font(FontId::proportional(12.0))
+                            .color(pal.faint),
+                    );
+                } else {
+                    let mut remove_idx = None;
+                    for (idx, (glob, lang)) in modal.draft.languages.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(glob)
+                                    .font(FontId::monospace(12.0))
+                                    .color(pal.text),
+                            );
+                            ui.label(
+                                RichText::new("→")
+                                    .font(FontId::proportional(12.0))
+                                    .color(pal.faint),
+                            );
+                            ui.label(RichText::new(lang).font(mono_medium(12.0)).color(pal.blue));
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                if small_remove_button(ui, pal).clicked() {
+                                    remove_idx = Some(idx);
+                                }
+                            });
+                        });
+                    }
+                    if let Some(i) = remove_idx {
+                        modal.draft.languages.remove(i);
+                    }
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let r1 = text_input(ui, &mut modal.new_lang_glob, "*.mdx", 160.0, pal);
+                    let r2 = text_input(ui, &mut modal.new_lang_name, "markdown", 140.0, pal);
+                    let submit = (r1.lost_focus() || r2.lost_focus())
+                        && ui.input(|i| i.key_pressed(Key::Enter));
+                    let can_add = !modal.new_lang_glob.trim().is_empty()
+                        && !modal.new_lang_name.trim().is_empty();
+                    if (small_action_button(ui, "Add", can_add, pal).clicked() || submit) && can_add
+                    {
+                        let g = modal.new_lang_glob.trim().to_owned();
+                        let l = modal.new_lang_name.trim().to_owned();
+                        if let Some(existing) =
+                            modal.draft.languages.iter_mut().find(|(k, _)| *k == g)
+                        {
+                            existing.1 = l;
+                        } else {
+                            modal.draft.languages.push((g, l));
+                            modal.draft.languages.sort_by(|a, b| a.0.cmp(&b.0));
+                        }
+                        modal.new_lang_glob.clear();
+                        modal.new_lang_name.clear();
+                    }
+                });
+            });
+    });
+}
+
+fn draw_shortcuts(ui: &mut egui::Ui, pal: &Palette, query: &str) {
+    let rows: Vec<_> = HELP
+        .iter()
+        .filter(|r| r.on != Where::Tui)
+        .filter(|r| {
+            query.is_empty()
+                || r.keys.to_ascii_lowercase().contains(query)
+                || r.what.to_ascii_lowercase().contains(query)
+        })
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    setting_card(ui, pal, |ui| {
+        for (i, r) in rows.iter().enumerate() {
+            if i > 0 {
+                row_divider(ui, pal);
+            }
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(14, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(r.what.trim())
+                                .font(FontId::proportional(12.5))
+                                .color(pal.text),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            egui::Frame::new()
+                                .fill(pal.subtle)
+                                .stroke(Stroke::new(1.0, pal.border))
+                                .corner_radius(CornerRadius::same(5))
+                                .inner_margin(egui::Margin::symmetric(7, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(r.keys.trim())
+                                            .font(mono_light(11.0))
+                                            .color(pal.muted),
+                                    );
+                                });
+                        });
+                    });
+                });
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_search_results(
+    ui: &mut egui::Ui,
+    modal: &mut SettingsModal,
+    pal: &Palette,
+    q: &str,
+    cur_theme_pref: ThemePref,
+    cur_wrap: bool,
+    cur_sync: bool,
+    cur_ws: bool,
+    cur_tree: bool,
+    changes: &mut LiveChanges,
+) {
+    let matches_any = |haystack: &[&str]| haystack.iter().any(|s| s.contains(q));
+    let mut shown = false;
+
+    if matches_any(&[
+        "layout",
+        "unified",
+        "split",
+        "auto",
+        "interface",
+        "mode",
+        "gui",
+        "tui",
+        "window",
+        "terminal",
+        "editor",
+        "tmux",
+        "popup",
+    ]) {
+        shown = true;
+        draw_general(ui, modal, pal, changes);
+    }
+    if matches_any(&[
+        "theme",
+        "system",
+        "graphite",
+        "stone",
+        "light",
+        "dark",
+        "syntax",
+        "highlight",
+        "appearance",
+        "wrap",
+        "sync",
+        "scroll",
+        "whitespace",
+        "tree",
+        "rail",
+    ]) {
+        shown = true;
+        draw_appearance(
+            ui,
+            modal,
+            pal,
+            cur_theme_pref,
+            cur_wrap,
+            cur_sync,
+            cur_ws,
+            cur_tree,
+            changes,
+        );
+    }
+    if matches_any(&[
+        "order",
+        "risk",
+        "path",
+        "commit",
+        "approved",
+        "rules",
+        "claude.md",
+        "noise",
+        "lockfile",
+        "glob",
+        "review",
+    ]) {
+        shown = true;
+        draw_review(ui, modal, pal);
+    }
+    if matches_any(&["check", "command", "test", "reason", "chip", "quick"]) {
+        shown = true;
+        draw_checks_and_reasons(ui, modal, pal);
+    }
+    if matches_any(&["language", "grammar", "association", "extension", "glob"]) {
+        shown = true;
+        draw_languages(ui, modal, pal);
+    }
+    let has_shortcut = HELP.iter().any(|r| {
+        r.on != Where::Tui
+            && (r.keys.to_ascii_lowercase().contains(q) || r.what.to_ascii_lowercase().contains(q))
+    });
+    if has_shortcut {
+        shown = true;
+        group_heading(ui, "Shortcuts", None, pal);
+        draw_shortcuts(ui, pal, q);
+    }
+
+    if !shown {
+        ui.add_space(24.0);
+        ui.label(
+            RichText::new(format!("No settings match \"{}\".", modal.search.trim()))
+                .font(FontId::proportional(13.0))
+                .color(pal.muted),
+        );
+    }
+}
+
+// ── Reusable Antigravity-style Settings Widgets ─────────────────────────────
+
+fn group_heading(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>, pal: &Palette) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(title).font(sans_medium(13.0)).color(pal.text));
+        if let Some(sub) = subtitle {
+            ui.label(
+                RichText::new(sub)
+                    .font(FontId::proportional(12.0))
+                    .color(pal.muted),
+            );
+        }
+    });
+}
+
+fn setting_card(ui: &mut egui::Ui, pal: &Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(CornerRadius::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add_contents(ui);
+        });
+}
+
+fn row_divider(ui: &mut egui::Ui, pal: &Palette) {
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(
+        r.x_range(),
+        ui.cursor().top(),
+        Stroke::new(1.0, pal.border_soft),
+    );
+}
+
+fn setting_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    desc: &str,
+    pal: &Palette,
+    divider: bool,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    if divider {
+        row_divider(ui, pal);
+    }
+    ui.push_id(title, |ui| {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                let full_w = ui.available_width();
+                let start = ui.cursor().min;
+                let left_w = (full_w - 240.0).max(160.0);
+
+                // 1. Lay out the left title + description first so we know the exact row height.
+                let left_resp = ui.allocate_ui_with_layout(
+                    vec2(left_w, 0.0),
+                    egui::Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(left_w);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new(title).font(sans_medium(13.0)).color(pal.text));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(desc)
+                                    .font(FontId::proportional(11.5))
+                                    .color(pal.muted),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
+                let row_h = left_resp.response.rect.height().max(30.0);
+                let row_rect = Rect::from_min_size(start, vec2(full_w, row_h));
+                // Ensure the parent advances by at least `row_h`.
+                if row_h > left_resp.response.rect.height() {
+                    ui.add_space(row_h - left_resp.response.rect.height());
+                }
+
+                // 2. Place the right-hand control (28px tall) vertically centered within the row.
+                let cy = row_rect.center().y;
+                let right_rect = Rect::from_min_max(
+                    pos2(start.x + left_w + 12.0, cy - 14.0),
+                    pos2(row_rect.right(), cy + 14.0),
+                );
+                let mut right_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(right_rect)
+                        .layout(egui::Layout::right_to_left(Align::Center)),
+                );
+                control(&mut right_ui);
+            });
+    });
+}
+
+/// Visual selection card with icon, title, and description (like Antigravity's
+/// Interface Layout cards).
+fn choice_card(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    title: &str,
+    desc: &str,
+    selected: bool,
+    pal: &Palette,
+) -> egui::Response {
+    let w = ui.available_width();
+    let h = 104.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let fill = if selected {
+            tint(
+                pal.surface,
+                pal.blue,
+                if pal.is_light { 0.08 } else { 0.11 },
+            )
+        } else if resp.hovered() {
+            pal.subtle
+        } else {
+            pal.surface
+        };
+        let stroke = if selected {
+            tint(pal.border, pal.blue, 0.55)
+        } else if resp.hovered() {
+            pal.faint
+        } else {
+            pal.border
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(10),
+            fill,
+            Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+
+        let inner = rect.shrink2(vec2(14.0, 13.0));
+        let icon_center = pos2(inner.left() + 7.0, inner.top() + 8.0);
+        let icon_col = if selected { pal.text } else { pal.muted };
+        icons::paint(ui.painter(), icon_center, icon, icon_col);
+
+        let mut card_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_max(
+                    pos2(inner.left(), inner.top() + 24.0),
+                    inner.max,
+                ))
+                .layout(egui::Layout::top_down(Align::Min)),
+        );
+        card_ui.style_mut().interaction.selectable_labels = false;
+        card_ui.spacing_mut().item_spacing.y = 4.0;
+        card_ui.label(RichText::new(title).font(sans_medium(13.0)).color(pal.text));
+        card_ui.add(
+            egui::Label::new(
+                RichText::new(desc)
+                    .font(FontId::proportional(11.5))
+                    .color(pal.muted),
+            )
+            .wrap(),
+        );
+    }
+    resp
+}
+
+/// Pill-style segmented control (like Antigravity's `Queue | Send Immediately`
+/// and `Enter | Ctrl+Enter` controls).
+fn segmented_control(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    options: &[(&str, &str)],
+    pal: &Palette,
+) {
+    let items: Vec<_> = options
+        .iter()
+        .map(|&(opt_val, label)| {
+            let active = value == opt_val;
+            let font = if active {
+                sans_medium(12.0)
+            } else {
+                FontId::proportional(12.0)
+            };
+            let col = if active { pal.text } else { pal.muted };
+            let g = ui.painter().layout_no_wrap(label.to_owned(), font, col);
+            let w = g.size().x + 18.0;
+            (opt_val, active, g, w)
+        })
+        .collect();
+    let gap = 2.0;
+    let inner_w: f32 = items.iter().map(|(_, _, _, w)| *w).sum::<f32>()
+        + gap * (items.len().saturating_sub(1) as f32);
+    let pad = 2.0;
+    let total_size = vec2(inner_w + pad * 2.0, 24.0 + pad * 2.0);
+    let (outer_rect, _) = ui.allocate_exact_size(total_size, Sense::hover());
+    if ui.is_rect_visible(outer_rect) {
+        ui.painter().rect(
+            outer_rect,
+            CornerRadius::same(7),
+            pal.canvas,
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let mut x = outer_rect.left() + pad;
+    let y = outer_rect.top() + pad;
+    for (opt_val, active, g, w) in items {
+        let seg_rect = Rect::from_min_size(pos2(x, y), vec2(w, 24.0));
+        let resp = ui
+            .interact(
+                seg_rect,
+                ui.scope_id().with(("seg", opt_val)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if ui.is_rect_visible(seg_rect) {
+            if active {
+                ui.painter()
+                    .rect_filled(seg_rect, CornerRadius::same(5), pal.hover);
+            } else if resp.hovered() {
+                ui.painter()
+                    .rect_filled(seg_rect, CornerRadius::same(5), pal.subtle);
+            }
+            let fg = if active || resp.hovered() {
+                pal.text
+            } else {
+                pal.muted
+            };
+            ui.painter().galley(
+                pos2(
+                    seg_rect.center().x - g.size().x / 2.0,
+                    seg_rect.center().y - g.size().y / 2.0,
+                ),
+                g,
+                fg,
+            );
+        }
+        if resp.clicked() {
+            *value = opt_val.to_owned();
+        }
+        x += w + gap;
+    }
+}
+
+fn bool_segmented(ui: &mut egui::Ui, value: bool, pal: &Palette) -> bool {
+    let mut s = if value { "on" } else { "off" }.to_owned();
+    segmented_control(ui, &mut s, &[("off", "Off"), ("on", "On")], pal);
+    (s == "on") != value
+}
+
+const PREVIEW_LINES: &[&str] = &[
+    "// Review summary",
+    "fn status(n: usize) -> &'static str {",
+    "    if n == 0 { \"approved\" } else { \"pending\" }",
+    "}",
+];
+
+fn syntax_preview(
+    ui: &mut egui::Ui,
+    theme_name: &str,
+    preview_pal: &Palette,
+    cache: &mut HashMap<String, Vec<crate::highlight::Line>>,
+) {
+    let lines: &[crate::highlight::Line] = if let Some(cached) = cache.get(theme_name) {
+        cached
+    } else if let Some(reg) = REG.get() {
+        let computed = reg
+            .lang_for("preview.rs", None)
+            .map(|lang| {
+                let src: Vec<String> = PREVIEW_LINES.iter().map(|s| (*s).to_owned()).collect();
+                reg.highlight_with_theme(&lang, &src, src.len(), Some(theme_name))
+            })
+            .unwrap_or_default();
+        cache.entry(theme_name.to_owned()).or_insert(computed)
+    } else {
+        &[]
+    };
+
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: 14,
+            right: 14,
+            top: 0,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .fill(preview_pal.surface)
+                .stroke(Stroke::new(1.0, preview_pal.border))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for (idx, raw) in PREVIEW_LINES.iter().enumerate() {
+                        let mut job = LayoutJob::default();
+                        job.append(
+                            &format!("{:>2}  ", idx + 1),
+                            0.0,
+                            TextFormat {
+                                font_id: mono_light(11.5),
+                                color: preview_pal.faint,
+                                ..Default::default()
+                            },
+                        );
+                        if let Some(spans) = lines.get(idx)
+                            && !spans.is_empty()
+                        {
+                            for sp in spans {
+                                let [r, g, b] = sp.rgb;
+                                let col = Color32::from_rgb(r, g, b);
+                                job.append(
+                                    &sp.text,
+                                    0.0,
+                                    TextFormat {
+                                        font_id: FontId::monospace(12.0),
+                                        color: col,
+                                        italics: sp.italic,
+                                        underline: if sp.underline {
+                                            Stroke::new(1.0, col)
+                                        } else {
+                                            Stroke::NONE
+                                        },
+                                        ..Default::default()
+                                    },
+                                );
+                            }
+                        } else {
+                            job.append(
+                                raw,
+                                0.0,
+                                TextFormat {
+                                    font_id: FontId::monospace(12.0),
+                                    color: preview_pal.text,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        ui.label(job);
+                    }
+                });
+        });
+}
+
+fn theme_picker_drawer(
+    ui: &mut egui::Ui,
+    which: ThemePicker,
+    themes: &[String],
+    search: &mut String,
+    current: &str,
+    pal: &Palette,
+) -> (Option<String>, Option<String>) {
+    let mut picked = None;
+    let mut hovered = None;
+    row_divider(ui, pal);
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            text_input(ui, search, "Filter themes…", ui.available_width(), pal);
+            let q = search.trim().to_ascii_lowercase();
+            let filtered: Vec<&String> = themes
+                .iter()
+                .filter(|t| q.is_empty() || t.to_ascii_lowercase().contains(&q))
+                .collect();
+            let list_h = 168.0_f32.min((filtered.len().max(1) as f32) * 28.0);
+            egui::ScrollArea::vertical()
+                .id_salt(("settings_theme_picker", which))
+                .min_scrolled_height(list_h)
+                .max_height(list_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for name in filtered {
+                        let is_cur = current == *name;
+                        let w = ui.available_width();
+                        let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.hovered() {
+                            hovered = Some(name.clone());
+                        }
+                        if is_cur {
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(5),
+                                tint(pal.surface, pal.blue, 0.14),
+                            );
+                        } else if resp.hovered() {
+                            ui.painter()
+                                .rect_filled(rect, CornerRadius::same(5), pal.hover);
+                        }
+                        let g = ui.painter().layout_no_wrap(
+                            name.clone(),
+                            if is_cur {
+                                mono_medium(12.0)
+                            } else {
+                                FontId::monospace(12.0)
+                            },
+                            if is_cur { pal.blue } else { pal.text },
+                        );
+                        ui.painter().galley(
+                            pos2(rect.left() + 8.0, rect.center().y - g.size().y / 2.0),
+                            g,
+                            if is_cur { pal.blue } else { pal.text },
+                        );
+                        if resp.clicked() {
+                            picked = Some(name.clone());
+                        }
+                    }
+                });
+        });
+    (picked, hovered)
+}
+
+fn dropdown_button(ui: &mut egui::Ui, label: &str, open: bool, pal: &Palette) -> egui::Response {
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), pal.text);
+    let w = (g.size().x + 34.0).max(136.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let fill = if open || resp.hovered() {
+            pal.hover
+        } else {
+            pal.subtle
+        };
+        let stroke = if open || resp.hovered() {
+            pal.faint
+        } else {
+            pal.border
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(7),
+            fill,
+            Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
+            g,
+            pal.text,
+        );
+        let chev = if open {
+            Icon::ChevronUp
+        } else {
+            Icon::ChevronDown
+        };
+        icons::paint(
+            ui.painter(),
+            pos2(rect.right() - 13.0, rect.center().y),
+            chev,
+            pal.muted,
+        );
+    }
+    resp
+}
+
+fn text_input(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    pal: &Palette,
+) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(7),
+            pal.canvas,
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let mut inner_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(vec2(9.0, 0.0)))
+            .layout(egui::Layout::left_to_right(Align::Center)),
+    );
+    inner_ui.add(
+        egui::TextEdit::singleline(value)
+            .frame(egui::Frame::NONE)
+            .hint_text(
+                RichText::new(hint)
+                    .font(FontId::monospace(12.0))
+                    .color(pal.faint),
+            )
+            .desired_width((width - 18.0).max(60.0))
+            .font(FontId::monospace(12.0)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_editor(
+    ui: &mut egui::Ui,
+    title: &str,
+    desc: &str,
+    items: &mut Vec<String>,
+    draft_new: &mut String,
+    hint: &str,
+    mono: bool,
+    pal: &Palette,
+) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(title).font(sans_medium(13.0)).color(pal.text));
+                ui.label(
+                    RichText::new(desc)
+                        .font(FontId::proportional(11.5))
+                        .color(pal.muted),
+                );
+            });
+
+            if items.is_empty() {
+                ui.label(
+                    RichText::new("None configured.")
+                        .font(FontId::proportional(12.0))
+                        .color(pal.faint),
+                );
+            } else {
+                let mut remove_idx = None;
+                for (i, item) in items.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let font = if mono {
+                            FontId::monospace(12.0)
+                        } else {
+                            FontId::proportional(12.5)
+                        };
+                        ui.label(RichText::new(item).font(font).color(pal.text));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if small_remove_button(ui, pal).clicked() {
+                                remove_idx = Some(i);
+                            }
+                        });
+                    });
+                }
+                if let Some(i) = remove_idx {
+                    items.remove(i);
+                }
+            }
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let avail = (ui.available_width() - 62.0).max(120.0);
+                let resp = text_input(ui, draft_new, hint, avail, pal);
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let can_add = !draft_new.trim().is_empty();
+                if (small_action_button(ui, "Add", can_add, pal).clicked() || enter) && can_add {
+                    items.push(draft_new.trim().to_owned());
+                    draft_new.clear();
+                }
+            });
+        });
+}
+
+fn small_remove_button(ui: &mut egui::Ui, pal: &Palette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
+    let resp = resp
+        .on_hover_text("Remove")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(5), pal.hover);
+    }
+    let col = if resp.hovered() { pal.red } else { pal.faint };
+    icons::paint(ui.painter(), rect.center(), Icon::Close, col);
+    resp
+}
+
+fn small_action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    enabled: bool,
+    pal: &Palette,
+) -> egui::Response {
+    let fg = if enabled { pal.text } else { pal.faint };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), sans_medium(12.0), fg);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 26.0), sense);
+    if ui.is_rect_visible(rect) {
+        let fill = if enabled && resp.hovered() {
+            pal.hover
+        } else {
+            pal.subtle
+        };
+        let stroke = if enabled && resp.hovered() {
+            pal.faint
+        } else {
+            pal.border
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(6),
+            fill,
+            Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(
+            pos2(
+                rect.center().x - g.size().x / 2.0,
+                rect.center().y - g.size().y / 2.0,
+            ),
+            g,
+            fg,
+        );
+    }
+    if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    }
+}
+
+fn short_config_path(path: &std::path::Path) -> String {
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        && let Ok(rel) = path.strip_prefix(&home)
+    {
+        return format!("~/{}", rel.display());
+    }
+    path.display().to_string()
+}

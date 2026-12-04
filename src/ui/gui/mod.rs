@@ -10,6 +10,7 @@ mod hunk;
 mod icons;
 mod overlays;
 mod panels;
+mod settings;
 mod theme;
 mod widgets;
 
@@ -26,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
-use theme::{ThemeKind, setup_fonts, setup_style};
+use theme::{ThemeKind, ThemePref, setup_fonts, setup_style};
 
 /// Active top-level page in the window.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,11 +77,11 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let frame = chrome::Frame::pick();
-    // Scripted screenshots always use the default theme, so they look the same.
-    let theme = if capture.is_some() {
-        ThemeKind::default()
+    // Scripted screenshots always use Graphite dark, so they look the same everywhere.
+    let theme_pref = if capture.is_some() {
+        ThemePref::Graphite
     } else {
-        ThemeKind::load()
+        ThemePref::load()
     };
     let split_ratio = if capture.is_some() {
         code::SPLIT_RATIO_DEFAULT
@@ -107,6 +108,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         "verdict",
         opts,
         Box::new(move |cc| {
+            let theme = theme_pref.resolve(cc.egui_ctx.system_theme());
             setup_fonts(&cc.egui_ctx);
             setup_style(&cc.egui_ctx, theme.palette());
             let mut review = review;
@@ -116,11 +118,20 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
             }
             let wake_risk = cc.egui_ctx.clone();
             review.start_risk(&repo, move || wake_risk.request_repaint());
+            let light_syntax_theme = if capture.is_some() {
+                crate::settings::DEFAULT_LIGHT_THEME.to_owned()
+            } else {
+                crate::settings::load_light_theme()
+            };
+            let initial_syntax_theme = match theme {
+                ThemeKind::Graphite => None,
+                ThemeKind::StoneLight => Some(light_syntax_theme.clone()),
+            };
             let ctx = cc.egui_ctx.clone();
             let jobs = hl_jobs(&review.files);
             let hl_left = jobs.len();
             let (tx, rx) = mpsc::channel();
-            spawn_highlighter_with_theme(jobs, theme.syntax_theme(), tx, move || {
+            spawn_highlighter_with_theme(jobs, initial_syntax_theme, tx, move || {
                 ctx.request_repaint();
             });
             Ok(Box::new(App {
@@ -134,6 +145,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 hl_rx: rx,
                 tab: Tab::Review,
                 drawer: None,
+                theme_pref,
                 theme,
                 expanded_notes: HashSet::new(),
                 hidden_hunk_notes: HashSet::new(),
@@ -152,6 +164,9 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 search: crate::search::Search::default(),
                 quick_open: None,
                 cmd_palette: None,
+                settings: None,
+                syntax_theme_override: None,
+                light_syntax_theme,
                 peek: overlays::PeekState::default(),
                 rail: crate::rail::Rail::default(),
                 ruler_scroll_y: None,
@@ -176,7 +191,9 @@ struct App {
     tab: Tab,
     /// Optional drawer expanded above the footer bar.
     drawer: Option<FooterDrawer>,
-    /// Graphite (dark) or Stone Light (light).
+    /// User's theme preference (System default, Graphite, or Stone Light).
+    theme_pref: ThemePref,
+    /// Resolved active palette: Graphite (dark) or Stone Light (light).
     theme: ThemeKind,
     /// Hunks whose single-line context strip is expanded (`(fi, hi)`).
     expanded_notes: HashSet<(usize, usize)>,
@@ -212,6 +229,12 @@ struct App {
     quick_open: Option<crate::nav::QuickOpen>,
     /// Searchable command palette (`Ctrl+Shift+P`).
     cmd_palette: Option<crate::ui::keys::CommandPalette>,
+    /// Settings modal (`Ctrl+,` / `,`).
+    settings: Option<settings::SettingsModal>,
+    /// Syntax theme picked live in the Settings modal (overrides startup theme in dark mode).
+    syntax_theme_override: Option<String>,
+    /// Syntax theme used in Stone Light mode (`[highlight] light_theme`).
+    light_syntax_theme: String,
     /// Unified Peek Definition & Find References popup (`d` / `Ctrl+Click`).
     peek: overlays::PeekState,
     /// The file rail's tree mode and filters.
@@ -319,15 +342,18 @@ impl App {
         self.open_editor_target(crate::nav::EditorTarget { path: abs, line });
     }
 
-    /// Switch between Graphite (dark) and Stone Light (light), updating egui
-    /// visuals and re-highlighting files with a matching syntax theme. The next
-    /// window opens in the theme picked here.
-    pub(super) fn toggle_theme(&mut self, ctx: &egui::Context) {
-        self.theme = self.theme.toggle();
-        if self.capture.is_none() {
-            self.theme.save();
+    /// The syntax theme to use for highlighting: Graphite uses any live override
+    /// from Settings (or the startup `[highlight] theme`), while Stone Light uses
+    /// `[highlight] light_theme` (default `light-plus`).
+    fn effective_syntax_theme(&self) -> Option<String> {
+        match self.theme {
+            ThemeKind::Graphite => self.syntax_theme_override.clone(),
+            ThemeKind::StoneLight => Some(self.light_syntax_theme.clone()),
         }
-        setup_style(ctx, self.theme.palette());
+    }
+
+    /// Re-highlight every open file with the current effective syntax theme.
+    fn rehighlight(&mut self, ctx: &egui::Context) {
         code::clear_galley_cache(ctx);
         for f in &mut self.r.files {
             f.hl = None;
@@ -336,10 +362,57 @@ impl App {
         self.hl_left = jobs.len();
         let (tx, rx) = mpsc::channel();
         let wake = ctx.clone();
-        spawn_highlighter_with_theme(jobs, self.theme.syntax_theme(), tx, move || {
+        spawn_highlighter_with_theme(jobs, self.effective_syntax_theme(), tx, move || {
             wake.request_repaint();
         });
         self.hl_rx = rx;
+    }
+
+    /// Switch to `pref` (System, Graphite, or Stone Light), saving it in
+    /// `window.json` and updating visuals + syntax highlighting when the
+    /// resolved palette changes.
+    pub(super) fn set_theme_pref(&mut self, ctx: &egui::Context, pref: ThemePref) {
+        self.theme_pref = pref;
+        if self.capture.is_none() {
+            pref.save();
+        }
+        let resolved = pref.resolve(ctx.system_theme());
+        self.apply_resolved_theme(ctx, resolved);
+    }
+
+    /// Apply a newly resolved palette if it differs from the current one.
+    fn apply_resolved_theme(&mut self, ctx: &egui::Context, theme: ThemeKind) {
+        if self.theme == theme {
+            return;
+        }
+        self.theme = theme;
+        setup_style(ctx, self.theme.palette());
+        self.rehighlight(ctx);
+    }
+
+    /// Switch between Graphite (dark) and Stone Light (light).
+    pub(super) fn toggle_theme(&mut self, ctx: &egui::Context) {
+        let next = match self.theme {
+            ThemeKind::Graphite => ThemePref::StoneLight,
+            ThemeKind::StoneLight => ThemePref::Graphite,
+        };
+        self.set_theme_pref(ctx, next);
+    }
+
+    /// Apply a newly chosen dark-mode syntax theme immediately.
+    pub(super) fn set_syntax_theme(&mut self, ctx: &egui::Context, theme: String) {
+        self.syntax_theme_override = Some(theme);
+        if self.theme == ThemeKind::Graphite {
+            self.rehighlight(ctx);
+        }
+    }
+
+    /// Apply a newly chosen light-mode syntax theme immediately.
+    pub(super) fn set_light_syntax_theme(&mut self, ctx: &egui::Context, theme: String) {
+        self.light_syntax_theme = theme;
+        if self.theme == ThemeKind::StoneLight {
+            self.rehighlight(ctx);
+        }
     }
 
     /// Read the diff again if it changed (watch mode), or now when asked.
@@ -349,7 +422,7 @@ impl App {
                 self.hl_left = jobs.len();
                 let (tx, rx) = mpsc::channel();
                 let wake = ctx.clone();
-                spawn_highlighter_with_theme(jobs, self.theme.syntax_theme(), tx, move || {
+                spawn_highlighter_with_theme(jobs, self.effective_syntax_theme(), tx, move || {
                     wake.request_repaint();
                 });
                 let wake_risk = ctx.clone();
@@ -417,7 +490,11 @@ impl App {
     /// The first key press this frame that's a shortcut, carried out. While a text
     /// box has focus only submitting counts: every other key is typing.
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if self.quick_open.is_some() || self.cmd_palette.is_some() || self.peek.popup.is_some() {
+        if self.quick_open.is_some()
+            || self.cmd_palette.is_some()
+            || self.settings.is_some()
+            || self.peek.popup.is_some()
+        {
             return;
         }
         let typing = ctx.text_edit_focused();
@@ -467,6 +544,7 @@ impl App {
                                 | Command::Search
                                 | Command::QuickOpen
                                 | Command::Palette
+                                | Command::Settings
                         )))
                 .then_some((n, cmd))
             })
@@ -483,6 +561,7 @@ impl App {
                 | Command::Help
                 | Command::Reload
                 | Command::Palette
+                | Command::Settings
                 | Command::ToggleFileTree
                 | Command::FilterUndecided
                 | Command::FilterFlagged
@@ -642,6 +721,7 @@ impl App {
             }
             Command::QuickOpen => self.open_quick_open(),
             Command::Palette => self.open_command_palette(""),
+            Command::Settings => self.open_settings(),
             Command::ToggleFileTree => {
                 self.tab = Tab::Review;
                 self.rail.tree = !self.rail.tree;
@@ -735,6 +815,10 @@ fn key_of(key: Key, shift: bool) -> Option<keys::Key> {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.theme_pref == ThemePref::System {
+            let resolved = self.theme_pref.resolve(ctx.system_theme());
+            self.apply_resolved_theme(&ctx, resolved);
+        }
         let pal = self.theme.palette();
 
         while let Ok((i, hl)) = self.hl_rx.try_recv() {
@@ -848,6 +932,7 @@ impl eframe::App for App {
 
         self.quick_open_overlay(&ctx, &pal);
         self.command_palette_overlay(&ctx, &pal);
+        self.settings_overlay(&ctx, &pal);
         self.peek_overlay(&ctx, &pal);
 
         if self.frame == chrome::Frame::Own {
@@ -915,6 +1000,7 @@ mod tests {
             hl_rx: mpsc::channel().1,
             tab: Tab::Review,
             drawer: None,
+            theme_pref: ThemePref::default(),
             theme: ThemeKind::default(),
             expanded_notes: HashSet::new(),
             hidden_hunk_notes: HashSet::new(),
@@ -933,6 +1019,9 @@ mod tests {
             search: crate::search::Search::default(),
             quick_open: None,
             cmd_palette: None,
+            settings: None,
+            syntax_theme_override: None,
+            light_syntax_theme: crate::settings::DEFAULT_LIGHT_THEME.to_owned(),
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,

@@ -132,6 +132,7 @@ impl App {
             Command::ToggleWrap
             | Command::ToggleSyncScroll
             | Command::ToggleTheme
+            | Command::Settings
             | Command::SkipReview => {}
             Command::ToggleWhitespace => self.r.toggle_ignore_ws(),
             Command::ResizeSplit { wider_left } => {

@@ -25,6 +25,7 @@ impl App {
     pub(super) fn open_quick_open(&mut self) {
         self.peek.popup = None;
         self.cmd_palette = None;
+        self.settings = None;
         self.quick_open = Some(QuickOpen::new(&self.r.files));
         self.focus.picker = true;
     }
@@ -33,6 +34,7 @@ impl App {
     pub(super) fn open_command_palette(&mut self, query: &str) {
         self.peek.popup = None;
         self.quick_open = None;
+        self.settings = None;
         self.cmd_palette = Some(CommandPalette::new(true, query));
         self.focus.picker = true;
     }

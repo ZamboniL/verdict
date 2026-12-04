@@ -17,8 +17,9 @@ also writes `window.json` there to remember its theme (see
 [Reviewing](reviewing.md)). It never overwrites a `config.toml` you already have.
 
 To set the common keys without editing the file, run
-[`verdict setup`](cli.md#verdict-setup) in a terminal. It asks about each one,
-shows the current value, and changes only the keys you answer differently.
+[`verdict setup`](cli.md#verdict-setup) in a terminal, or press `Ctrl+,` / `,`
+(or click the gear icon in the top bar) in the window to open the Settings modal.
+Both keep your comments and formatting intact, changing only the keys you edit.
 
 Every setting is optional, and a key that takes a list also takes a single string.
 A file that isn't valid TOML is ignored as a whole, and `verdict langs` prints the
@@ -42,6 +43,7 @@ rules_file = "CLAUDE.md"
 
 [highlight]
 theme = "dark-plus"
+light_theme = "light-plus"
 
 [languages]
 "*.mdx" = "markdown"
@@ -226,9 +228,13 @@ commit_when_approved = true
 The syntax highlighting theme. Default `"dark-plus"`. It can be any theme that
 `verdict themes` lists, including ones you added. An unknown theme falls back to
 `dark-plus`, and `verdict themes` prints a warning about it. This theme applies in
-the terminal and in the window's dark **Graphite** theme. When you switch the
-window to **Stone Light**, it uses `light-plus` instead, so code stays readable on
-the light background. See [Syntax highlighting](highlighting.md).
+the terminal and in the window's dark **Graphite** theme. See [Syntax
+highlighting](highlighting.md).
+
+### `light_theme`
+
+The syntax highlighting theme used in the window's **Stone Light** theme. Default
+`"light-plus"`. It can be any theme that `verdict themes` lists.
 
 ## `[languages]`
 
