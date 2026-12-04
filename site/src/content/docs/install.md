@@ -38,6 +38,9 @@ single `verdict` executable with the window and the terminal interface built in.
    verdict: review AI-written changes hunk by hunk, and send the review to the agent
    ```
 
+To update a prebuilt binary later, run `verdict update` (or use **Update Now**
+from the update banner or Settings).
+
 ## Build from source
 
 You need `git`, Rust 1.95 or newer, and a C compiler. The C compiler builds the

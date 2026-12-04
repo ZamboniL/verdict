@@ -19,6 +19,7 @@ Download the archive for your system from the
 [releases page](https://github.com/ZamboniL/verdict/releases), unpack it, and put
 `verdict` on your `PATH`. To build it from source instead, see
 [Install](https://verdict-two-peach.vercel.app/docs/install/#build-from-source).
+Run `verdict update` later to check for and install new releases.
 
 Then set it up:
 

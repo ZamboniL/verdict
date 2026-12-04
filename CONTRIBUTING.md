@@ -251,19 +251,16 @@ internal link or anchor. Vercel builds and publishes the site from `site/`.
 
 ## Releasing
 
-For maintainers: tag a commit on `main` and push the tag.
+For maintainers: draft a GitHub release on `main` with a tag like `v0.6.0`,
+write the release notes, and publish it.
 
-```sh
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-[`.github/workflows/release.yml`](.github/workflows/release.yml) builds `verdict`
-for Linux (x86_64, aarch64), macOS (Apple silicon, Intel) and Windows (x86_64). It
-publishes a GitHub release with a `.tar.gz` for each (a `.zip` on Windows), a
-SHA-256 checksum for each archive, and generated release notes. The version comes
-from the tag: the workflow writes it into `Cargo.toml` and `Cargo.lock` for the
-build, so there's no version bump to commit.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs on release
+publish. It builds `verdict` for Linux (x86_64, aarch64), macOS (Apple silicon,
+Intel) and Windows (x86_64), attaches a `.tar.gz` for each (a `.zip` on Windows)
+and its SHA-256 checksum to the release, and commits the new version in
+`Cargo.toml` and `Cargo.lock` to `main` (skipped for prereleases). The build
+also writes the tag's version into `Cargo.toml` and `Cargo.lock`, so the
+released binaries report the new version immediately.
 
 ## License
 

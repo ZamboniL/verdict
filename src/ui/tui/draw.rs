@@ -1164,6 +1164,7 @@ mod tests {
             split_ratio: 0.5,
             flash: None,
             hl_rx: std::sync::mpsc::channel().1,
+            update_rx: None,
             result: None,
             quit: false,
             main_area: Rect::default(),

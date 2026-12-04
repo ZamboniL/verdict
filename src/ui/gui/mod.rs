@@ -58,6 +58,209 @@ pub(super) enum FooterDrawer {
     Keys,
 }
 
+/// Progress messages sent by the background self-update installer thread.
+pub(super) enum UpdateInstallMsg {
+    Progress(String),
+    Done(String),
+    Err(String),
+}
+
+/// Current state of update checking / installation shared by the bottom banner
+/// and the Settings modal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum UpdatePhase {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(crate::update::ReleaseInfo),
+    Updating {
+        info: crate::update::ReleaseInfo,
+        step: String,
+    },
+    Updated {
+        version: String,
+    },
+    Failed {
+        info: Option<crate::update::ReleaseInfo>,
+        error: String,
+    },
+}
+
+/// Live update check and self-update state owned by [`App`].
+pub(super) struct UpdateState {
+    bg_rx: Option<mpsc::Receiver<crate::update::ReleaseInfo>>,
+    check_rx: Option<mpsc::Receiver<Result<crate::update::CheckOutcome, String>>>,
+    install_rx: Option<mpsc::Receiver<UpdateInstallMsg>>,
+    pub(super) phase: UpdatePhase,
+    pub(super) show_banner: bool,
+}
+
+impl UpdateState {
+    pub(super) fn idle() -> Self {
+        Self {
+            bg_rx: None,
+            check_rx: None,
+            install_rx: None,
+            phase: UpdatePhase::Idle,
+            show_banner: false,
+        }
+    }
+
+    pub(super) fn start(wake: impl Fn() + Send + 'static) -> Self {
+        let mut s = Self::idle();
+        s.bg_rx = crate::update::maybe_check_background(wake);
+        s.poll();
+        s
+    }
+
+    pub(super) fn poll(&mut self) {
+        if let Some(rx) = &self.bg_rx {
+            match rx.try_recv() {
+                Ok(info) => {
+                    if matches!(self.phase, UpdatePhase::Idle) {
+                        self.phase = UpdatePhase::Available(info);
+                        self.show_banner = true;
+                    }
+                    self.bg_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.bg_rx = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(rx) = &self.check_rx {
+            match rx.try_recv() {
+                Ok(Ok(crate::update::CheckOutcome::UpToDate)) => {
+                    self.phase = UpdatePhase::UpToDate;
+                    self.show_banner = false;
+                    self.check_rx = None;
+                }
+                Ok(Ok(crate::update::CheckOutcome::UpdateAvailable(info))) => {
+                    self.phase = UpdatePhase::Available(info);
+                    self.show_banner = true;
+                    self.check_rx = None;
+                }
+                Ok(Err(error)) => {
+                    self.phase = UpdatePhase::Failed { info: None, error };
+                    self.check_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.check_rx = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let mut clear_install = false;
+        if let Some(rx) = &self.install_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(UpdateInstallMsg::Progress(step)) => {
+                        if let UpdatePhase::Updating { step: cur, .. } = &mut self.phase {
+                            *cur = step;
+                        }
+                    }
+                    Ok(UpdateInstallMsg::Done(version)) => {
+                        self.phase = UpdatePhase::Updated { version };
+                        self.show_banner = true;
+                        clear_install = true;
+                        break;
+                    }
+                    Ok(UpdateInstallMsg::Err(error)) => {
+                        let prev = match &self.phase {
+                            UpdatePhase::Updating { info, .. } => Some(info.clone()),
+                            _ => None,
+                        };
+                        self.phase = UpdatePhase::Failed { info: prev, error };
+                        self.show_banner = true;
+                        clear_install = true;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        clear_install = true;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+        }
+        if clear_install {
+            self.install_rx = None;
+        }
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        matches!(
+            self.phase,
+            UpdatePhase::Checking | UpdatePhase::Updating { .. }
+        )
+    }
+
+    pub(super) fn available_release(&self) -> Option<&crate::update::ReleaseInfo> {
+        match &self.phase {
+            UpdatePhase::Available(info) => Some(info),
+            UpdatePhase::Failed { info, .. } => info.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn start_check(&mut self, ctx: &egui::Context) {
+        if self.is_busy() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.check_rx = Some(rx);
+        self.phase = UpdatePhase::Checking;
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let res = crate::update::check_latest();
+            let _ = tx.send(res);
+            wake.request_repaint();
+        });
+    }
+
+    pub(super) fn start_install(&mut self, ctx: &egui::Context) {
+        if self.is_busy() {
+            return;
+        }
+        let Some(info) = self.available_release().cloned() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.install_rx = Some(rx);
+        self.phase = UpdatePhase::Updating {
+            info: info.clone(),
+            step: "Starting update…".into(),
+        };
+        self.show_banner = true;
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let tx_prog = tx.clone();
+            let wake_prog = wake.clone();
+            let res = crate::update::install_release(&info, move |step| {
+                let _ = tx_prog.send(UpdateInstallMsg::Progress(step.to_owned()));
+                wake_prog.request_repaint();
+            });
+            match res {
+                Ok(_) => {
+                    let _ = tx.send(UpdateInstallMsg::Done(info.version));
+                }
+                Err(e) => {
+                    let _ = tx.send(UpdateInstallMsg::Err(e));
+                }
+            }
+            wake.request_repaint();
+        });
+    }
+
+    pub(super) fn snooze(&mut self) {
+        crate::update::snooze_banner();
+        self.show_banner = false;
+    }
+
+    pub(super) fn stop_seeing(&mut self) -> Result<(), String> {
+        crate::update::set_check_enabled(false)?;
+        self.show_banner = false;
+        Ok(())
+    }
+}
+
 /// Show `review` in the window until it's submitted (`Some`) or closed (`None`).
 pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
     let result: Rc<RefCell<Option<Outcome>>> = Rc::default();
@@ -134,6 +337,12 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
             spawn_highlighter_with_theme(jobs, initial_syntax_theme, tx, move || {
                 ctx.request_repaint();
             });
+            let update = if capture.is_some() {
+                UpdateState::idle()
+            } else {
+                let wake_upd = cc.egui_ctx.clone();
+                UpdateState::start(move || wake_upd.request_repaint())
+            };
             Ok(Box::new(App {
                 repo,
                 r: review,
@@ -170,6 +379,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 peek: overlays::PeekState::default(),
                 rail: crate::rail::Rail::default(),
                 ruler_scroll_y: None,
+                update,
             }))
         }),
     )
@@ -241,6 +451,8 @@ struct App {
     rail: crate::rail::Rail,
     /// One-shot vertical scroll offset requested by clicking/dragging the overview ruler.
     ruler_scroll_y: Option<f32>,
+    /// Background update check and self-update state.
+    update: UpdateState,
 }
 
 /// Text boxes to focus and scrolling to do on the next frame, asked for by a key or
@@ -829,7 +1041,8 @@ impl eframe::App for App {
             self.hl_left = self.hl_left.saturating_sub(1);
         }
         self.r.poll();
-        if self.r.auto_reload || self.r.live_active() {
+        self.update.poll();
+        if self.r.auto_reload || self.r.live_active() || self.update.is_busy() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         if self.capture.is_none() && !ctx.text_edit_focused() {
@@ -1025,6 +1238,7 @@ mod tests {
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,
+            update: UpdateState::idle(),
         };
         let ctx = egui::Context::default();
         let press = |app: &mut App| {

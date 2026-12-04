@@ -11,7 +11,7 @@ use super::widgets::{
     fit_end, fit_start, icon_button, line_stats, note_box, paint_progress_segments, pill,
     primary_button, progress_bar, split_path, text_link, text_width, toggle_button,
 };
-use super::{App, FooterDrawer, Tab, chrome};
+use super::{App, FooterDrawer, Tab, UpdatePhase, chrome};
 use crate::brief::{self, Section, Tone};
 use crate::diff::{Decision, FileDiff};
 use crate::ui::keys::{HELP, Where};
@@ -267,6 +267,8 @@ impl App {
             }
         }
 
+        self.update_banner(ui, pal);
+
         // 2. Active line-selection bar (when picking lines with `v` or line clicks)
         if let Some(l) = self.r.lines {
             let (a, b) = l.range();
@@ -404,6 +406,148 @@ impl App {
                     });
                 });
             });
+    }
+
+    fn update_banner(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        if !self.update.show_banner {
+            return;
+        }
+        let phase = self.update.phase.clone();
+        let (fill, border, fg) = match &phase {
+            UpdatePhase::Available(_) | UpdatePhase::Updating { .. } => {
+                (pal.amber_bg, pal.amber_bd, pal.amber)
+            }
+            UpdatePhase::Updated { .. } => (pal.green_bg, pal.green_bd, pal.green),
+            UpdatePhase::Failed { .. } => (pal.red_bg, pal.red_bd, pal.red),
+            _ => return,
+        };
+
+        let mut do_update = false;
+        let mut do_later = false;
+        let mut do_stop = false;
+        let mut do_dismiss = false;
+
+        egui::Frame::new()
+            .fill(fill)
+            .inner_margin(egui::Margin::symmetric(16, 5))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        match &phase {
+                            UpdatePhase::Available(info) => {
+                                if text_link(ui, "Stop seeing this", pal.muted, pal.text)
+                                    .on_hover_text("Sets [update] check = false in config.toml")
+                                    .clicked()
+                                {
+                                    do_stop = true;
+                                }
+                                if text_link(ui, "Later", fg, pal.text)
+                                    .on_hover_text("Hide this banner for 24 hours")
+                                    .clicked()
+                                {
+                                    do_later = true;
+                                }
+                                if text_link(ui, "Update Now", pal.text, fg)
+                                    .on_hover_text(format!("Download and install v{}", info.version))
+                                    .clicked()
+                                {
+                                    do_update = true;
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "Update available: v{} → v{}",
+                                                crate::update::CURRENT_VERSION,
+                                                info.version
+                                            ))
+                                            .size(12.0)
+                                            .color(fg),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            }
+                            UpdatePhase::Updating { info, step } => {
+                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "Updating verdict to v{}: {step}",
+                                                info.version
+                                            ))
+                                            .size(12.0)
+                                            .color(fg),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            }
+                            UpdatePhase::Updated { version } => {
+                                if text_link(ui, "Dismiss", fg, pal.text).clicked() {
+                                    do_dismiss = true;
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "Updated verdict to v{version} — restart verdict to use the new version."
+                                            ))
+                                            .size(12.0)
+                                            .color(fg),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            }
+                            UpdatePhase::Failed { info, error } => {
+                                if text_link(ui, "Dismiss", fg, pal.text).clicked() {
+                                    do_dismiss = true;
+                                }
+                                if info.is_some()
+                                    && text_link(ui, "Retry", pal.text, fg).clicked()
+                                {
+                                    do_update = true;
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("Update failed: {error}"))
+                                                .size(12.0)
+                                                .color(fg),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            }
+                            _ => {}
+                        }
+                    });
+                });
+            });
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            ui.cursor().top(),
+            Stroke::new(1.0, border),
+        );
+
+        if do_update {
+            self.update.start_install(ui.ctx());
+        } else if do_later {
+            self.update.snooze();
+        } else if do_stop {
+            if let Err(e) = self.update.stop_seeing() {
+                self.error = Some(e);
+            } else {
+                self.notice = Some(
+                    "Update notifications silenced ([update] check = false). Re-enable in Settings or config.toml."
+                        .into(),
+                );
+            }
+        } else if do_dismiss {
+            self.update.show_banner = false;
+        }
     }
 
     fn feedback_drawer(&mut self, ui: &mut egui::Ui, pal: &Palette) {

@@ -64,6 +64,12 @@ macOS, the default keeps the system's window buttons in verdict's top bar, and
 only `system` changes it. `own` asks for verdict's frame, and has no effect on
 macOS.
 
+## `VERDICT_NO_UPDATE_CHECK`
+
+Disables automatic background update checks and update notifications for that
+invocation (same effect as [`[update] check = false`](configuration.md#update)).
+Any non-empty value enables it.
+
 ## `VERDICT_SCREENSHOT` and `VERDICT_KEYS`
 
 Make the window drive itself and save a screenshot, for development and the docs.

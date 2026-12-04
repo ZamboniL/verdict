@@ -93,6 +93,7 @@ struct App {
     split_ratio: f32,
     flash: Option<(String, Color)>,
     hl_rx: mpsc::Receiver<(usize, FileHl)>,
+    update_rx: Option<mpsc::Receiver<crate::update::ReleaseInfo>>,
     result: Option<Outcome>,
     quit: bool,
     // Layout from the last draw, for the mouse and paging.
@@ -124,6 +125,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
     review.start_checks(&repo, || {});
     review.start_risk(&repo, || {});
     spawn_highlighter(jobs, tx, || {});
+    let update_rx = crate::update::maybe_check_background(|| {});
     let mut app = App {
         repo,
         r: review,
@@ -135,6 +137,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         split_ratio: 0.5,
         flash: None,
         hl_rx: rx,
+        update_rx,
         result: None,
         quit: false,
         main_area: Rect::default(),
@@ -171,6 +174,23 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         }
         if app.poll_peek() {
             needs_draw = true;
+        }
+        if let Some(rx) = &app.update_rx {
+            match rx.try_recv() {
+                Ok(info) => {
+                    if app.flash.is_none() {
+                        app.info(format!(
+                            "update available: v{} → v{} · run `verdict update` (or set [update] check = false)",
+                            crate::update::CURRENT_VERSION,
+                            info.version
+                        ));
+                        needs_draw = true;
+                    }
+                    app.update_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => app.update_rx = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
         }
         if matches!(app.state, State::Normal) && app.reload(false) {
             needs_draw = true;

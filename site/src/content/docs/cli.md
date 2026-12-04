@@ -508,6 +508,25 @@ Shows what the [language packs](language-packs.md) make of the unreviewed change
 a shell command, or a check's output on stdin. Any other subcommand prints the
 help and exits with status 1.
 
+### `verdict update`
+
+```text
+verdict update [--check]
+```
+
+Checks GitHub Releases for a newer version of verdict, downloads the release
+archive for your platform, verifies its SHA-256 checksum, and replaces the
+running binary in place.
+
+`--check`
+: Only check whether a newer release is available without downloading or
+  installing it.
+
+When [`[update] check`](configuration.md#update) is `true` (the default), verdict
+checks in the background once every 24 hours, prints a one-line notice on stderr
+for interactive CLI commands, and shows a bottom banner in the window with
+**Update Now**, **Later**, and **Stop seeing this** actions.
+
 ## Exit status
 
 verdict exits with 0 when a review ends, whether you submitted it or not, and when

@@ -17,5 +17,7 @@ pub mod setup;
 /// Where a review's diff comes from besides git: commits, patches, pull requests,
 /// jj, the pager and difftool.
 pub mod sources;
+/// `verdict update`: check for and install new releases.
+pub mod update;
 /// The questions `verdict setup` asks in a terminal.
 pub mod wizard;

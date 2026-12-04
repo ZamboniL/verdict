@@ -29,6 +29,7 @@ mod testutil;
 mod tm;
 mod turn;
 mod ui;
+mod update;
 mod watch;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueHint};
@@ -317,6 +318,8 @@ enum Command {
     Plugins,
     /// Inspect what language packs make of a change, command, or check output
     Pack(commands::pack::PackArgs),
+    /// Check for a newer release and install it
+    Update(commands::update::UpdateArgs),
     /// Print shell completion script
     Completions {
         /// Shell to generate completions for
@@ -419,6 +422,21 @@ fn dispatch(cli: Cli) -> ExitCode {
     } = cli;
     let flag = ui.choice();
     let (range, path) = cli_targets;
+    let should_notify_update = !matches!(
+        command,
+        Some(
+            Command::Hook
+                | Command::Update(_)
+                | Command::Completions { .. }
+                | Command::Note(_)
+                | Command::Notes(_)
+                | Command::Pager { .. }
+                | Command::TuiChild { .. }
+        )
+    );
+    if should_notify_update {
+        update::maybe_print_cli_notice();
+    }
     match command {
         None => {
             let sess = if no_session {
@@ -455,6 +473,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Some(Command::Themes) => info::themes(),
         Some(Command::Plugins) => info::plugins(),
         Some(Command::Lang { file }) => info::lang(&file.to_string_lossy()),
+        Some(Command::Update(args)) => commands::update::run(args),
         Some(Command::Completions { shell }) => {
             let mut cmd = Cli::command();
             clap_complete::generate(shell, &mut cmd, "verdict", &mut std::io::stdout());
@@ -747,5 +766,21 @@ mod cli_tests {
 
         let c = Cli::try_parse_from(["verdict", "__tui", "/repo", "/dir"]).unwrap();
         assert!(matches!(c.command, Some(Command::TuiChild { .. })));
+
+        let c = Cli::try_parse_from(["verdict", "update"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Update(commands::update::UpdateArgs {
+                check: false
+            }))
+        ));
+
+        let c = Cli::try_parse_from(["verdict", "update", "--check"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Update(commands::update::UpdateArgs {
+                check: true
+            }))
+        ));
     }
 }

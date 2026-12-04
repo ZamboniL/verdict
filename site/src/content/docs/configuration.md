@@ -255,6 +255,23 @@ Globs of the same length are tried in alphabetical order.
 See [Syntax highlighting](highlighting.md#choose-a-files-language) for the values
 you can use.
 
+## `[update]`
+
+### `check`
+
+Whether to check GitHub Releases in the background and show update notifications
+in the CLI and review interface. Default `true`.
+
+```toml
+[update]
+check = false
+```
+
+Set `check = false` (or click **Stop seeing this** on the update banner, or
+toggle **Automatic update checks** in Settings) to silence all update
+notifications. `verdict update` and the **Check for updates** button in Settings
+still work on demand.
+
 ## See also
 
 - [Environment variables](environment.md), including `VERDICT_UI`, which

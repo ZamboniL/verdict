@@ -3,10 +3,10 @@
 //! floating modal with sidebar navigation, live search, visual layout/theme
 //! cards, grouped setting rows, and automatic in-place saving to `config.toml`.
 
-use super::App;
 use super::icons::{self, Icon};
 use super::theme::{Palette, ThemePref, mono_light, mono_medium, sans_medium, sans_semibold, tint};
-use super::widgets::text_link;
+use super::widgets::{primary_button, text_link};
+use super::{App, UpdatePhase};
 use crate::settings::{self, Settings};
 use crate::ui::REG;
 use crate::ui::keys::{HELP, Where};
@@ -184,6 +184,8 @@ struct LiveChanges {
     toggle_whitespace: bool,
     toggle_tree: bool,
     open_config_in_editor: bool,
+    check_updates: bool,
+    install_update: bool,
 }
 
 impl App {
@@ -244,6 +246,7 @@ impl App {
         let cur_sync = self.sync_scroll;
         let cur_ws = self.r.ignore_ws;
         let cur_tree = self.rail.tree;
+        let update_phase = self.update.phase.clone();
 
         egui::Area::new(egui::Id::unique("settings_modal"))
             .order(Order::Foreground)
@@ -312,6 +315,7 @@ impl App {
                             cur_sync,
                             cur_ws,
                             cur_tree,
+                            &update_phase,
                             &mut changes,
                         ) {
                             close = true;
@@ -355,6 +359,18 @@ impl App {
         if changes.open_config_in_editor {
             let path = settings::config_path();
             self.open_editor_target(crate::nav::EditorTarget { path, line: 1 });
+        }
+        if changes.check_updates {
+            self.update.start_check(ctx);
+        }
+        if changes.install_update {
+            self.update.start_install(ctx);
+        }
+        if saved_now
+            && !modal.draft.update_check
+            && matches!(self.update.phase, UpdatePhase::Available(_))
+        {
+            self.update.show_banner = false;
         }
 
         if !close {
@@ -530,6 +546,7 @@ fn draw_content(
     cur_sync: bool,
     cur_ws: bool,
     cur_tree: bool,
+    update_phase: &UpdatePhase,
     changes: &mut LiveChanges,
 ) -> bool {
     let mut close = false;
@@ -613,11 +630,12 @@ fn draw_content(
                     cur_sync,
                     cur_ws,
                     cur_tree,
+                    update_phase,
                     changes,
                 );
             } else {
                 match modal.section {
-                    Section::General => draw_general(ui, modal, pal, changes),
+                    Section::General => draw_general(ui, modal, pal, update_phase, changes),
                     Section::Appearance => draw_appearance(
                         ui,
                         modal,
@@ -645,6 +663,7 @@ fn draw_general(
     ui: &mut egui::Ui,
     modal: &mut SettingsModal,
     pal: &Palette,
+    update_phase: &UpdatePhase,
     changes: &mut LiveChanges,
 ) {
     // 1. Visual Interface Layout cards (inspired by Antigravity's layout cards)
@@ -753,6 +772,76 @@ fn draw_general(
                 }
             },
         );
+    });
+
+    // 3. Updates card
+    group_heading(
+        ui,
+        "Updates",
+        Some(&format!(
+            "Current version: v{}. Checks GitHub Releases for newer builds.",
+            crate::update::CURRENT_VERSION
+        )),
+        pal,
+    );
+    setting_card(ui, pal, |ui| {
+        setting_row(
+            ui,
+            "Automatic update checks",
+            "Check for new releases in the background and show update notifications in the CLI and window.",
+            pal,
+            false,
+            |ui| {
+                if bool_segmented(ui, modal.draft.update_check, pal) {
+                    modal.draft.update_check = !modal.draft.update_check;
+                }
+            },
+        );
+        let status_text = match update_phase {
+            UpdatePhase::Idle => {
+                format!("Installed version: v{}.", crate::update::CURRENT_VERSION)
+            }
+            UpdatePhase::Checking => "Checking GitHub Releases…".to_owned(),
+            UpdatePhase::UpToDate => {
+                format!("verdict v{} is up to date.", crate::update::CURRENT_VERSION)
+            }
+            UpdatePhase::Available(info) => format!(
+                "Update available: v{} → v{}.",
+                crate::update::CURRENT_VERSION,
+                info.version
+            ),
+            UpdatePhase::Updating { info, step } => {
+                format!("Updating to v{}: {step}", info.version)
+            }
+            UpdatePhase::Updated { version } => {
+                format!("Updated to v{version}. Restart verdict to use the new version.")
+            }
+            UpdatePhase::Failed { error, .. } => format!("Update failed: {error}"),
+        };
+        let busy = matches!(
+            update_phase,
+            UpdatePhase::Checking | UpdatePhase::Updating { .. }
+        );
+        let can_update = matches!(
+            update_phase,
+            UpdatePhase::Available(_) | UpdatePhase::Failed { info: Some(_), .. }
+        );
+        setting_row(ui, "Software update", &status_text, pal, true, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if can_update && primary_button(ui, "Update now", pal).clicked() {
+                    changes.install_update = true;
+                }
+                let check_label = if matches!(update_phase, UpdatePhase::Checking) {
+                    "Checking…"
+                } else {
+                    "Check for updates"
+                };
+                if small_action_button(ui, check_label, !busy, pal).clicked() {
+                    changes.check_updates = true;
+                }
+            });
+        });
     });
 }
 
@@ -1235,6 +1324,7 @@ fn draw_search_results(
     cur_sync: bool,
     cur_ws: bool,
     cur_tree: bool,
+    update_phase: &UpdatePhase,
     changes: &mut LiveChanges,
 ) {
     let matches_any = |haystack: &[&str]| haystack.iter().any(|s| s.contains(q));
@@ -1254,9 +1344,13 @@ fn draw_search_results(
         "editor",
         "tmux",
         "popup",
+        "update",
+        "upgrade",
+        "release",
+        "version",
     ]) {
         shown = true;
-        draw_general(ui, modal, pal, changes);
+        draw_general(ui, modal, pal, update_phase, changes);
     }
     if matches_any(&[
         "theme",

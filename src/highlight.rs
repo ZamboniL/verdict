@@ -156,6 +156,11 @@ theme = "dark-plus"
 # "Justfile" = "make"
 # "*.conf" = "ini"
 # "docker/**/*.env" = "shellscript"
+
+[update]
+# Check GitHub Releases for newer versions and show update notifications.
+# Set to false to silence all update notifications in the CLI and UI.
+# check = true
 "#;
 
 /// `[languages]` associations in the order [`Registry::lang_for`] tries them. As in

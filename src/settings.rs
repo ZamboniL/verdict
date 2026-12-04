@@ -44,6 +44,8 @@ pub struct Settings {
     pub reasons: Vec<String>,
     /// `[languages]`: file glob -> language name associations.
     pub languages: Vec<(String, String)>,
+    /// `[update] check`: check GitHub Releases for updates and show notifications.
+    pub update_check: bool,
 }
 
 impl Default for Settings {
@@ -65,6 +67,7 @@ impl Default for Settings {
             checks: review.checks,
             reasons: review.reasons,
             languages: Vec::new(),
+            update_check: crate::update::UpdateConfig::default().check,
         }
     }
 }
@@ -138,6 +141,8 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         })
         .unwrap_or_default();
 
+    let update = crate::update::parse_config(text);
+
     Settings {
         mode: ui_str("mode", &["auto", "gui", "tui"], "auto"),
         layout: ui_str("layout", &["unified", "split", "auto"], "unified"),
@@ -154,6 +159,7 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         checks: review.checks,
         reasons: review.reasons,
         languages,
+        update_check: update.check,
     }
 }
 
@@ -314,6 +320,10 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
         }
     }
 
+    if old.update_check != new.update_check {
+        set(&mut doc, "update", "check", new.update_check.into())?;
+    }
+
     Ok(doc.to_string())
 }
 
@@ -368,6 +378,9 @@ reasons = ["Needs a test"]
 
 [languages]
 "*.mdx" = "markdown"
+
+[update]
+check = false
 "#;
         let old = parse(text, "dark-plus");
         assert_eq!(old.mode, "gui");
@@ -385,6 +398,7 @@ reasons = ["Needs a test"]
         assert_eq!(old.checks, ["cargo test"]);
         assert_eq!(old.reasons, ["Needs a test"]);
         assert_eq!(old.languages, vec![("*.mdx".into(), "markdown".into())]);
+        assert!(!old.update_check);
 
         // No-op apply leaves file untouched.
         assert_eq!(apply(text, &old, &old).unwrap(), text);
@@ -396,17 +410,20 @@ reasons = ["Needs a test"]
         new.editor = String::new();
         new.noise_defaults = true;
         new.languages.push(("Justfile".into(), "make".into()));
+        new.update_check = true;
         let out = apply(text, &old, &new).unwrap();
         assert!(out.contains("# user comment"));
         assert!(out.contains("layout = \"auto\""));
         assert!(!out.contains("editor ="));
         assert!(out.contains("noise_defaults = true"));
         assert!(out.contains("Justfile = \"make\""));
+        assert!(out.contains("check = true"));
         let reparsed = parse(&out, "dark-plus");
         assert_eq!(reparsed.layout, "auto");
         assert_eq!(reparsed.light_syntax_theme, "catppuccin-latte");
         assert_eq!(reparsed.editor, "");
         assert!(reparsed.noise_defaults);
+        assert!(reparsed.update_check);
         assert_eq!(
             reparsed.languages,
             vec![
