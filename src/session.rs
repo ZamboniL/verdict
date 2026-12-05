@@ -13,10 +13,17 @@
 //! turn, or what the agent changed before them would never be reviewed.
 
 use crate::git::{self, Status};
+#[cfg(test)]
 use crate::store;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::HashSet;
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
+#[cfg(test)]
 use std::time::{Duration, SystemTime};
 
 /// path -> blob sha of the working-tree content, or "-" if the file is deleted. An
@@ -25,6 +32,7 @@ use std::time::{Duration, SystemTime};
 pub type Snapshot = BTreeMap<String, String>;
 
 /// The content hash of every changed file in `repo`, as the hooks record it.
+#[cfg(test)]
 pub fn snapshot(repo: &Path) -> git::Result<Snapshot> {
     snapshot_and_base(repo).map(|(snap, _)| snap)
 }
@@ -62,6 +70,7 @@ pub fn snapshot_from_entries(repo: &Path, entries: &[git::Entry]) -> git::Result
 }
 
 /// Files that differ now and whose content changed since `base`.
+#[cfg(test)]
 pub fn touched(base: &Snapshot, now: &Snapshot) -> HashSet<String> {
     now.iter()
         .filter(|(p, sha)| base.get(*p) != Some(sha))
@@ -69,6 +78,7 @@ pub fn touched(base: &Snapshot, now: &Snapshot) -> HashSet<String> {
         .collect()
 }
 
+#[cfg(test)]
 fn dir(repo: &Path) -> Option<PathBuf> {
     Some(store::dir(repo)?.join("sessions"))
 }
@@ -82,11 +92,13 @@ pub fn safe_id(session: &str) -> Option<String> {
     (!safe.is_empty()).then_some(safe)
 }
 
+#[cfg(test)]
 fn file(repo: &Path, session: &str) -> Option<PathBuf> {
     Some(dir(repo)?.join(format!("{}.json", safe_id(session)?)))
 }
 
 /// Where a session's current turn started.
+#[cfg(test)]
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct Turn {
     /// The working tree when the turn started.
@@ -98,6 +110,7 @@ pub struct Turn {
     pub transcript_at: Option<u64>,
 }
 
+#[cfg(test)]
 impl Turn {
     /// A turn under way since now: `base` is the working tree, and the turn's
     /// activity is whatever `transcript` records from here on.
@@ -122,6 +135,7 @@ impl Turn {
 }
 
 /// On a prompt: start a turn, unless one is already under way.
+#[cfg(test)]
 pub fn start_turn(repo: &Path, session: &str, transcript: Option<&Path>) {
     if load(repo, session).is_some_and(|t| t.open) {
         return;
@@ -132,6 +146,7 @@ pub fn start_turn(repo: &Path, session: &str, transcript: Option<&Path>) {
 }
 
 /// End the session's turn, keeping the snapshot it started from.
+#[cfg(test)]
 pub fn end_turn(repo: &Path, session: &str) {
     if let Some(t) = load(repo, session).filter(|t| t.open) {
         save(repo, session, &Turn::closed(t.base));
@@ -139,6 +154,7 @@ pub fn end_turn(repo: &Path, session: &str) {
 }
 
 /// The turn `session` is in, as its last prompt started it, if verdict recorded one.
+#[cfg(test)]
 pub fn load(repo: &Path, session: &str) -> Option<Turn> {
     let text = std::fs::read_to_string(file(repo, session)?).ok()?;
     serde_json::from_str(&text)
@@ -148,6 +164,7 @@ pub fn load(repo: &Path, session: &str) -> Option<Turn> {
 }
 
 /// Record the turn `session` is in. Failures are ignored: a hook must never fail.
+#[cfg(test)]
 pub fn save(repo: &Path, session: &str, turn: &Turn) {
     let (Some(d), Some(f)) = (dir(repo), file(repo, session)) else {
         return;
@@ -169,6 +186,7 @@ pub fn save(repo: &Path, session: &str, turn: &Turn) {
 }
 
 /// What the session did this turn, read from its Claude Code transcript.
+#[cfg(test)]
 #[derive(Debug, PartialEq)]
 pub enum Activity {
     /// Transcript missing or unreadable: rely on the snapshot alone.
@@ -181,9 +199,11 @@ pub enum Activity {
     Any,
 }
 
+#[cfg(test)]
 const PATH_TOOLS: &[&str] = &["Edit", "Write", "MultiEdit", "NotebookEdit"];
 /// Claude Code's tools that can't change files. Any tool not listed here or in
 /// [`PATH_TOOLS`] (Bash, PowerShell, sub-agents, MCP tools...) may change anything.
+#[cfg(test)]
 const READ_ONLY_TOOLS: &[&str] = &[
     "Read",
     "Glob",
@@ -211,6 +231,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
 
 /// `from` is where the turn starts in the transcript, in bytes (see
 /// [`Turn::transcript_at`]). Without it, the turn starts at the last prompt.
+#[cfg(test)]
 pub fn turn_activity(transcript: &Path, repo: &Path, from: Option<u64>) -> Activity {
     let Ok(text) = std::fs::read_to_string(transcript) else {
         return Activity::Unknown;

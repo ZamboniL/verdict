@@ -477,12 +477,21 @@ pub enum Source {
     /// files from `git difftool`, `jj diff`. Feedback only. `label` says where it
     /// came from.
     Patch { label: String },
+    /// Changes captured for a Claude Code session by `verdict hook`, stored
+    /// independently of git's base commit and approvals.
+    Session { id: String },
 }
 
 impl Source {
     /// Decisions only produce feedback; nothing in git changes.
     pub fn read_only(&self) -> bool {
-        !matches!(self, Source::Worktree)
+        !matches!(self, Source::Worktree | Source::Session { .. })
+    }
+
+    /// A live review against files on disk (working tree or hook session), where
+    /// caller search, background checks and `verdict note` apply.
+    pub fn is_live(&self) -> bool {
+        matches!(self, Source::Worktree | Source::Session { .. })
     }
 
     /// Short description for headers and the feedback message.
@@ -491,6 +500,7 @@ impl Source {
             Source::Worktree => "unreviewed changes".into(),
             Source::Staged => "staged changes".into(),
             Source::Range { label, .. } | Source::Patch { label } => label.clone(),
+            Source::Session { .. } => "session changes".into(),
         }
     }
 
@@ -500,7 +510,7 @@ impl Source {
         match self {
             Source::Staged => Some((Rev::Tree("HEAD"), Rev::Index(Index::Git))),
             Source::Range { old, new, .. } => Some((Rev::Tree(old), Rev::Tree(new))),
-            Source::Worktree | Source::Patch { .. } => None,
+            Source::Worktree | Source::Patch { .. } | Source::Session { .. } => None,
         }
     }
 }
@@ -584,6 +594,11 @@ pub fn changed_in(repo: &Path, source: &Source) -> Result<Vec<Entry>> {
         }
         Source::Patch { label } => {
             return Err(Error::Invalid(format!("{label} isn't read from git")));
+        }
+        Source::Session { .. } => {
+            return Err(Error::Invalid(
+                "session changes aren't read from git".into(),
+            ));
         }
     }
     let out = run(repo, &args)?;

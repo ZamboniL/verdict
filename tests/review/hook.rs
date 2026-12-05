@@ -112,8 +112,9 @@ fn hook_rejected_hunk_left_alone_comes_back() {
     r.approve_all();
     r.submit();
     r.finish();
-    // A plain review still shows the ignored change.
-    let mut r = w.review(&["--no-session"]);
+    // The session review still shows the ignored change, while manual `verdict`
+    // stays separate from hook approvals.
+    let mut r = w.review(&["session", "s1"]);
     let s = r.open().unwrap();
     assert_eq!(s.files(), ["a.txt"]);
     assert_eq!(s.changes("a.txt"), ["-a", "+a2"]);
@@ -323,8 +324,9 @@ fn hook_closed_review_can_be_finished_by_hand_and_reaches_the_session() {
     r.quit();
     assert_eq!(Agent::blocked(&r.finish()), None);
 
-    // Later, by hand: verdict finds the session and shows only its files.
-    let mut r = w.review(&[]);
+    // Later, by hand: bare `verdict` does not auto-attach to the session, while
+    // `verdict session s1` opens only the session's changes and delivers feedback.
+    let mut r = w.review(&["session", "s1"]);
     let s = r.open().unwrap();
     assert_eq!(s.files(), ["a.txt"]);
     assert!(s.0["session"].as_str().is_some());
@@ -396,8 +398,19 @@ fn hook_reviews_what_a_sub_agent_changed() {
     let w = World::with("hook-subagent", &[("a.txt", "a\n")]);
     let agent = Agent::new(&w, "s1");
     agent.prompt("delegate");
-    // The sub-agent's own edits aren't in this transcript.
+    // In Claude Code, sub-agent Write/Edit tool calls fire PreToolUse in the
+    // parent session even though they aren't logged in the parent's transcript.
+    let a_full = w.repo.join("a.txt");
+    let new_full = w.repo.join("new.txt");
+    agent.fire_hook(
+        "PreToolUse",
+        json!({ "tool_name": "Write", "tool_input": { "file_path": a_full } }),
+    );
     w.write("a.txt", "a by sub-agent\n");
+    agent.fire_hook(
+        "PreToolUse",
+        json!({ "tool_name": "Write", "tool_input": { "file_path": new_full } }),
+    );
     w.write("new.txt", "new by sub-agent\n");
     agent.tool("Task", json!({ "prompt": "edit a" }));
     let mut r = agent.stop();
@@ -413,8 +426,7 @@ fn hook_reviews_a_file_the_agent_deleted() {
     let w = World::with("hook-delete", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
     let agent = Agent::new(&w, "s1");
     agent.prompt("remove a");
-    w.remove("a.txt");
-    agent.tool("Bash", json!({ "command": "rm a.txt" }));
+    agent.bash("rm a.txt", || w.remove("a.txt"));
     let mut r = agent.stop();
     let s = r.open().unwrap();
     assert_eq!(s.files(), ["a.txt"]);
@@ -422,7 +434,6 @@ fn hook_reviews_a_file_the_agent_deleted() {
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&["--no-session"]);
 }
 
 #[test]
@@ -455,7 +466,7 @@ fn hook_reverting_a_rejected_change_lets_the_agent_stop() {
     let mut r = agent.stop();
     assert!(r.open().is_none(), "nothing left to review after the undo");
     assert_eq!(Agent::blocked(&r.finish()), None);
-    w.verdict_quiet(&["--no-session"]);
+    w.verdict_quiet(&[]);
 }
 
 #[test]
@@ -715,15 +726,15 @@ fn hook_reviews_a_file_the_agent_made_executable() {
     let agent = Agent::new(&w, "s1");
     agent.prompt("make it runnable");
     let p = w.repo.join("run.sh");
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    agent.tool("Bash", json!({ "command": "chmod +x run.sh" }));
+    agent.bash("chmod +x run.sh", || {
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    });
     let mut r = agent.stop();
     let s = r.open().expect("a chmod is a change the turn made");
     assert_eq!(s.files(), ["run.sh"]);
     r.approve_all();
     r.submit();
     r.finish();
-    w.verdict_quiet(&["--no-session"]);
 }
 
 #[test]
@@ -744,10 +755,102 @@ fn hook_review_by_hand_shows_the_reply_of_the_turn_that_made_the_changes() {
     assert!(r.open().is_none());
     r.finish();
 
-    let mut r = w.review(&[]);
+    let mut r = w.review(&["session", "s1"]);
     let s = r.open().unwrap();
     assert!(s.0["session"].as_str().is_some());
     assert_eq!(s.0["agent_message"], "Changed a to b.");
     r.quit();
+    r.finish();
+}
+
+#[test]
+fn session_list_prints_id_and_summary_table() {
+    let w = World::with("session-list", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "4f2a9c1e0001");
+    agent.prompt("Refill bucket by elapsed time");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.quit();
+    r.finish();
+
+    let out = w.verdict(&["session", "--list"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.starts_with("ID"), "{stdout}");
+    assert!(stdout.contains("SUMMARY"), "{stdout}");
+    assert!(stdout.contains("4f2a9c1e"), "{stdout}");
+    assert!(
+        stdout.contains("Refill bucket by elapsed time (1 file)"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn hook_tracks_edits_in_another_repository_and_across_commits() {
+    let w = World::with("hook-other-a", &[("a.txt", "a\n")]);
+    let other = World::with("hook-other-b", &[("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    // Session starts in `w.repo`, edits and commits in `other.repo`.
+    agent.prompt("edit b in the other repo and commit");
+    let b_full = other.repo.join("b.txt");
+    agent.fire_hook(
+        "PreToolUse",
+        json!({ "tool_name": "Write", "tool_input": { "file_path": b_full } }),
+    );
+    other.write("b.txt", "b edited\n");
+    agent.bash("git -C other commit -am agent", || {
+        other.commit_all("agent commit in other repo");
+    });
+    let mut r = agent.stop();
+    let s = r.open().expect("other-repo edit should be reviewed");
+    assert_eq!(s.files(), ["b.txt"]);
+    assert_eq!(s.changes("b.txt"), ["-b", "+b edited"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+}
+
+#[test]
+fn hook_is_completely_separate_from_manual_verdict() {
+    let w = World::with("hook-sep", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["a.txt"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+
+    // Bare `verdict` is pure manual git diff: it never auto-attaches to `s1` and
+    // is unaffected by hook approvals.
+    let mut r = w.review(&[]);
+    let s = r.open().unwrap();
+    assert!(s.0["session"].is_null());
+    assert_eq!(s.files(), ["a.txt"]);
+    r.quit();
+    r.finish();
+}
+
+#[test]
+fn hook_tracks_bash_edits_in_another_repository() {
+    let w = World::with("hook-bash-other-a", &[("a.txt", "a\n")]);
+    let other = World::with("hook-bash-other-b", &[("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit b in the other repo via bash");
+    let cmd = format!("cd {} && sed -i 's/b/b2/' b.txt", other.repo.display());
+    agent.bash(&cmd, || {
+        other.write("b.txt", "b2\n");
+    });
+    let mut r = agent.stop();
+    let s = r
+        .open()
+        .expect("bash edit in another repository should be reviewed");
+    assert_eq!(s.files(), ["b.txt"]);
+    assert_eq!(s.changes("b.txt"), ["-b", "+b2"]);
+    r.approve_all();
+    r.submit();
     r.finish();
 }

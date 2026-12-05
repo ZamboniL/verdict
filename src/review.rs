@@ -141,6 +141,9 @@ pub struct Review {
     /// Monotonic counter bumped when anything affecting row layout changes (folds,
     /// full-file mode, split toggle, notes, risk insights, or `rev`).
     pub view_rev: u64,
+    /// When reviewing the working tree and verdict's base commit is behind HEAD:
+    /// `(short_commit, commits_behind)`.
+    pub base_behind: Option<(String, usize)>,
     /// Background full risk analysis (grammar lexing + `git grep` caller checks).
     risk_rx: Option<mpsc::Receiver<RiskResult>>,
 }
@@ -172,6 +175,7 @@ impl Review {
             auto_split: false,
             rev: 0,
             view_rev: 0,
+            base_behind: None,
             risk_rx: None,
             files,
             source,
@@ -199,7 +203,7 @@ impl Review {
     /// and place the previous review's feedback over the hunks that answer it.
     /// Set `turn`, `prior` and `cfg` first.
     pub fn prepare(&mut self, repo: &Path) {
-        let search = (self.source == Source::Worktree).then_some(repo);
+        let search = self.source.is_live().then_some(repo);
         let insight = risk::analyze(search, &self.files, &self.cfg);
         self.finish_prepare(repo, insight);
     }
@@ -256,6 +260,9 @@ impl Review {
         };
         self.notes = notes::place(&live.read(), &self.files);
         self.live = Some(live);
+        self.base_behind = (self.source == Source::Worktree)
+            .then(|| crate::base::behind_head(repo))
+            .flatten();
         self.touch_view();
     }
 
@@ -265,7 +272,7 @@ impl Review {
         if self.files.is_empty() {
             return;
         }
-        let search = (self.source == Source::Worktree).then(|| repo.to_path_buf());
+        let search = self.source.is_live().then(|| repo.to_path_buf());
         let files: Vec<FileDiff> = self.files.iter().map(FileDiff::clone_for_risk).collect();
         let cfg = self.cfg.clone();
         let (tx, rx) = mpsc::channel();
@@ -291,9 +298,9 @@ impl Review {
         self.risk_rx.is_some()
     }
 
-    /// Run the configured checks in the background, for a review of the working tree.
+    /// Run the configured checks in the background, for a live review.
     pub fn start_checks(&mut self, repo: &Path, wake: impl Fn() + Send + 'static) {
-        if self.source == Source::Worktree && self.checks.list.is_empty() {
+        if self.source.is_live() && self.checks.list.is_empty() {
             self.checks = Checks::start(repo, &self.cfg.checks, wake);
         }
     }
@@ -309,10 +316,10 @@ impl Review {
         self.view_rev = self.view_rev.wrapping_add(1);
     }
 
-    /// Whether live notes polling is active (working-tree reviews).
+    /// Whether live notes polling is active (working-tree or session reviews).
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn live_active(&self) -> bool {
-        self.source == Source::Worktree && self.live.is_some()
+        self.source.is_live() && self.live.is_some()
     }
 
     /// Take in check results, live notes, and background risk analysis that arrived.
@@ -339,7 +346,7 @@ impl Review {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        if self.source == Source::Worktree
+        if self.source.is_live()
             && let Some(n) = self.live.as_mut().and_then(notes::Live::changed)
         {
             self.notes = notes::place(&n, &self.files);
@@ -1339,10 +1346,16 @@ impl Review {
             .filter(|r| !r.trim().is_empty())
             .cloned()
             .collect();
-        if !self.source.read_only() {
-            diff::apply(repo, &self.files)?;
+        match &self.source {
+            Source::Worktree => {
+                diff::apply(repo, &self.files)?;
+            }
+            Source::Session { id } => {
+                crate::hook_session::apply_approvals(id, &self.files)?;
+            }
+            _ => {}
         }
-        if self.source == Source::Worktree {
+        if self.source.is_live() {
             // The notes were about this version of these files: they've been read.
             let paths: Vec<&str> = self
                 .files

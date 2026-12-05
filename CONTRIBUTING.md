@@ -62,7 +62,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/session.rs` | per-session turn snapshots, and what a session's transcript says it touched |
 | `src/turn.rs` | reading a Claude Code transcript: the prompt, the commands the agent ran and whether they passed, sub-agents |
 | `src/brief.rs` | the Turn overview / turn panel sections, shared by both interfaces |
-| `src/handoff.rs` | which session owns which changes, and sending feedback to a session whose turn is over |
+| `src/hook_session.rs` | global per-session hook state: `PreToolUse`/`PostToolUse` pre-edit snapshots, cross-repo diff loading, session approvals, listing, and late feedback delivery for `verdict session` |
 | `src/followup.rs` | carrying the last review's feedback to the next review of the same session |
 | `src/checks.rs` | running the reviewer's `checks` in the background |
 | `src/notes.rs` | the agent's notes: the file format, placing notes on hunks, picking up new ones live |

@@ -34,7 +34,7 @@ type Pending = (String, Option<(Mode, Vec<u8>)>);
 
 /// The versions approving `f`'s approved hunks makes. Approving a renamed file's
 /// hunks approves the move: the old path is approved as deleted.
-fn versions(f: &FileDiff) -> Vec<Pending> {
+pub(crate) fn versions(f: &FileDiff) -> Vec<Pending> {
     let approved = |h: &Hunk| h.decision == Decision::Approve;
     if !f.hunks.iter().any(approved) {
         return Vec::new();

@@ -30,17 +30,6 @@ pub fn load(
     load_inner(repo, source, base, changed, only)
 }
 
-/// Like [`load`] for [`git::Source::Worktree`], reusing an already-loaded `base`
-/// and `changed` entry list.
-pub fn load_worktree(
-    repo: &Path,
-    base: crate::base::Base,
-    changed: Vec<git::Entry>,
-    only: Option<&std::collections::HashSet<String>>,
-) -> git::Result<Vec<FileDiff>> {
-    load_inner(repo, &git::Source::Worktree, Some(base), changed, only)
-}
-
 fn load_inner(
     repo: &Path,
     source: &git::Source,
@@ -224,7 +213,7 @@ enum New<'a> {
 /// Deleted files paired with added files of mostly the same content (half their
 /// lines or more, like git's rename detection), each pair turned into one renamed
 /// file whose hunks are the edits made along with the move.
-fn pair_renames(files: Vec<FileDiff>) -> Vec<FileDiff> {
+pub(crate) fn pair_renames(files: Vec<FileDiff>) -> Vec<FileDiff> {
     let gone: Vec<usize> = (0..files.len())
         .filter(|&i| files[i].status == Status::Deleted && !files[i].old_bytes.is_empty())
         .collect();
@@ -291,23 +280,23 @@ fn similarity(del: &FileDiff, add: &FileDiff) -> f32 {
 }
 
 /// The two versions of a file, to diff.
-pub(super) struct Versions {
-    pub(super) path: String,
+pub(crate) struct Versions {
+    pub(crate) path: String,
     /// Where it was before a rename.
-    pub(super) old_path: Option<String>,
-    pub(super) status: Status,
-    pub(super) mode: Mode,
+    pub(crate) old_path: Option<String>,
+    pub(crate) status: Status,
+    pub(crate) mode: Mode,
     /// The mode the file had, when it had one.
-    pub(super) old_mode: Option<Mode>,
+    pub(crate) old_mode: Option<Mode>,
     /// Empty for an added file.
-    pub(super) old: Vec<u8>,
+    pub(crate) old: Vec<u8>,
     /// `None` when the file was deleted.
-    pub(super) new: Option<Vec<u8>>,
+    pub(crate) new: Option<Vec<u8>>,
 }
 
 /// A file's diff from its two versions. `None` when they don't differ (unless it was
 /// renamed: the move alone is something to review).
-pub(super) fn build(v: Versions) -> Option<FileDiff> {
+pub(crate) fn build(v: Versions) -> Option<FileDiff> {
     let Versions {
         path,
         old_path,

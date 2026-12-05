@@ -980,3 +980,59 @@ fn base_outside_pr_is_an_error() {
     assert!(!out.status.success(), "--base was ignored");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--base"));
 }
+
+#[test]
+fn reset_subcommand_and_in_review_reset_sync_base_to_head() {
+    let w = World::with("plain-reset", &[("a.txt", "one\n"), ("b.txt", "b\n")]);
+    w.verdict_quiet(&[]);
+    w.write("a.txt", "committed\n");
+    w.commit_all("c2");
+    w.write("b.txt", "uncommitted\n");
+
+    // Before reset, both the committed change and uncommitted edit are shown.
+    let mut r = w.review(&[]);
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["a.txt", "b.txt"]);
+    // Resetting from inside the review drops the committed change immediately.
+    r.send(json!({ "do": "reset_base" }));
+    let s = r.expect("reload");
+    assert_eq!(s.files(), ["b.txt"]);
+    r.quit();
+    r.finish();
+
+    // Commit b.txt too, then test `verdict reset` CLI subcommand.
+    w.commit_all("c3");
+    let out = w.verdict(&["reset"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("base reset to"));
+    w.verdict_quiet(&[]);
+}
+
+#[test]
+fn hook_turn_does_not_mutate_manual_base() {
+    let w = World::with("plain-hook-sep", &[("a.txt", "one\n")]);
+    w.write("a.txt", "two\n");
+    // Inspect and quit without submitting.
+    let mut r = w.review(&[]);
+    r.open().unwrap();
+    r.quit();
+    r.finish();
+    // User commits their own work, then runs an agent hook turn.
+    w.commit_all("user commit");
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("add b");
+    agent.edit("b.txt", "b\n");
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["b.txt"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+    // Manual `verdict` is completely separate from hook approvals, so `b.txt` is
+    // still an uncommitted file in the working tree.
+    let mut r = w.review(&[]);
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["a.txt", "b.txt"]);
+    r.quit();
+    r.finish();
+}

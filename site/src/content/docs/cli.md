@@ -6,7 +6,8 @@ slug: docs/cli
 Every entry on this page has the same parts: the synopsis, what the command does,
 its arguments and options, an example, and notes on edge cases.
 
-`verdict --help` prints a summary of every command. `note`, `notes`, `setup`,
+`verdict --help` prints a summary of every command, and `verdict --version` (or
+`-V`) prints the installed version. `note`, `notes`, `setup`,
 `skill` and `pack` print their own help with `--help` or `-h`. The review
 commands (`show`, `pr`, `patch` and the rest) don't: `verdict show --help` looks
 for a commit named `--help`.
@@ -207,16 +208,24 @@ See [Jujutsu](jujutsu.md).
 : Show the notes in `FILE` over their hunks, in the [notes file
   format](notes-format.md). `-` reads stdin.
 
-`--session ID`, `--session=ID`
-: Review this Claude Code session's changes and send the feedback to it. The start
-  of the id is enough when only one session matches. Only for a plain `verdict`.
-
-`--no-session`
-: Review every unreviewed change and print the feedback, even when a session's
-  changes are on disk.
-
 Without `--gui` or `--tui`, verdict uses `VERDICT_UI`, then `mode` in
 [`[ui]`](configuration.md#ui), then the window when there's a display.
+
+### `verdict session`
+
+```text
+verdict session [ID | --list] [--gui | --tui] [--agent-context FILE] [-- PATH...]
+```
+
+Review a Claude Code session's captured changes and send the feedback to it.
+
+`ID`
+: Review this session's changes. A unique prefix of the session id is enough.
+
+`--list`, `-l`
+: Show captured sessions in an interactive `ID  SUMMARY` table (navigate with
+  `↑`/`↓`, type to filter, press `Enter` to open). When stdout is not a terminal,
+  prints the table directly. Omitting `ID` implies `--list`.
 
 ## For agents
 
@@ -341,7 +350,8 @@ when you're not inside tmux. For `terminal` and `checks`, `none` clears the valu
 
 The last question is where to add the hooks: `user` for every project, `project`
 for this repository only (it's offered inside a git repository), or `no`. verdict
-then adds its `UserPromptSubmit`, `Stop` and `SessionEnd` hooks to
+then adds its `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` and
+`SessionEnd` hooks to
 `~/.claude/settings.json` (or the repository's `.claude/settings.json`) and
 installs the verdict skill in `~/.claude/skills/verdict/SKILL.md` (or the
 repository's `.claude/skills/`). Your other settings are kept, and the old file is
@@ -508,6 +518,20 @@ Shows what the [language packs](language-packs.md) make of the unreviewed change
 a shell command, or a check's output on stdin. Any other subcommand prints the
 help and exits with status 1.
 
+### `verdict reset`
+
+```text
+verdict reset [PATH]
+```
+
+Moves verdict's review base to `HEAD` and clears saved approvals, so only
+uncommitted working-tree changes remain under review. Useful when commits made
+outside a review (for example, your own commits or another tool's) are still
+showing up because the base is behind `HEAD`.
+
+`PATH`
+: Any path inside the repository. Defaults to `.`.
+
 ### `verdict update`
 
 ```text
@@ -526,6 +550,16 @@ When [`[update] check`](configuration.md#update) is `true` (the default), verdic
 checks in the background once every 24 hours, prints a one-line notice on stderr
 for interactive CLI commands, and shows a bottom banner in the window with
 **Update Now**, **Later**, and **Stop seeing this** actions.
+
+### `verdict --version`
+
+```text
+verdict --version
+verdict -V
+```
+
+Prints the installed version (for example, `verdict 0.5.0`) and exits with
+status 0.
 
 ## Exit status
 

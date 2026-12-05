@@ -69,6 +69,18 @@ them by hand instead:
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 30 }] }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 30 }]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 30 }]
+      }
+    ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "verdict hook", "timeout": 86400 }] }
     ],
@@ -85,9 +97,11 @@ build.
 
 | Event | What verdict does |
 |---|---|
-| `UserPromptSubmit` | Records a snapshot of the working tree for the session, and adds any feedback queued for it to your prompt. |
+| `UserPromptSubmit` | Opens a turn for the session and adds any queued feedback to your prompt. |
+| `PreToolUse` | Snapshots a file's pre-edit bytes before `Edit`/`Write`/`MultiEdit`/`NotebookEdit`, or snapshots known repositories before `Bash`. |
+| `PostToolUse` | Diffs known repositories after `Bash` so shell-driven edits (`cargo fmt`, codegen, `rm`, `chmod`) are captured too. |
 | `Stop` | Opens the review of the files the session changed during the turn, if there are any, and replies with your feedback. |
-| `SessionEnd` | Marks the session as ended, so a later review resumes it with `claude --resume`. |
+| `SessionEnd` | Marks the session as ended, so a later `verdict session` resumes it with `claude --resume`. |
 
 The `Stop` timeout is 24 hours, so the hook doesn't cut your review short.
 `SessionEnd` is optional. Without it, verdict queues late feedback instead of

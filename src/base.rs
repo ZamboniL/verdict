@@ -122,17 +122,21 @@ fn descends(repo: &Path, from: &str, to: &str) -> bool {
         || (!to.is_empty() && git::run(repo, &["merge-base", "--is-ancestor", from, to]).is_ok())
 }
 
-/// The latest merge on HEAD's first-parent line since `base` that brought in work
-/// from outside, like a `git merge origin/main`: a merge with a parent that doesn't
-/// have `base` in its history, or that a remote-tracking branch holds (it came in
-/// with a fetch). Merging a local branch started from `base` or after it only
-/// brings in work done since, which stays under review.
+/// The latest commit on HEAD's line since `base` that brought in work from
+/// outside, like `git merge origin/main` or `git pull --ff-only`:
+/// - a merge on HEAD's first-parent line with a parent that doesn't have `base`
+///   in its history, or that a remote-tracking branch holds;
+/// - a commit in `base..head` that a remote-tracking branch points to (e.g. a
+///   fast-forward pull).
+///
+/// Merging a local branch started from `base` or after it only brings in work
+/// done since, which stays under review.
 fn merged_in(repo: &Path, base: &str, head: &str) -> Option<String> {
     if base.is_empty() || base == head {
         return None;
     }
     let range = format!("{base}..{head}");
-    let out = git::run(
+    let merge = git::run(
         repo,
         &[
             "rev-list",
@@ -142,14 +146,51 @@ fn merged_in(repo: &Path, base: &str, head: &str) -> Option<String> {
             &range,
         ],
     )
+    .ok()
+    .and_then(|out| {
+        String::from_utf8_lossy(&out).lines().find_map(|line| {
+            let mut ids = line.split_whitespace();
+            let merge = ids.next()?;
+            let _first = ids.next()?;
+            ids.any(|p| !descends(repo, base, p) || fetched(repo, p))
+                .then(|| merge.to_owned())
+        })
+    });
+    let ff = fast_forwarded(repo, base, head);
+    match (merge, ff) {
+        (Some(m), Some(f)) => Some(if descends(repo, &m, &f) { f } else { m }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The latest commit in `base..head` that a remote-tracking branch points to,
+/// such as after `git pull --ff-only`.
+fn fast_forwarded(repo: &Path, base: &str, head: &str) -> Option<String> {
+    let out = git::run(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)",
+            &format!("--merged={head}"),
+            &format!("--contains={base}"),
+            "refs/remotes",
+        ],
+    )
     .ok()?;
-    String::from_utf8_lossy(&out).lines().find_map(|line| {
-        let mut ids = line.split_whitespace();
-        let merge = ids.next()?;
-        let _first = ids.next()?;
-        ids.any(|p| !descends(repo, base, p) || fetched(repo, p))
-            .then(|| merge.to_owned())
-    })
+    let mut best: Option<String> = None;
+    for oid in String::from_utf8_lossy(&out)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != base)
+    {
+        if best
+            .as_deref()
+            .is_none_or(|b| b != oid && descends(repo, b, oid))
+        {
+            best = Some(oid.to_owned());
+        }
+    }
+    best
 }
 
 /// A remote-tracking branch holds `commit`.
@@ -211,6 +252,7 @@ pub fn load(repo: &Path) -> git::Result<Base> {
     if let Some(to) = to {
         st.commit.clone_from(&to);
         st.branch = branch;
+        st.pending = false;
         write(repo, "base.json", &st)?;
         // A file the move left just as the new commit has it (a hard reset threw
         // the approved change away) has nothing left to review.
@@ -307,6 +349,7 @@ fn advance(
 
 /// A new turn starts: unless the last review left something unapproved, the base
 /// moves to HEAD, so what was committed since isn't reviewed again.
+#[cfg(test)]
 pub fn start_turn(repo: &Path) {
     let Ok(b) = load(repo) else {
         return;
@@ -320,6 +363,7 @@ pub fn start_turn(repo: &Path) {
 
 /// A review of the working tree is opening. Until one approves everything, new
 /// turns keep the base where it is.
+#[cfg(test)]
 pub fn mark_pending(repo: &Path) {
     let st = read::<State>(repo, "base.json").or_else(|| {
         load(repo)
@@ -332,6 +376,41 @@ pub fn mark_pending(repo: &Path) {
         st.pending = true;
         let _ = write(repo, "base.json", &st);
     }
+}
+
+/// Move the base to HEAD and clear saved approvals, so only uncommitted working
+/// tree changes remain under review. Returns the new base commit (empty before
+/// the first commit).
+pub fn reset(repo: &Path) -> git::Result<String> {
+    let head = head(repo);
+    write(repo, "approved.json", &BTreeMap::<String, Approval>::new())?;
+    write(
+        repo,
+        "base.json",
+        &State {
+            commit: head.clone(),
+            branch: branch(repo),
+            pending: false,
+        },
+    )?;
+    Ok(head)
+}
+
+/// When verdict's base commit is behind HEAD, returns `(short_commit, count)`
+/// where `count` is the number of commits in `base..HEAD`.
+pub fn behind_head(repo: &Path) -> Option<(String, usize)> {
+    let b = load(repo).ok()?;
+    if b.commit.is_empty() {
+        return None;
+    }
+    let head = head(repo);
+    if head.is_empty() || b.commit == head {
+        return None;
+    }
+    let range = format!("{}..{head}", b.commit);
+    let out = git::run(repo, &["rev-list", "--count", &range]).ok()?;
+    let n: usize = String::from_utf8_lossy(&out).trim().parse().ok()?;
+    (n > 0).then(|| (b.commit[..b.commit.len().min(7)].to_owned(), n))
 }
 
 /// Record approved versions of files: a path with its mode and blob, or `None` for
@@ -903,6 +982,50 @@ pub(crate) mod tests {
         assert!(changed(&dir).is_empty());
         approve(&dir, "a.txt", true);
         assert_eq!(load(&dir).unwrap().commit, head(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fast_forward_pull_moves_the_base_to_the_remote_commit() {
+        let dir = testutil::repo("base-ff-pull");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        assert!(changed(&dir).is_empty());
+        // Simulate a fast-forward pull from origin/main (even with pending=true),
+        // followed by a local commit on top.
+        mark_pending(&dir);
+        std::fs::write(dir.join("pulled.txt"), "from remote\n").unwrap();
+        commit(&dir, "pulled");
+        let pulled = head(&dir);
+        git(&dir, &["update-ref", "refs/remotes/origin/main", &pulled]);
+        std::fs::write(dir.join("local.txt"), "local\n").unwrap();
+        commit(&dir, "local");
+        // Pulled commit is no longer shown; only the local commit after it stays.
+        assert_eq!(changed(&dir), ["local.txt"]);
+        assert_eq!(load(&dir).unwrap().commit, pulled);
+        assert!(!read::<State>(&dir, "base.json").unwrap().pending);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_moves_base_to_head_and_clears_approvals_and_pending() {
+        let dir = testutil::repo("base-reset");
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        commit(&dir, "c1");
+        assert!(changed(&dir).is_empty());
+        mark_pending(&dir);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        commit(&dir, "c2");
+        std::fs::write(dir.join("b.txt"), "uncommitted\n").unwrap();
+        assert_eq!(behind_head(&dir).map(|(_, n)| n), Some(1));
+        assert_eq!(changed(&dir), ["a.txt", "b.txt"]);
+
+        let new_base = reset(&dir).unwrap();
+        assert_eq!(new_base, head(&dir));
+        assert_eq!(behind_head(&dir), None);
+        assert!(!read::<State>(&dir, "base.json").unwrap().pending);
+        assert!(approved_paths(&dir).is_empty());
+        assert_eq!(changed(&dir), ["b.txt"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

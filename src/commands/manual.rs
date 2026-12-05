@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict [--staged | RANGE] [PATH]`: a review started by hand, of a session's
-//! changes when it can tell whose they are.
+//! `verdict [--staged | RANGE] [PATH]`: a review started by hand, completely
+//! separate from `verdict hook` unless `--session ID` is passed explicitly.
 
 use super::sources::{self, Input};
 use crate::diff::FileDiff;
 use crate::ui::{self, Choice};
 use crate::watch::{self, Watch};
-use crate::{config, diff, git, handoff, review, session, turn};
-use std::collections::HashSet;
+use crate::{config, diff, git, hook_session, review, turn};
 use std::path::{Path, PathBuf};
 
 /// How a review by hand was asked for, besides its range and path.
@@ -37,59 +36,11 @@ pub struct Opts {
 /// Which session a review by hand sends its feedback to.
 #[derive(Default)]
 pub enum SessionArg {
-    /// The session whose changes are on disk, if any.
-    #[default]
-    Auto,
-    /// This one (an id or the start of one).
+    /// Review this Claude Code session's captured changes and send feedback to it.
     Id(String),
-    /// None: review everything and print the feedback.
+    /// Pure manual review: never auto-attach to a hook session.
+    #[default]
     Off,
-}
-
-/// The session whose changes a review by hand is about, and the files it changed.
-fn pick_session(
-    repo: &Path,
-    arg: SessionArg,
-    entries: &[git::Entry],
-) -> Result<Option<(String, handoff::Owner, HashSet<String>)>, String> {
-    if matches!(arg, SessionArg::Off) {
-        return Ok(None);
-    }
-    let now = session::snapshot_from_entries(repo, entries)?;
-    let mut found = handoff::attribute(repo, &now);
-    if let SessionArg::Id(id) = arg {
-        let Some((id, _)) = handoff::find(repo, &id) else {
-            return Err(format!("no session matching {id} has changes in this repo"));
-        };
-        return match found.into_iter().find(|f| f.id == id) {
-            Some(f) => Ok(Some((f.id, f.owner, f.files))),
-            None => Err(format!(
-                "session {id} has no changes left on disk as it made them"
-            )),
-        };
-    }
-    if found.is_empty() {
-        return Ok(None);
-    }
-    let f = found.remove(0);
-    let others = now.len() - f.files.len();
-    eprintln!(
-        "verdict: reviewing the changes of session {}",
-        f.owner.label(&f.id)
-    );
-    for o in &found {
-        eprintln!(
-            "  also changed by session {}: verdict --session {}",
-            o.owner.label(&o.id),
-            o.id
-        );
-    }
-    if others > 0 && found.is_empty() {
-        eprintln!(
-            "  {others} other changed file(s) not from this session: verdict --no-session reviews everything"
-        );
-    }
-    Ok(Some((f.id, f.owner, f.files)))
 }
 
 /// `verdict [--staged | RANGE] [PATH]`, or a subcommand's review. The command line
@@ -133,6 +84,31 @@ pub fn run(opts: Opts) -> Result<(), String> {
             None => diff::load(&r.repo, &r.source, None)?,
         };
         (r.repo, r.source, files, None)
+    } else if let SessionArg::Id(id) = sess {
+        if range.is_some() || staged {
+            return Err("--session only works for a session's captured changes".into());
+        }
+        let Some((full_id, state)) = hook_session::find(&id) else {
+            return Err(format!("no session matching {id} was found"));
+        };
+        let Some((review_root, files)) = hook_session::load_diffs(&full_id, false, None) else {
+            return Err(format!(
+                "session {id} has no unreviewed changes left on disk"
+            ));
+        };
+        if files.is_empty() {
+            return Err(format!(
+                "session {id} has no unreviewed changes left on disk"
+            ));
+        }
+        eprintln!(
+            "verdict: reviewing the changes of session {}",
+            state.label()
+        );
+        let source = git::Source::Session {
+            id: full_id.clone(),
+        };
+        (review_root, source, files, Some((full_id, state)))
     } else {
         let path = path.as_deref().unwrap_or(Path::new("."));
         let repo = git::toplevel(path)
@@ -142,26 +118,13 @@ pub fn run(opts: Opts) -> Result<(), String> {
             None if staged => git::Source::Staged,
             None => git::Source::Worktree,
         };
-        let (files, picked) = if source == git::Source::Worktree {
-            let base = crate::base::load(&repo)?;
-            let entries = base.changed(&repo)?;
-            let picked = pick_session(&repo, sess, &entries)?;
-            let only = picked.as_ref().map(|(_, _, files)| files);
-            let files = diff::load_worktree(&repo, base, entries, only)?;
-            (files, picked)
-        } else if let SessionArg::Id(_) = sess {
-            return Err("--session only works for the working tree's changes".into());
-        } else {
-            let files = diff::load(&repo, &source, None)?;
-            (files, None)
-        };
-        (repo, source, files, picked)
+        let files = diff::load(&repo, &source, None)?;
+        (repo, source, files, None)
     };
-    let only = picked.as_ref().map(|(_, _, files)| files.clone());
     let follow = if watch {
-        Watch::new(&repo, &source, only, repo_paths(&pathspec, &repo))
+        Watch::new(&repo, &source, None, repo_paths(&pathspec, &repo))
     } else {
-        Watch::lazy(&repo, only, repo_paths(&pathspec, &repo))
+        Watch::lazy(&repo, None, repo_paths(&pathspec, &repo))
     };
     let files: Vec<FileDiff> = files
         .into_iter()
@@ -185,9 +148,6 @@ pub fn run(opts: Opts) -> Result<(), String> {
         }
         return Ok(());
     }
-    if source == git::Source::Worktree {
-        crate::base::mark_pending(&repo);
-    }
     let cfg = ui::ui_config();
     let choice = ui::choice(flag, &cfg);
     let mut review = review::Review::new(files, cfg.split, source);
@@ -199,19 +159,19 @@ pub fn run(opts: Opts) -> Result<(), String> {
             "can't tell which GitHub repository the pull request is in; use OWNER/REPO#N",
         )?);
     }
-    if watch::watchable(&review.source) {
+    if watch::watchable(&review.source) || matches!(review.source, git::Source::Session { .. }) {
         review.watch = Some(follow);
         review.auto_reload = watch;
     }
     let mode = match &picked {
-        Some((id, owner, _)) => {
-            review.session = Some(owner.label(id));
-            review.agent_message = owner.last_reply();
-            review.turn = owner
+        Some((_, state)) => {
+            review.session = Some(state.label());
+            review.agent_message = state.last_reply();
+            review.turn = state
                 .transcript
                 .as_deref()
-                .and_then(|t| turn::read(Path::new(t), &repo, owner.turn_from, owner.turn_to));
-            review.prior = owner.asked.clone();
+                .and_then(|t| turn::read(Path::new(t), &repo, state.turn_from, state.turn_to));
+            review.prior = state.asked.clone();
             ui::Mode::Session
         }
         None => ui::Mode::Manual,
@@ -219,12 +179,6 @@ pub fn run(opts: Opts) -> Result<(), String> {
     review.prepare_fast(&repo);
     let review_target = review.github.clone();
     let outcome = ui::run(repo.clone(), review, mode, choice, &cfg)?;
-    // The review changed files: keep what's left of them as the session's.
-    if let (Some((id, _, files)), Some(_)) = (&picked, &outcome)
-        && let Ok(snap) = session::snapshot(&repo)
-    {
-        handoff::update(&repo, id, |o| o.track(files, &snap));
-    }
     if let Some(Some(gh)) = outcome.as_ref().map(|o| o.github.as_ref()) {
         let t = review_target.as_ref().expect("set with --post");
         match crate::github::post(t, gh) {
@@ -258,10 +212,9 @@ pub fn run(opts: Opts) -> Result<(), String> {
         }
     }
     match &picked {
-        Some((id, owner, _)) => {
-            handoff::update(&repo, id, |o| o.asked = asked);
-            // Doesn't return when it resumes the session in this terminal.
-            let said = handoff::deliver(&repo, id, owner, &m, &cfg.terminal);
+        Some((id, state)) => {
+            hook_session::set_asked(id, asked);
+            let said = hook_session::deliver(state, &m, &cfg.terminal);
             eprintln!("verdict: {said}");
         }
         None => print!("{m}"),

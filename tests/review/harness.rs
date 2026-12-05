@@ -421,10 +421,8 @@ impl<'a> Agent<'a> {
         v.to_string()
     }
 
-    /// The user sends a prompt. Returns what the hook printed (feedback queued for
-    /// this session, if any).
-    pub fn prompt(&self, text: &str) -> String {
-        self.log(json!({ "type": "user", "message": { "content": text } }));
+    /// Fire a hook event that expects no UI (UserPromptSubmit, PreToolUse, PostToolUse, SessionEnd).
+    pub fn fire_hook(&self, event: &str, extra: Value) -> String {
         let mut c = self.w.verdict(&["hook"]);
         c.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = c.spawn().unwrap();
@@ -432,14 +430,18 @@ impl<'a> Agent<'a> {
             .stdin
             .take()
             .unwrap()
-            .write_all(
-                self.hook_input("UserPromptSubmit", json!({ "prompt": text }))
-                    .as_bytes(),
-            )
+            .write_all(self.hook_input(event, extra).as_bytes())
             .unwrap();
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success());
         String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// The user sends a prompt. Returns what the hook printed (feedback queued for
+    /// this session, if any).
+    pub fn prompt(&self, text: &str) -> String {
+        self.log(json!({ "type": "user", "message": { "content": text } }));
+        self.fire_hook("UserPromptSubmit", json!({ "prompt": text }))
     }
 
     pub fn tool(&self, name: &str, input: Value) {
@@ -455,20 +457,37 @@ impl<'a> Agent<'a> {
 
     /// The agent writes `path` with its Write tool.
     pub fn edit(&self, path: &str, text: &str) {
-        self.w.write(path, text);
-        self.tool(
-            "Write",
-            json!({ "file_path": self.w.repo.join(path), "content": text }),
+        let full = self.w.repo.join(path);
+        let input = json!({ "file_path": full, "content": text });
+        self.fire_hook(
+            "PreToolUse",
+            json!({ "tool_name": "Write", "tool_input": input }),
         );
+        self.w.write(path, text);
+        self.tool("Write", input);
+    }
+
+    /// The agent runs a shell command (simulated by `f`) through its Bash tool.
+    pub fn bash(&self, command: &str, f: impl FnOnce()) {
+        let input = json!({ "command": command });
+        self.fire_hook(
+            "PreToolUse",
+            json!({ "tool_name": "Bash", "tool_input": input }),
+        );
+        f();
+        self.fire_hook(
+            "PostToolUse",
+            json!({ "tool_name": "Bash", "tool_input": input }),
+        );
+        self.tool("Bash", input);
     }
 
     /// The agent runs git through its Bash tool.
     pub fn git(&self, args: &[&str]) {
-        self.w.git(args);
-        self.tool(
-            "Bash",
-            json!({ "command": format!("git {}", args.join(" ")) }),
-        );
+        let cmd = format!("git {}", args.join(" "));
+        self.bash(&cmd, || {
+            self.w.git(args);
+        });
     }
 
     pub fn says(&self, text: &str) {

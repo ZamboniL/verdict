@@ -9,8 +9,8 @@ mod draft;
 mod followup;
 mod git;
 mod github;
-mod handoff;
 mod highlight;
+mod hook_session;
 mod langs;
 mod nav;
 mod notes;
@@ -73,14 +73,6 @@ struct Cli {
         value_hint = ValueHint::FilePath
     )]
     agent_context: Option<String>,
-
-    /// Review only the changes of this Claude Code session and send feedback to it
-    #[arg(long, value_name = "ID", conflicts_with_all = ["no_session", "staged"])]
-    session: Option<String>,
-
-    /// Review every change, and only print the feedback
-    #[arg(long, conflicts_with = "session")]
-    no_session: bool,
 
     /// Review staged changes (HEAD -> index)
     #[arg(long, visible_alias = "cached")]
@@ -294,7 +286,18 @@ enum Command {
     },
     /// Configure verdict and install Claude Code hooks
     Setup(commands::setup::SetupArgs),
-    /// Claude Code hook entry point (UserPromptSubmit, Stop, SessionEnd)
+    /// Review a Claude Code session's captured changes, or list sessions
+    Session {
+        /// Session id (or a unique prefix); omit or pass --list to pick from a list
+        #[arg(value_name = "ID", conflicts_with = "list")]
+        id: Option<String>,
+        /// List captured sessions in an interactive table
+        #[arg(short = 'l', long)]
+        list: bool,
+        #[command(flatten)]
+        review: SubReviewArgs,
+    },
+    /// Claude Code hook entry point (UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd)
     Hook,
     /// Print the Claude Code skill or its install path
     Skill(commands::setup::SkillArgs),
@@ -302,6 +305,12 @@ enum Command {
     Note(commands::notes::NoteArgs),
     /// List or clear notes from the agent or reviewer
     Notes(commands::notes::NotesArgs),
+    /// Reset verdict's review base to HEAD and clear saved approvals
+    Reset {
+        /// Repository path (default: .)
+        #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+    },
     /// Create the config directory with an example config.toml
     Init,
     /// List languages (built-in and user) and grammar warnings
@@ -348,10 +357,6 @@ impl Cli {
             Some("--staged")
         } else if self.watch {
             Some("--watch")
-        } else if self.session.is_some() {
-            Some("--session")
-        } else if self.no_session {
-            Some("--no-session")
         } else if self.agent_context.is_some() {
             Some("--agent-context (put it after the subcommand)")
         } else if !self.target.is_empty() {
@@ -413,8 +418,6 @@ fn dispatch(cli: Cli) -> ExitCode {
         ui,
         watch,
         agent_context,
-        session,
-        no_session,
         staged,
         target: _,
         pathspec,
@@ -439,17 +442,10 @@ fn dispatch(cli: Cli) -> ExitCode {
     }
     match command {
         None => {
-            let sess = if no_session {
-                SessionArg::Off
-            } else if let Some(id) = session {
-                SessionArg::Id(id)
-            } else {
-                SessionArg::Auto
-            };
             let opts = manual::Opts {
                 staged,
                 flag,
-                sess,
+                sess: SessionArg::Off,
                 agent_context,
                 input: Input::Default,
                 range,
@@ -462,12 +458,23 @@ fn dispatch(cli: Cli) -> ExitCode {
             run_manual(opts)
         }
         Some(Command::Setup(args)) => commands::setup::setup(args),
+        Some(Command::Session { id, list, review }) => {
+            let opts = review.into_opts(flag, Input::Default, None, None, false);
+            match commands::session::run(id, list, opts) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("verdict: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(Command::Skill(args)) => commands::setup::skill(args),
         Some(Command::Note(args)) => notes_cmd::note(args),
         Some(Command::Notes(args)) => notes_cmd::notes(args),
         Some(Command::Pack(args)) => commands::pack::run(args),
         Some(Command::Hook) => hook::run(flag),
         Some(Command::TuiChild { repo, dir }) => ui::tui_child(&repo, &dir),
+        Some(Command::Reset { path }) => info::reset(path.as_deref()),
         Some(Command::Init) => info::init(),
         Some(Command::Langs) => info::langs(),
         Some(Command::Themes) => info::themes(),
@@ -711,8 +718,9 @@ mod cli_tests {
                 .is_err()
         );
         assert!(Cli::try_parse_from(["verdict", "show", "--watch"]).is_err());
-        assert!(Cli::try_parse_from(["verdict", "pr", "42", "--session", "abc"]).is_err());
-        assert!(Cli::try_parse_from(["verdict", "--staged", "--session", "abc"]).is_err());
+        assert!(Cli::try_parse_from(["verdict", "session", "--list", "abc"]).is_err());
+        assert!(Cli::try_parse_from(["verdict", "session", "abc"]).is_ok());
+        assert!(Cli::try_parse_from(["verdict", "session", "--list"]).is_ok());
         assert!(Cli::try_parse_from(["verdict", "a", "b", "c"]).is_err());
 
         // Note / notes / setup conflicts.

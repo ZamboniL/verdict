@@ -29,7 +29,7 @@ fn print(repo: &Path, source: &Source) -> Option<Print> {
         Source::Staged => git::run(repo, &["diff", "--cached", "--raw", "-z", "--no-renames"])
             .ok()
             .map(Print::Staged),
-        Source::Range { .. } | Source::Patch { .. } => None,
+        Source::Range { .. } | Source::Patch { .. } | Source::Session { .. } => None,
     }
 }
 

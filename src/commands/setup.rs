@@ -144,11 +144,17 @@ fn hook_command() -> String {
     }
 }
 
-/// verdict's hook entries: event, timeout in seconds.
-const EVENTS: &[(&str, u64)] = &[
-    ("UserPromptSubmit", 30),
-    ("Stop", 86_400),
-    ("SessionEnd", 30),
+/// verdict's hook entries: event, optional tool matcher, timeout in seconds.
+const EVENTS: &[(&str, Option<&str>, u64)] = &[
+    ("UserPromptSubmit", None, 30),
+    (
+        "PreToolUse",
+        Some("Edit|Write|MultiEdit|NotebookEdit|Bash"),
+        30,
+    ),
+    ("PostToolUse", Some("Bash"), 30),
+    ("Stop", None, 86_400),
+    ("SessionEnd", None, 30),
 ];
 
 /// Whether one hook command is verdict's hook.
@@ -193,7 +199,7 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
         *hooks = json!({});
     }
     let hooks = hooks.as_object_mut().expect("an object");
-    for (event, timeout) in EVENTS {
+    for (event, matcher, timeout) in EVENTS {
         let list = hooks.entry(*event).or_insert_with(|| json!([]));
         if !list.is_array() {
             *list = json!([]);
@@ -223,6 +229,7 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
                     if !is_ours(&e) {
                         return Some(e);
                     }
+                    let mut updated_here = false;
                     let hs = e["hooks"].as_array_mut()?;
                     hs.retain_mut(|h| {
                         if !is_our_hook(h) {
@@ -232,18 +239,27 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
                             return false;
                         }
                         kept = true;
+                        updated_here = true;
                         h["type"] = json!("command");
                         h["command"] = json!(command);
                         h["timeout"] = json!(timeout);
                         true
                     });
-                    (!hs.is_empty()).then_some(e)
+                    let empty = hs.is_empty();
+                    if updated_here && let Some(m) = matcher {
+                        e["matcher"] = json!(m);
+                    }
+                    (!empty).then_some(e)
                 })
                 .collect();
             if !kept {
-                list.push(json!({
+                let mut entry = json!({
                     "hooks": [{ "type": "command", "command": command, "timeout": timeout }]
-                }));
+                });
+                if let Some(m) = matcher {
+                    entry["matcher"] = json!(m);
+                }
+                list.push(entry);
             }
         }
         if list.is_empty() {

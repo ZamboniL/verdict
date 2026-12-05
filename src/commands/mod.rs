@@ -12,6 +12,8 @@ pub mod manual;
 pub mod notes;
 /// `verdict pack`: what the language packs make of a change, command or output.
 pub mod pack;
+/// `verdict session [ID | --list]`: list or review captured Claude Code sessions.
+pub mod session;
 /// `verdict setup` and `verdict skill`.
 pub mod setup;
 /// Where a review's diff comes from besides git: commits, patches, pull requests,

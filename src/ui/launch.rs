@@ -47,9 +47,14 @@ fn child_review(
         .flat_map(|f| std::iter::once(f.path.as_str()).chain(f.old_path.as_deref()))
         .collect();
     std::fs::write(&list, paths.join("\n")).map_err(io_err(&list))?;
+    let session_id = match &review.source {
+        Source::Session { id } => Some(id.clone()),
+        _ => None,
+    };
     let ctx = Context {
         agent_message: review.agent_message.clone(),
         session: review.session.clone(),
+        session_id,
         turn: review.turn.clone(),
         prior: review.prior.clone(),
     };
@@ -174,6 +179,8 @@ fn parse_result(text: &str) -> Result<Option<Outcome>, String> {
 struct Context {
     agent_message: Option<String>,
     session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
     turn: Option<crate::turn::TurnInfo>,
     #[serde(default)]
     prior: Vec<crate::followup::Asked>,
@@ -187,15 +194,26 @@ pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
         let path = dir.join("files");
         let list = std::fs::read_to_string(&path).map_err(io_err(&path))?;
         let only = list.lines().map(String::from).collect();
-        let files = crate::diff::load(repo, &crate::git::Source::Worktree, Some(&only))?;
-        if files.is_empty() {
-            return Ok(None);
-        }
-        let mut review = Review::new(files, ui_config().split, Source::Worktree);
         let ctx: Context = std::fs::read_to_string(dir.join("context.json"))
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        let (files, source) = match ctx.session_id {
+            Some(id) => {
+                let Some((_, f)) = crate::hook_session::load_diffs(&id, false, Some(&only)) else {
+                    return Ok(None);
+                };
+                (f, Source::Session { id })
+            }
+            None => (
+                crate::diff::load(repo, &crate::git::Source::Worktree, Some(&only))?,
+                Source::Worktree,
+            ),
+        };
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let mut review = Review::new(files, ui_config().split, source);
         review.agent_message = ctx.agent_message;
         review.session = ctx.session;
         review.turn = ctx.turn;

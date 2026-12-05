@@ -107,6 +107,7 @@ fn source_key(s: &Source) -> String {
         Source::Staged => "staged".into(),
         Source::Range { old, new, .. } => format!("{old}..{new}"),
         Source::Patch { label } => format!("patch:{label}"),
+        Source::Session { id } => format!("session:{id}"),
     }
 }
 

@@ -11,57 +11,41 @@ you review hours later.
 
 ## Which files a turn changed
 
-When you send a prompt, the `UserPromptSubmit` hook records a snapshot: the
-content hash of every file that differs from what you've
-[reviewed](how-it-works.md), new files that git doesn't ignore included. Staging or
-committing a file doesn't change this. When the agent stops, the `Stop` hook takes a new snapshot and
-compares the two. A file whose hash changed was changed during the turn.
+Hook reviews are completely separate from manual `verdict` and `.git/verdict/base.json`.
+Each session keeps its own state under `~/.config/verdict/sessions/<id>/` (or
+`%APPDATA%\verdict\sessions\<id>\` on Windows):
 
-Several sessions can work in the same repository, so verdict also reads the
-session's transcript to check what that session could have touched:
-
-| The session... | The review shows |
-|---|---|
-| only replied, or only used tools that can't change files (`Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`, `TodoWrite` and the like) | nothing, and verdict stays closed |
-| only used file-editing tools (`Edit`, `Write`, `MultiEdit`, `NotebookEdit`) | the files it edited that changed during the turn |
-| used any other tool, such as a shell command (`Bash`, `PowerShell`), a sub-agent or an MCP tool | every file that changed during the turn |
+- On `UserPromptSubmit`, verdict opens the turn (and delivers any queued feedback).
+- On `PreToolUse` for `Edit`, `Write`, `MultiEdit`, and `NotebookEdit`, verdict
+  snapshots the target file's pre-edit bytes the first time it is touched — even if
+  the file lives in a different repository from where the conversation started, or
+  outside git altogether.
+- On `PreToolUse` and `PostToolUse` for `Bash`, verdict snapshots known repositories
+  around the command so shell-driven edits (`cargo fmt`, `rm`, `chmod`, codegen) are
+  captured too, while ignoring files brought in by branch switches or merges.
+- On `Stop`, verdict diffs each file's saved pre-edit baseline against its current
+  bytes on disk. Commits, amends, and staging cannot hide changes.
 
 Prompts you send while the agent is still working belong to the same turn. If the
-`Stop` hook finds no snapshot for the session, for example because the hooks were
-installed during the turn, it doesn't open a review.
+`Stop` hook finds no open turn for the session, it doesn't open a review.
 
-When your review sends feedback, the agent keeps working in the same turn. The
-next `Stop` shows only the files it changed in response, and the hunks you
-rejected, commented on or asked about show again over the code that answers them.
-[Judging the turn](turn.md#follow-ups) shows what that looks like.
+When your review sends feedback, the agent keeps working in the same turn. Approved
+hunks are folded into the session's baseline, so the next `Stop` shows only what is
+still unapproved, and the hunks you rejected, commented on or asked about show again
+over the code that answers them. [Judging the turn](turn.md#follow-ups) shows what
+that looks like.
 
 ## Reviewing after the turn is over
 
 You don't have to review while the hook waits. You can close the review, let the
-hook time out, or quit Claude Code. At `Stop`, before the review opens, verdict
-writes down which files the session changed and the content it left them with, in
-`.git/verdict/owners/<session>.json`.
-
-Later, run `verdict` in the repository:
+hook time out, or quit Claude Code. Bare `verdict` is always a plain manual git
+diff and never auto-attaches to a hook session. To review a session's captured
+changes later, use `verdict session`:
 
 ```sh
-verdict
+verdict session --list      # interactive table (↑/↓, type to filter, Enter to open)
+verdict session 4f2a9c1e    # open directly by id or unique prefix
 ```
-
-```text
-verdict: reviewing the changes of session 4f2a9c1e · Make the limiter refill in proportion to elapsed time
-  1 other changed file(s) not from this session: verdict --no-session reviews everything
-```
-
-verdict looks for a session whose files are still exactly as it left them, and
-reviews only those files. A file you or another session changed since then no
-longer matches. If several sessions match, verdict reviews the one active most
-recently and prints a `verdict --session ID` line for each of the others.
-
-- `verdict --session ID` reviews that session's changes. The start of the id is
-  enough when only one session starts with it.
-- `verdict --no-session` reviews every unreviewed change and prints the feedback
-  instead of sending it anywhere.
 
 Records older than 14 days are forgotten.
 

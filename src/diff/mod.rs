@@ -15,11 +15,13 @@ mod load;
 mod patch;
 
 pub use apply::apply;
+pub(crate) use apply::versions as approved_versions;
 #[cfg(test)]
 pub use feedback::feedback;
 pub use feedback::{Extra, feedback_with};
 pub use hunks::{Pair, compute_hunks, compute_hunks_ignore_ws, cut_emph, split_pairs};
-pub use load::{load, load_worktree};
+pub use load::load;
+pub(crate) use load::{Versions, build as build_file, pair_renames};
 pub use patch::{files_from_pair, files_from_patch, looks_like_diff, strip_ansi};
 
 use crate::git::{Mode, Status};
