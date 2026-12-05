@@ -901,7 +901,7 @@ fn hook_commit_commits_what_the_review_asked_for_once() {
 }
 
 #[test]
-fn hook_commit_refuses_files_changed_after_the_review() {
+fn hook_commit_commits_the_files_as_they_are_now() {
     let w = World::with("hook-commit-changed", &[("a.txt", "a\n")]);
     let agent = Agent::new(&w, "s1");
     agent.prompt("change a");
@@ -912,11 +912,40 @@ fn hook_commit_refuses_files_changed_after_the_review() {
     r.send(json!({ "do": "commit" }));
     r.submit().expect("a commit request");
     r.finish();
-    w.write("a.txt", "sneaky\n");
-    let out = hook_commit(&w, "msg");
-    assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("changed after the review"));
-    assert_eq!(w.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+    // The grant is a permission to commit, not a snapshot: later edits go in too.
+    w.write("a.txt", "a3\n");
+    assert!(hook_commit(&w, "msg").status.success());
+    assert_eq!(w.git(&["show", "HEAD:a.txt"]), "a3\n");
+}
+
+#[test]
+fn hook_commit_carries_files_from_earlier_reviews() {
+    let w = World::with("hook-commit-carry", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("change a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve_all();
+    r.send(json!({ "do": "commit" }));
+    r.submit().expect("a commit request");
+    r.finish();
+    // No commit yet; the next turn changes b, and its review asks again.
+    agent.prompt("also change b");
+    agent.edit("b.txt", "b2\n");
+    let mut r = agent.stop();
+    assert_eq!(r.open().unwrap().files(), ["b.txt"]);
+    r.approve_all();
+    r.send(json!({ "do": "commit" }));
+    r.submit().expect("a commit request");
+    r.finish();
+    assert!(hook_commit(&w, "a and b").status.success());
+    let files = w.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(
+        files.split_whitespace().collect::<Vec<_>>(),
+        ["a.txt", "b.txt"]
+    );
+    assert!(w.git(&["status", "--porcelain"]).trim().is_empty());
 }
 
 #[test]

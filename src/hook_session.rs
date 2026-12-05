@@ -93,13 +93,15 @@ pub struct SessionState {
     /// Display path (from the last opened review) -> normalized abs path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub display_map: BTreeMap<String, String>,
-    /// The reviewer asked for a commit: each file the review showed (normalized abs
-    /// path), as it was on disk. `verdict hook --commit` commits these once, and only
-    /// while every one of them is still exactly that. It lasts until it's used or a
-    /// later review of the session decides otherwise: prompts in between don't end
-    /// it, since the content check already keeps it from committing anything new.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit_grant: Option<BTreeMap<String, FileBaseline>>,
+    /// Normalized abs paths this session changed since its last
+    /// `verdict hook --commit`: what that command commits.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub committable: BTreeSet<String>,
+    /// The last review asked for a commit with nothing else to do, so
+    /// `verdict hook --commit` may commit `committable`. A later review that doesn't
+    /// ask for one takes it back; prompts in between don't.
+    #[serde(default)]
+    pub commit_ok: bool,
     /// The reviewer asked for a commit along with changes to make: the next review
     /// starts with the commit asked for, so approving the fixes grants it.
     #[serde(default)]
@@ -298,13 +300,6 @@ fn file_mode(_meta: &std::fs::Metadata) -> Mode {
 /// Remove blob files in `sdir/blobs/` that are no longer referenced by `state`.
 fn gc_blobs(sdir: &Path, state: &SessionState) {
     let mut keep: HashSet<u64> = state.files.values().filter_map(|b| b.blob).collect();
-    keep.extend(
-        state
-            .commit_grant
-            .iter()
-            .flatten()
-            .filter_map(|(_, b)| b.blob),
-    );
     for repo in state.bash_pre.values() {
         keep.extend(repo.dirty.values().filter_map(|b| b.blob));
     }
@@ -415,6 +410,7 @@ pub fn pre_edit(id: &str, cwd: &Path, raw_path: &str) {
         let base = state.snapshot_disk(&sdir, &abs);
         state.files.insert(key.clone(), base);
     }
+    state.committable.insert(key.clone());
     state.turn_touched.insert(key);
     save(&sdir, &state);
 }
@@ -561,6 +557,7 @@ pub fn post_bash(id: &str) {
                 };
                 state.files.insert(key.clone(), baseline);
             }
+            state.committable.insert(key.clone());
             state.turn_touched.insert(key);
         }
     }
@@ -738,9 +735,10 @@ pub fn apply_approvals(id: &str, files: &[FileDiff]) -> Result<(), String> {
 
 /// Record what a submitted review of session `id` decided about committing.
 /// `commit` says the review asked for a commit, and `feedback` that it also asked
-/// for changes. A commit with nothing else to do grants `verdict hook --commit` for
-/// the files in `files` as they are on disk now. A commit with changes to make waits
-/// for the next review. Anything else takes back an earlier grant.
+/// for changes. A commit with nothing else to do allows `verdict hook --commit`. A
+/// commit with changes to make waits for the next review. A review that doesn't
+/// ask for a commit takes back an earlier one. The files the review showed count
+/// as the session's work either way.
 pub fn record_commit(id: &str, files: &[FileDiff], commit: bool, feedback: bool) {
     let Some(sdir) = session_dir(id) else {
         return;
@@ -748,23 +746,16 @@ pub fn record_commit(id: &str, files: &[FileDiff], commit: bool, feedback: bool)
     let Some(mut state) = load(id) else {
         return;
     };
-    state.commit_grant = None;
-    state.commit_next = commit && feedback;
-    if commit && !feedback {
-        let mut grant = BTreeMap::new();
-        for p in files
-            .iter()
-            .flat_map(|f| std::iter::once(&f.path).chain(&f.old_path))
-        {
-            let Some(key) = state.display_map.get(p).cloned() else {
-                continue;
-            };
-            let snap = state.snapshot_disk(&sdir, Path::new(&key));
-            grant.insert(key, snap);
+    for p in files
+        .iter()
+        .flat_map(|f| std::iter::once(&f.path).chain(&f.old_path))
+    {
+        if let Some(key) = state.display_map.get(p).cloned() {
+            state.committable.insert(key);
         }
-        state.commit_grant = Some(grant);
     }
-    gc_blobs(&sdir, &state);
+    state.commit_ok = commit && !feedback;
+    state.commit_next = commit && feedback;
     save(&sdir, &state);
 }
 
@@ -773,48 +764,33 @@ pub fn commit_next(id: &str) -> bool {
     load(id).is_some_and(|s| s.commit_next)
 }
 
-/// The files `verdict hook --commit` may commit for session `id`: the reviewer's
-/// grant, checked against the disk. `Err` says why there's nothing to commit.
+/// The files `verdict hook --commit` commits for session `id`: everything the
+/// session changed since its last commit, once a review has asked for one. `Err`
+/// says why it can't commit.
 pub fn commit_files(id: &str) -> Result<Vec<PathBuf>, String> {
-    let sdir = session_dir(id).ok_or("that isn't a session id")?;
+    session_dir(id).ok_or("that isn't a session id")?;
     let state = load(id).ok_or_else(|| format!("no session {id}"))?;
-    let grant = state.commit_grant.ok_or(
-        "the last review of this session didn't ask for a commit \
-         (or the commit was already made)",
-    )?;
-    let changed: Vec<&str> = grant
-        .iter()
-        .filter(|(key, b)| {
-            let disk = read_disk_file(Path::new(key));
-            match (b.existed, disk) {
-                (false, None) => false,
-                (true, Some((mode, bytes))) => {
-                    bytes != read_blob(&sdir, b) || Mode::parse(&b.mode) != Some(mode)
-                }
-                _ => true,
-            }
-        })
-        .map(|(k, _)| k.as_str())
-        .collect();
-    if !changed.is_empty() {
-        return Err(format!(
-            "these files changed after the review, so the reviewer hasn't seen them: {}",
-            changed.join(", ")
-        ));
+    if !state.commit_ok {
+        return Err("the last review of this session didn't ask for a commit \
+                    (or the commit was already made)"
+            .into());
     }
-    Ok(grant.into_keys().map(PathBuf::from).collect())
+    Ok(state.committable.into_iter().map(PathBuf::from).collect())
 }
 
-/// The commit was made: the grant is used up.
-pub fn commit_done(id: &str) {
+/// The commit was made: the permission is used up, and `committed` are no longer
+/// work waiting for a commit.
+pub fn commit_done(id: &str, committed: &[PathBuf]) {
     let Some(sdir) = session_dir(id) else {
         return;
     };
     let Some(mut state) = load(id) else {
         return;
     };
-    state.commit_grant = None;
-    gc_blobs(&sdir, &state);
+    state.commit_ok = false;
+    for p in committed {
+        state.committable.remove(&path_key(p));
+    }
     save(&sdir, &state);
 }
 

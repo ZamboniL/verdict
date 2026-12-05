@@ -8,6 +8,21 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+/// `verdict hook` options. Claude Code runs the bare command as a hook; the agent
+/// runs `verdict hook --commit` when a review asks it to commit.
+#[derive(clap::Args, Debug, Default)]
+pub struct HookArgs {
+    /// Commit the files SESSION changed, once a review of it asked for a commit
+    #[arg(long, requires_all = ["session", "message"])]
+    pub commit: bool,
+    /// The Claude Code session whose review asked for the commit
+    #[arg(long, value_name = "SESSION", requires = "commit")]
+    pub session: Option<String>,
+    /// The commit message
+    #[arg(short = 'm', long, value_name = "MESSAGE", requires = "commit")]
+    pub message: Option<String>,
+}
+
 /// Claude Code hook entry point, for five events:
 ///
 /// - `UserPromptSubmit`: open a turn for this session (unless one is already open).
@@ -185,4 +200,108 @@ impl<'a> Hook<'a> {
             Err(e) => eprintln!("verdict: could not open the review: {e}"),
         }
     }
+}
+
+/// `verdict hook --commit --session ID -m MESSAGE`: commit the session's work once a
+/// review asked for it. The permission comes from the review itself (see
+/// [`hook_session::record_commit`]) and is used up by the commit. It commits the
+/// files the session changed since its last commit, so another session's files and
+/// the user's own edits stay out.
+pub fn commit(session: &str, message: &str) -> ExitCode {
+    match try_commit(session, message) {
+        Ok(lines) => {
+            for l in lines {
+                println!("verdict: {l}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("verdict: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
+    if message.trim().is_empty() {
+        return Err("the commit message is empty".into());
+    }
+    let files = hook_session::commit_files(session)?;
+    // Group the files by repository; a deleted file's repository is its directory's.
+    let mut repos: std::collections::BTreeMap<PathBuf, Vec<String>> = Default::default();
+    let mut outside = Vec::new();
+    for f in &files {
+        let dir = f.ancestors().skip(1).find(|d| d.is_dir());
+        let root = dir
+            .and_then(git::toplevel)
+            .map(|r| hook_session::normalize_path(&r));
+        match root.and_then(|r| {
+            let rel = f
+                .strip_prefix(&r)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            Some((r, rel))
+        }) {
+            Some((r, rel)) => repos.entry(r).or_default().push(rel),
+            None => outside.push(f.display().to_string()),
+        }
+    }
+    let mut done = Vec::new();
+    if !outside.is_empty() {
+        done.push(format!(
+            "left out, not in a git repository: {}",
+            outside.join(", ")
+        ));
+    }
+    let mut any = false;
+    for (repo, paths) in &repos {
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let mut status = vec!["status", "--porcelain", "--"];
+        status.extend(&refs);
+        let st = git::run(repo, &status).map_err(|e| e.to_string())?;
+        if st.trim_ascii().is_empty() {
+            continue;
+        }
+        let mut add = vec!["add", "-A", "--"];
+        add.extend(&refs);
+        git::run(repo, &add).map_err(|e| e.to_string())?;
+        // Only these paths: whatever else is staged stays staged. Git's own hooks run.
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["commit", "-q", "-m", message, "--"])
+            .args(&refs)
+            .output()
+            .map_err(|e| format!("could not run git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git commit failed in {}:\n{}{}",
+                repo.display(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        any = true;
+        let head = git::run(repo, &["rev-parse", "--short", "HEAD"])
+            .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
+            .unwrap_or_default();
+        done.push(format!(
+            "committed {} file(s) in {} as {head}",
+            paths.len(),
+            repo.display()
+        ));
+    }
+    // Files left out (outside git) stay waiting; the rest are committed or already
+    // matched HEAD.
+    let committed: Vec<PathBuf> = files
+        .iter()
+        .filter(|f| !outside.contains(&f.display().to_string()))
+        .cloned()
+        .collect();
+    hook_session::commit_done(session, &committed);
+    if !any {
+        done.push("nothing to commit: the reviewed files already match HEAD".into());
+    }
+    Ok(done)
 }

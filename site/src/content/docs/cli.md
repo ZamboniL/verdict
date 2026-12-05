@@ -401,7 +401,7 @@ Connect verdict to Claude Code, so a review opens when the agent finishes a turn
 > [user]
 
 verdict: added verdict's hooks to /home/you/.claude/settings.json
-verdict: allowed `Bash(verdict hook --commit *)`, so the agent can commit when a review asks it to (it commits only the files that review showed)
+verdict: allowed `Bash(verdict hook --commit *)`, so the agent can commit when a review asks it to (it commits only after a review asks, and only the session's files)
 verdict: installed the verdict skill in /home/you/.claude/skills/verdict/SKILL.md
 ```
 
@@ -462,14 +462,19 @@ committed. The agent runs it when the review's feedback says to, and the feedbac
 gives the exact command. The agent should run it on its own: Claude Code applies
 the `verdict hook --commit` permission rule only when every part of a command
 line matches a rule, so chaining it after `cd` or with `&&` can send it to a
-permission prompt or get it blocked in auto mode. It commits only the files that review showed, and only if
-you asked for a commit with nothing else to address (see
-[Asking for a commit](reviewing.md#asking-for-a-commit)). It stages those files
+permission prompt or get it blocked in auto mode.
+
+It runs only after a review of the session asked for a commit with nothing else
+to address (see [Asking for a commit](reviewing.md#asking-for-a-commit)), and once
+per request. It commits every file the session changed since its last
+`verdict hook --commit`, as the files are now, including files from earlier
+reviews and edits made after the review. Files the session never touched, such
+as your own edits or another session's, stay out. It stages the session's files
 and runs `git commit` on just them, so anything else you've staged stays staged,
 and git's own hooks run. Files in several repositories get one commit in each.
 
 `--commit`
-: Commit the reviewed files. Needs `--session` and `-m`.
+: Commit the session's files. Needs `--session` and `-m`.
 
 `--session SESSION`
 : The Claude Code session whose review asked for the commit.
@@ -486,15 +491,11 @@ verdict: committed 2 file(s) in /home/you/project as 8557df5
 
 **Notes**
 
-It refuses, prints why and exits with status 1 when:
+It refuses, prints why and exits with status 1 when the last review of the
+session didn't ask for a commit, or the commit was already made.
 
-- the last review of the session didn't ask for a commit, or the commit was
-  already made;
-- a reviewed file changed after the review. It names the files, and the next
-  review shows the change.
-
-A reviewed file outside any git repository is left out, and the output says so.
-If the files already match `HEAD`, it prints `nothing to commit` and exits with 0.
+A file outside any git repository is left out, and the output says so. If the
+files already match `HEAD`, it prints `nothing to commit` and exits with 0.
 
 ## Setup and information
 

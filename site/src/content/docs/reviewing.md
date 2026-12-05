@@ -138,9 +138,10 @@ In a review of a Claude Code session, the hook's or `verdict session`'s, the
 agent commits through verdict:
 
 - If you wrote nothing else, the feedback tells the agent to run
-  `verdict hook --commit`. That command commits exactly the files the review
-  showed, and only while each one is still what you saw. The agent can't slip in
-  a change you haven't reviewed, and it can run the command only once.
+  `verdict hook --commit`. That command commits every file the session changed
+  since its last commit, including files you approved in earlier reviews. Your
+  own edits and other sessions' files stay out. The agent can run it only after
+  a review asks, and once per request.
 - If there's other feedback, the agent addresses it and doesn't commit yet. Your
   next review of the session starts with the commit already asked for, so
   approving the fixes is enough. Press `o` there if you've changed your mind.

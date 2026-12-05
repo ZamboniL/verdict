@@ -145,9 +145,9 @@ pub fn feedback_with(
                  Commit them with this command, with a message that describes the work:\n\n\
                  ```sh\n{} hook --commit --session {id} -m \"MESSAGE\"\n```\n\n\
                  Run it as a command of its own, not chained with `&&` or `;`, so the \
-                 permission rule for it applies. It commits exactly the files the reviewer \
-                 saw, and only while they're unchanged: don't change the code first, and \
-                 don't commit them with git yourself.",
+                 permission rule for it applies. It commits every file this session \
+                 changed since its last commit, and nothing else: don't change the code \
+                 first, and don't commit with git yourself.",
                 crate::notes::command()
             );
         }

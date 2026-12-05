@@ -19,7 +19,7 @@ layout, syntax theme, file order, checks, rules file, commit-when-approved)
 and writes them to config.toml, keeping other settings and comments intact.
 Then asks whether to add verdict's Claude Code hooks and skill. Adding the hooks
 also allows `verdict hook --commit` in the settings file, so the agent can commit
-without a prompt when a review asks it to; it commits only what that review showed.
+without a prompt when a review asks it to; it commits only after a review asks.
 
 --project, --no-skill, --remove, or running without a terminal implies --hooks."
 )]
@@ -111,7 +111,7 @@ verdict note --summary "Proportional refill, plus tracing for the next step."
   "Review rules" heading, and follow them from now on.
 - **Commit**: the reviewer wants the work committed. When the message gives a
   `verdict hook --commit` command, commit with that command and nothing else: it
-  commits exactly the files the reviewer saw, so don't change them first. Run it
+  commits the files this session changed, so don't change them first. Run it
   as a Bash call of its own, never chained with `cd`, `&&`, `;` or other commands,
   so the permission rule that allows it applies. When it
   says not to commit yet, address everything else; the next review asks again.
@@ -280,8 +280,8 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
 }
 
 /// The permission rule that lets the agent run `verdict hook --commit` without a
-/// prompt. The command commits only what a review asked to have committed, so
-/// allowing it allows nothing the reviewer didn't ask for.
+/// prompt. The command commits only after a review asked for a commit, so allowing
+/// it allows no commit the reviewer didn't ask for.
 fn commit_rule() -> String {
     format!("Bash({} hook --commit *)", crate::notes::command())
 }
@@ -395,7 +395,7 @@ pub(super) fn run_setup(
         if allowed && !remove {
             eprintln!(
                 "verdict: allowed `{rule}`, so the agent can commit when a review asks it to \
-                 (it commits only the files that review showed)"
+                 (it commits only after a review asks, and only the session's files)"
             );
         }
     } else {

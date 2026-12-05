@@ -23,7 +23,7 @@ feedback.
    ```text
    verdict: saved the old settings to /home/you/.claude/settings.json.bak-verdict
    verdict: added verdict's hooks to /home/you/.claude/settings.json
-   verdict: allowed `Bash(verdict hook --commit *)`, so the agent can commit when a review asks it to (it commits only the files that review showed)
+   verdict: allowed `Bash(verdict hook --commit *)`, so the agent can commit when a review asks it to (it commits only after a review asks, and only the session's files)
    verdict: installed the verdict skill in /home/you/.claude/skills/verdict/SKILL.md
    ```
 
@@ -116,8 +116,8 @@ When you ask for a commit in a review (`o`, see
 `verdict hook --commit`, not with `git commit`. In auto mode, Claude Code treats
 the hook's message as information from a tool, not as a request from you, so a
 `git commit` the review asked for gets blocked. `verdict hook --commit` checks
-your request itself: it commits only the files the review showed, only while each
-one is what you saw, and only once. `setup` adds this rule under `permissions` so
+your request itself: it commits only after a review asks for it, once per request,
+and only the files the session changed. `setup` adds this rule under `permissions` so
 the command runs without a prompt:
 
 ```json
