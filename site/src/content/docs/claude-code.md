@@ -23,6 +23,7 @@ feedback.
    ```text
    verdict: saved the old settings to /home/you/.claude/settings.json.bak-verdict
    verdict: added verdict's hooks to /home/you/.claude/settings.json
+   verdict: allowed `Bash(verdict hook --commit *)`, so the agent can commit when a review asks it to (it commits only the files that review showed)
    verdict: installed the verdict skill in /home/you/.claude/skills/verdict/SKILL.md
    ```
 
@@ -107,6 +108,31 @@ The `Stop` timeout is 24 hours, so the hook doesn't cut your review short.
 `SessionEnd` is optional. Without it, verdict queues late feedback instead of
 resuming the session. [Sessions and turns](sessions.md) explains how verdict
 decides which files belong to a session and where feedback goes.
+
+## Committing from a review
+
+When you ask for a commit in a review (`o`, see
+[Asking for a commit](reviewing.md#asking-for-a-commit)), the agent commits with
+`verdict hook --commit`, not with `git commit`. In auto mode, Claude Code treats
+the hook's message as information from a tool, not as a request from you, so a
+`git commit` the review asked for gets blocked. `verdict hook --commit` checks
+your request itself: it commits only the files the review showed, only while each
+one is what you saw, and only once. `setup` adds this rule under `permissions` so
+the command runs without a prompt:
+
+```json
+{
+  "permissions": {
+    "allow": ["Bash(verdict hook --commit *)"]
+  }
+}
+```
+
+The rule matches only when the agent runs the command on its own, which the
+feedback and the skill tell it to do. Without the rule, Claude Code handles the
+command like any other: depending on
+your permission mode, it asks you first, or auto mode may block it. `verdict setup --remove` takes the rule out with the
+hooks.
 
 ## The skill
 

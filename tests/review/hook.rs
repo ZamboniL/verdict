@@ -854,3 +854,132 @@ fn hook_tracks_bash_edits_in_another_repository() {
     r.submit();
     r.finish();
 }
+
+/// `verdict hook --commit` for session `s1`, as the agent would run it.
+fn hook_commit(w: &World, msg: &str) -> std::process::Output {
+    w.verdict(&["hook", "--commit", "--session", "s1", "-m", msg])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn hook_commit_commits_what_the_review_asked_for_once() {
+    let w = World::with(
+        "hook-commit-grant",
+        &[("a.txt", "a\n"), ("mine.txt", "m\n")],
+    );
+    w.write("mine.txt", "m edited by me\n");
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("change a and add b");
+    agent.edit("a.txt", "a2\n");
+    agent.edit("b.txt", "b\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve_all();
+    r.send(json!({ "do": "commit" }));
+    let msg = r.submit().expect("a commit request");
+    assert!(msg.contains("hook --commit --session s1 -m"), "{msg}");
+    r.finish();
+    let out = hook_commit(&w, "Change a and add b");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        w.git(&["log", "-1", "--format=%s"]).trim(),
+        "Change a and add b"
+    );
+    let files = w.git(&["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(
+        files.split_whitespace().collect::<Vec<_>>(),
+        ["a.txt", "b.txt"]
+    );
+    // The user's own edit wasn't in the review, so it isn't committed.
+    assert_eq!(w.git(&["status", "--porcelain"]).trim(), "M mine.txt");
+    // The grant is used up.
+    w.write("a.txt", "a3\n");
+    let again = hook_commit(&w, "again");
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("didn't ask for a commit"));
+}
+
+#[test]
+fn hook_commit_refuses_files_changed_after_the_review() {
+    let w = World::with("hook-commit-changed", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("change a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve_all();
+    r.send(json!({ "do": "commit" }));
+    r.submit().expect("a commit request");
+    r.finish();
+    w.write("a.txt", "sneaky\n");
+    let out = hook_commit(&w, "msg");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("changed after the review"));
+    assert_eq!(w.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+}
+
+#[test]
+fn hook_commit_needs_a_review_that_asked_for_it() {
+    let w = World::with("hook-commit-none", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("change a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve_all();
+    assert_eq!(r.submit(), None);
+    r.finish();
+    assert!(!hook_commit(&w, "msg").status.success());
+}
+
+#[test]
+fn hook_commit_with_changes_to_make_waits_for_the_next_review() {
+    let w = World::with("hook-commit-later", &[("a.txt", "a\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("change a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.reject("a.txt", 0, "say a3");
+    r.send(json!({ "do": "commit" }));
+    let msg = r.submit().unwrap();
+    assert!(msg.contains("Don't commit yet"), "{msg}");
+    r.finish();
+    assert!(!hook_commit(&w, "msg").status.success());
+    // The agent fixes it; the next review starts with the commit asked for.
+    agent.edit("a.txt", "a3\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve_all();
+    let msg = r.submit().expect("the commit is still asked for");
+    assert!(msg.contains("hook --commit --session s1"), "{msg}");
+    r.finish();
+    assert!(hook_commit(&w, "Say a3").status.success());
+    assert_eq!(w.read("a.txt"), "a3\n");
+    assert!(w.git(&["status", "--porcelain"]).trim().is_empty());
+}
+
+#[test]
+fn a_new_prompt_keeps_the_commit_and_a_later_review_takes_it_back() {
+    let w = World::with("hook-commit-lapse", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("change a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve_all();
+    r.send(json!({ "do": "commit" }));
+    r.submit().expect("a commit request");
+    r.finish();
+    // The user answers a question about the commit: the grant still holds.
+    agent.prompt("go ahead and commit");
+    agent.edit("b.txt", "b2\n");
+    // A later review that doesn't ask for a commit takes it back.
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve_all();
+    assert_eq!(r.submit(), None);
+    r.finish();
+    assert!(!hook_commit(&w, "msg").status.success());
+}

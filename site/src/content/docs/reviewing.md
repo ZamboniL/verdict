@@ -134,18 +134,33 @@ next review like any other. Set `rules_file` in
 request back. In the window, it's the **Commit after** checkbox in the footer bar.
 In the terminal, the status line shows "commit on submit".
 
-If you approved everything and wrote nothing else, the agent commits the work and
-doesn't touch the code. If there's other feedback, the agent addresses
-it first and then commits everything, its fixes included. The fixes are committed
-before you've seen them, but committing doesn't mark them reviewed: they show up in
-your next review like any other change.
+In a review of a Claude Code session, the hook's or `verdict session`'s, the
+agent commits through verdict:
+
+- If you wrote nothing else, the feedback tells the agent to run
+  `verdict hook --commit`. That command commits exactly the files the review
+  showed, and only while each one is still what you saw. The agent can't slip in
+  a change you haven't reviewed, and it can run the command only once.
+- If there's other feedback, the agent addresses it and doesn't commit yet. Your
+  next review of the session starts with the commit already asked for, so
+  approving the fixes is enough. Press `o` there if you've changed your mind.
+- The request lasts until the agent commits or a later review of the session
+  decides otherwise. Prompts you send in between, such as a reply to the agent,
+  don't cancel it. A later review without a commit request takes it back.
+
+`verdict setup` allows `verdict hook --commit` in Claude Code's settings, so the
+commit doesn't stop for a permission prompt (see
+[Committing from a review](claude-code.md#committing-from-a-review)).
+
+In a plain `verdict` review, the feedback asks the agent to commit with git. If
+there's other feedback too, the agent addresses it first and then commits
+everything, its fixes included.
 
 To have the request turn on by itself when you approve everything, set
 [`commit_when_approved`](configuration.md#commit_when_approved).
 
-verdict doesn't commit anything itself. A [feedback-only
-review](feedback.md#feedback-only-reviews) has nothing of the agent's to commit, so
-`o` does nothing there.
+A [feedback-only review](feedback.md#feedback-only-reviews) has nothing of the
+agent's to commit, so `o` does nothing there.
 
 ## Submitting
 

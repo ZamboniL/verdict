@@ -17,7 +17,9 @@ Choose your preferences and connect verdict to Claude Code.
 In a terminal, asks for your preferences one question at a time (interface,
 layout, syntax theme, file order, checks, rules file, commit-when-approved)
 and writes them to config.toml, keeping other settings and comments intact.
-Then asks whether to add verdict's Claude Code hooks and skill.
+Then asks whether to add verdict's Claude Code hooks and skill. Adding the hooks
+also allows `verdict hook --commit` in the settings file, so the agent can commit
+without a prompt when a review asks it to; it commits only what that review showed.
 
 --project, --no-skill, --remove, or running without a terminal implies --hooks."
 )]
@@ -107,8 +109,13 @@ verdict note --summary "Proportional refill, plus tracing for the next step."
   answer shows it's wrong.
 - **New project rules**: add them to the rules file the message names, under a
   "Review rules" heading, and follow them from now on.
-- **Commit**: the reviewer wants the work committed. Commit once everything
-  else in the review is addressed.
+- **Commit**: the reviewer wants the work committed. When the message gives a
+  `verdict hook --commit` command, commit with that command and nothing else: it
+  commits exactly the files the reviewer saw, so don't change them first. Run it
+  as a Bash call of its own, never chained with `cd`, `&&`, `;` or other commands,
+  so the permission rule that allows it applies. When it
+  says not to commit yet, address everything else; the next review asks again.
+  Otherwise commit once everything else in the review is addressed.
 
 `verdict notes` lists the notes waiting for the next review, and
 `verdict notes --reviewer --json` shows what the reviewer has decided so far in a
@@ -272,6 +279,56 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
     *settings != before && settings != &Value::Null
 }
 
+/// The permission rule that lets the agent run `verdict hook --commit` without a
+/// prompt. The command commits only what a review asked to have committed, so
+/// allowing it allows nothing the reviewer didn't ask for.
+fn commit_rule() -> String {
+    format!("Bash({} hook --commit *)", crate::notes::command())
+}
+
+/// Whether `rule` is a `verdict hook --commit` allow rule, for any verdict binary.
+fn is_commit_rule(rule: &str) -> bool {
+    rule.strip_prefix("Bash(")
+        .and_then(|r| r.strip_suffix(" hook --commit *)"))
+        .is_some_and(|c| is_our_hook(&serde_json::json!({ "command": format!("{c} hook") })))
+}
+
+/// `settings` with the `verdict hook --commit` allow rule added as `rule` (or, with
+/// `remove`, taken out). Returns whether anything changed.
+pub fn edit_permission(settings: &mut serde_json::Value, rule: &str, remove: bool) -> bool {
+    use serde_json::json;
+    if !settings.is_object() {
+        *settings = json!({});
+    }
+    let before = settings.clone();
+    let obj = settings.as_object_mut().expect("an object");
+    let perms = obj.entry("permissions").or_insert_with(|| json!({}));
+    if !perms.is_object() {
+        *perms = json!({});
+    }
+    let perms = perms.as_object_mut().expect("an object");
+    let allow = perms.entry("allow").or_insert_with(|| json!([]));
+    if !allow.is_array() {
+        *allow = json!([]);
+    }
+    let list = allow.as_array_mut().expect("an array");
+    // An older rule for a binary that moved goes; this one stays where it is.
+    list.retain(|r| {
+        r.as_str()
+            .is_none_or(|r| !is_commit_rule(r) || (!remove && r == rule))
+    });
+    if !remove && !list.iter().any(|r| r.as_str() == Some(rule)) {
+        list.push(json!(rule));
+    }
+    if list.is_empty() {
+        perms.remove("allow");
+    }
+    if perms.is_empty() {
+        obj.remove("permissions");
+    }
+    *settings != before
+}
+
 /// `verdict setup ...`.
 pub fn setup(args: SetupArgs) -> ExitCode {
     let questions = !(args.hooks || args.project || args.no_skill || args.remove)
@@ -309,7 +366,10 @@ pub(super) fn run_setup(
             )
         })?
     };
-    let changed = edit_settings(&mut settings, &hook_command(), remove);
+    let hooks = edit_settings(&mut settings, &hook_command(), remove);
+    let rule = commit_rule();
+    let allowed = edit_permission(&mut settings, &rule, remove);
+    let changed = hooks || allowed;
     let out = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())? + "\n";
     if dry {
         println!("# {}", file.display());
@@ -332,6 +392,12 @@ pub(super) fn run_setup(
             },
             file.display()
         );
+        if allowed && !remove {
+            eprintln!(
+                "verdict: allowed `{rule}`, so the agent can commit when a review asks it to \
+                 (it commits only the files that review showed)"
+            );
+        }
     } else {
         eprintln!(
             "verdict: {} already {} verdict's hooks",
@@ -444,6 +510,23 @@ pub fn skill(args: SkillArgs) -> ExitCode {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn allows_verdict_hook_commit_once_and_removes_it() {
+        let rule = "Bash(verdict hook --commit *)";
+        let mut s = json!({ "permissions": { "allow": ["Bash(ls)", "Bash(/old/verdict hook --commit *)"] } });
+        // An old binary's rule is replaced; other rules stay.
+        assert!(edit_permission(&mut s, rule, false));
+        assert_eq!(s["permissions"]["allow"], json!(["Bash(ls)", rule]));
+        assert!(!edit_permission(&mut s, rule, false));
+        assert!(edit_permission(&mut s, rule, true));
+        assert_eq!(s, json!({ "permissions": { "allow": ["Bash(ls)"] } }));
+        // Nothing else there: no empty permissions are left behind.
+        let mut s = json!({});
+        assert!(edit_permission(&mut s, rule, false));
+        assert!(edit_permission(&mut s, rule, true));
+        assert_eq!(s, json!({}));
+    }
 
     #[test]
     fn adds_hooks_once_and_keeps_other_settings() {

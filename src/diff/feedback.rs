@@ -131,7 +131,27 @@ pub fn feedback_with(
             let _ = writeln!(s, "`{cmd}` failed:\n{fe}\n{body}{fe}\n");
         }
     }
-    if commit {
+    if commit && let git::Source::Session { id } = source {
+        if to_address {
+            s.push_str(
+                "## Commit\n\nThe reviewer wants this work committed once everything above is \
+                 addressed. Don't commit yet: your next review asks for the commit again, and \
+                 you make it then.\n",
+            );
+        } else {
+            let _ = writeln!(
+                s,
+                "## Commit\n\nThe reviewer approved your changes and wants them committed. \
+                 Commit them with this command, with a message that describes the work:\n\n\
+                 ```sh\n{} hook --commit --session {id} -m \"MESSAGE\"\n```\n\n\
+                 Run it as a command of its own, not chained with `&&` or `;`, so the \
+                 permission rule for it applies. It commits exactly the files the reviewer \
+                 saw, and only while they're unchanged: don't change the code first, and \
+                 don't commit them with git yourself.",
+                crate::notes::command()
+            );
+        }
+    } else if commit {
         s.push_str(if to_address {
             "## Commit\n\nThe reviewer wants this work committed. Once you've addressed \
              everything above, commit all of it, with a message that describes the work.\n"
@@ -522,5 +542,28 @@ mod tests {
         assert!(m.contains("Once you've addressed everything above"), "{m}");
         // A read-only review has nothing of the agent's to commit.
         assert!(feedback_with(files, "", &git::Source::Staged, &extra).is_none());
+    }
+
+    #[test]
+    fn a_session_commits_through_verdict() {
+        let mut f = file(OLD, NEW);
+        for h in &mut f.hunks {
+            h.decision = Decision::Approve;
+        }
+        let extra = Extra {
+            commit: true,
+            ..Extra::default()
+        };
+        let files = std::slice::from_ref(&f);
+        let s1 = git::Source::Session { id: "s1".into() };
+        let m = feedback_with(files, "", &s1, &extra).unwrap();
+        assert!(
+            m.contains("hook --commit --session s1 -m \"MESSAGE\""),
+            "{m}"
+        );
+        // With changes to make, the commit waits for the next review.
+        let m = feedback_with(files, "rename it", &s1, &extra).unwrap();
+        assert!(m.contains("Don't commit yet"), "{m}");
+        assert!(!m.contains("hook --commit"), "{m}");
     }
 }

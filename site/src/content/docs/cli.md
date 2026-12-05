@@ -351,7 +351,9 @@ The last question is where to add the hooks: `user` for every project, `project`
 for this repository only (it's offered inside a git repository), or `no`. verdict
 then adds its `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` and
 `SessionEnd` hooks to
-`~/.claude/settings.json` (or the repository's `.claude/settings.json`) and
+`~/.claude/settings.json` (or the repository's `.claude/settings.json`), allows
+`verdict hook --commit` there (see
+[Committing from a review](claude-code.md#committing-from-a-review)), and
 installs the verdict skill in `~/.claude/skills/verdict/SKILL.md` (or the
 repository's `.claude/skills/`). Your other settings are kept, and the old file is
 saved as `settings.json.bak-verdict`. See [Set up Claude Code](claude-code.md).
@@ -372,8 +374,8 @@ saved as `settings.json.bak-verdict`. See [Set up Claude Code](claude-code.md).
 : Add only the hooks.
 
 `--remove`
-: Take verdict's hooks out again. Other hooks, including other commands in the
-  same entries, stay. The skill stays too. If another settings file still runs
+: Take verdict's hooks and its `verdict hook --commit` permission out again.
+  Other hooks, including other commands in the same entries, stay. The skill stays too. If another settings file still runs
   verdict's hook, setup names it.
 
 **Example**
@@ -399,6 +401,7 @@ Connect verdict to Claude Code, so a review opens when the agent finishes a turn
 > [user]
 
 verdict: added verdict's hooks to /home/you/.claude/settings.json
+verdict: allowed `Bash(verdict hook --commit *)`, so the agent can commit when a review asks it to (it commits only the files that review showed)
 verdict: installed the verdict skill in /home/you/.claude/skills/verdict/SKILL.md
 ```
 
@@ -447,11 +450,51 @@ Prints the skill that teaches an agent to use verdict, as a Claude Code
 
 ```text
 verdict hook
+verdict hook --commit --session SESSION -m MESSAGE
 ```
 
-The entry point for Claude Code's hooks. It reads the hook's JSON on stdin and
-always exits with status 0, so a problem in verdict never blocks the agent. With
-`VERDICT_DISABLE` set, it does nothing. You don't run it yourself.
+Without options, it's the entry point for Claude Code's hooks. It reads the hook's
+JSON on stdin and always exits with status 0, so a problem in verdict never blocks
+the agent. With `VERDICT_DISABLE` set, it does nothing. You don't run it yourself.
+
+With `--commit`, it commits what a review of a Claude Code session asked to have
+committed. The agent runs it when the review's feedback says to, and the feedback
+gives the exact command. The agent should run it on its own: Claude Code applies
+the `verdict hook --commit` permission rule only when every part of a command
+line matches a rule, so chaining it after `cd` or with `&&` can send it to a
+permission prompt or get it blocked in auto mode. It commits only the files that review showed, and only if
+you asked for a commit with nothing else to address (see
+[Asking for a commit](reviewing.md#asking-for-a-commit)). It stages those files
+and runs `git commit` on just them, so anything else you've staged stays staged,
+and git's own hooks run. Files in several repositories get one commit in each.
+
+`--commit`
+: Commit the reviewed files. Needs `--session` and `-m`.
+
+`--session SESSION`
+: The Claude Code session whose review asked for the commit.
+
+`-m MESSAGE`, `--message MESSAGE`
+: The commit message.
+
+**Example**
+
+```text
+$ verdict hook --commit --session 3f2a9c1e-... -m "Refill the token bucket by elapsed time"
+verdict: committed 2 file(s) in /home/you/project as 8557df5
+```
+
+**Notes**
+
+It refuses, prints why and exits with status 1 when:
+
+- the last review of the session didn't ask for a commit, or the commit was
+  already made;
+- a reviewed file changed after the review. It names the files, and the next
+  review shows the change.
+
+A reviewed file outside any git repository is left out, and the output says so.
+If the files already match `HEAD`, it prints `nothing to commit` and exits with 0.
 
 ## Setup and information
 
@@ -564,4 +607,5 @@ status 0.
 verdict exits with 0 when a review ends, whether you submitted it or not, and when
 there's nothing to review. It exits with 1 when it can't start: outside a git
 repository, an unknown commit, a missing argument, a bad combination of options.
-`verdict hook` always exits with 0.
+`verdict hook` always exits with 0, except `verdict hook --commit`, which exits with
+1 when it refuses to commit.
