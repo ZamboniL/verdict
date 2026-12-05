@@ -621,12 +621,23 @@ pub fn refresh(list: &[Stale]) -> Result<(), String> {
 pub fn describe(list: &[Stale]) -> String {
     let parts: Vec<String> = list
         .iter()
-        .map(|s| format!("{} is missing {}", s.file.display(), s.missing.join(", ")))
+        .map(|s| {
+            let file = home().map_or_else(|| s.file.display().to_string(), |h| tilde(&s.file, &h));
+            format!("{file} is missing {}", s.missing.join(", "))
+        })
         .collect();
     format!(
         "This verdict changed its Claude Code setup: {}",
         parts.join("; ")
     )
+}
+
+/// `path` with the home directory `home` written as `~`, to keep the question short.
+fn tilde(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if !home.as_os_str().is_empty() => Path::new("~").join(rest).display().to_string(),
+        _ => path.display().to_string(),
+    }
 }
 
 /// Before a review in a terminal: ask whether to bring an out-of-date setup up to
@@ -838,6 +849,28 @@ mod tests {
         let s = stale_in(dir, &current.to_string(), false).expect("stale skill");
         assert_eq!(s.missing, ["the newer skill"]);
         assert!(s.skill);
+    }
+
+    #[test]
+    fn writes_the_home_directory_as_a_tilde() {
+        let home = Path::new("/home/you");
+        assert_eq!(
+            tilde(Path::new("/home/you/.claude/settings.json"), home),
+            Path::new("~")
+                .join(".claude")
+                .join("settings.json")
+                .display()
+                .to_string()
+        );
+        assert_eq!(
+            tilde(Path::new("/srv/repo/.claude/settings.json"), home),
+            "/srv/repo/.claude/settings.json"
+        );
+        // A sibling that only shares the prefix as text stays as it is.
+        assert_eq!(
+            tilde(Path::new("/home/yours/.claude/settings.json"), home),
+            "/home/yours/.claude/settings.json"
+        );
     }
 
     #[test]

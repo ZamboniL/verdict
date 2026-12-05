@@ -337,7 +337,10 @@ enum Command {
     },
     /// Internal: run the TUI in a spawned terminal child
     #[command(name = "__tui", hide = true)]
-    TuiChild { repo: PathBuf, dir: PathBuf },
+    TuiChild {
+        repo: PathBuf,
+        dir: PathBuf,
+    },
 }
 
 impl Cli {

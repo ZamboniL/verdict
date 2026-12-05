@@ -433,7 +433,7 @@ this version's setup would change it, verdict asks whether to update it. In a
 terminal it asks on the command line:
 
 ```text
-verdict: This verdict changed its Claude Code setup: /home/you/.claude/settings.json is missing newer hooks, the commit permission.
+verdict: This verdict changed its Claude Code setup: ~/.claude/settings.json is missing newer hooks, the commit permission.
 verdict: update it now? [Y/n]
 ```
 
