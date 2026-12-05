@@ -343,6 +343,11 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 let wake_upd = cc.egui_ctx.clone();
                 UpdateState::start(move || wake_upd.request_repaint())
             };
+            let setup_offer = if capture.is_some() {
+                Vec::new()
+            } else {
+                crate::commands::setup::offer()
+            };
             Ok(Box::new(App {
                 repo,
                 r: review,
@@ -363,6 +368,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 capture,
                 drafts,
                 notice,
+                setup_offer,
                 frame,
                 split_ratio,
                 split_ratio_dirty: false,
@@ -419,6 +425,9 @@ struct App {
     drafts: Drafts,
     /// Something to tell the reviewer, shown above the footer until dismissed.
     notice: Option<String>,
+    /// Settings files whose verdict setup is older than this version, offered to
+    /// update in a banner until the reviewer answers.
+    setup_offer: Vec<crate::commands::setup::Stale>,
     /// Who draws the window's frame.
     frame: chrome::Frame,
     /// Fraction of the code surface width given to the left pane in split view.
@@ -1231,6 +1240,7 @@ mod tests {
             capture: None,
             drafts: Drafts::off(),
             notice: None,
+            setup_offer: Vec::new(),
             frame: chrome::Frame::System,
             split_ratio: code::SPLIT_RATIO_DEFAULT,
             split_ratio_dirty: false,

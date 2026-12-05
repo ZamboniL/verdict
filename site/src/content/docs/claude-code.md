@@ -54,6 +54,10 @@ To skip the questions, run `verdict setup --hooks`:
 verdict: /home/you/.claude/settings.json already has verdict's hooks
 ```
 
+After `verdict update`, a version that changed the setup offers to update
+your settings the first time you open a review (see
+[`verdict setup`](cli.md#verdict-setup)).
+
 To see what it would write without changing anything, run
 `verdict setup --dry-run`. [`verdict setup`](cli.md#verdict-setup) lists every
 option, including `--project` (this repository's `.claude/` instead of your home's)

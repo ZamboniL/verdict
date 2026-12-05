@@ -190,6 +190,8 @@ struct Context {
 /// listed in DIR/files and writes DIR/result.json.
 pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
     let _ = std::fs::write(dir.join("pid"), std::process::id().to_string());
+    // The hook's own terminal: the first place it can ask.
+    crate::commands::setup::offer_in_terminal();
     let result = (|| -> Result<Option<Outcome>, String> {
         let path = dir.join("files");
         let list = std::fs::read_to_string(&path).map_err(io_err(&path))?;

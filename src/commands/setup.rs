@@ -21,7 +21,11 @@ Then asks whether to add verdict's Claude Code hooks and skill. Adding the hooks
 also allows `verdict hook --commit` in the settings file, so the agent can commit
 without a prompt when a review asks it to; it commits only after a review asks.
 
---project, --no-skill, --remove, or running without a terminal implies --hooks."
+--project, --no-skill, --remove, or running without a terminal implies --hooks.
+
+An update doesn't run setup again. When a review opens and a settings file
+with verdict's hooks is older than this version's setup, verdict asks whether
+to update it, once per version (VERDICT_NO_SETUP_CHECK=1 turns this off)."
 )]
 pub struct SetupArgs {
     /// Skip the questions: add only the hooks and the skill
@@ -280,10 +284,12 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
 }
 
 /// The permission rule that lets the agent run `verdict hook --commit` without a
-/// prompt. The command commits only after a review asked for a commit, so allowing
-/// it allows no commit the reviewer didn't ask for.
-fn commit_rule() -> String {
-    format!("Bash({} hook --commit *)", crate::notes::command())
+/// prompt, for the binary the hook `command` runs: that binary writes the commit
+/// command into the review's feedback. The command commits only after a review
+/// asked for a commit, so allowing it allows no commit the reviewer didn't ask for.
+fn commit_rule(command: &str) -> String {
+    let bin = command.trim().trim_end_matches(" hook").trim_matches('"');
+    format!("Bash({bin} hook --commit *)")
 }
 
 /// Whether `rule` is a `verdict hook --commit` allow rule, for any verdict binary.
@@ -353,6 +359,17 @@ pub(super) fn run_setup(
     no_skill: bool,
     remove: bool,
 ) -> Result<(), String> {
+    write_setup(project, dry, no_skill, remove, &hook_command())
+}
+
+/// [`run_setup`] with the hooks running `command`.
+fn write_setup(
+    project: bool,
+    dry: bool,
+    no_skill: bool,
+    remove: bool,
+    command: &str,
+) -> Result<(), String> {
     let dir = claude_dir(project)?;
     let file = dir.join("settings.json");
     let text = std::fs::read_to_string(&file).unwrap_or_default();
@@ -366,8 +383,8 @@ pub(super) fn run_setup(
             )
         })?
     };
-    let hooks = edit_settings(&mut settings, &hook_command(), remove);
-    let rule = commit_rule();
+    let hooks = edit_settings(&mut settings, command, remove);
+    let rule = commit_rule(command);
     let allowed = edit_permission(&mut settings, &rule, remove);
     let changed = hooks || allowed;
     let out = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())? + "\n";
@@ -479,6 +496,168 @@ fn warn_elsewhere(file: &Path, remove: bool) {
                 other.display()
             );
         }
+    }
+}
+
+/// A settings file with verdict's hooks that this version's `setup` would change:
+/// it was set up by an older verdict, which an update replaced without running
+/// `setup` again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stale {
+    /// The settings file.
+    pub file: PathBuf,
+    project: bool,
+    /// The hook command already there, kept when the setup is refreshed.
+    command: String,
+    /// Whether the skill is installed next to it, so a refresh updates it too.
+    skill: bool,
+    /// What it's missing, for the question.
+    missing: Vec<&'static str>,
+}
+
+/// The hook command verdict's hooks in `settings` run, if it has any.
+fn our_command(settings: &serde_json::Value) -> Option<String> {
+    settings["hooks"]
+        .as_object()?
+        .values()
+        .filter_map(serde_json::Value::as_array)
+        .flatten()
+        .filter_map(|e| e["hooks"].as_array())
+        .flatten()
+        .find(|h| is_our_hook(h))
+        .and_then(|h| h["command"].as_str().map(String::from))
+}
+
+/// What `text` (a settings file in `dir`) lacks of this version's setup, keeping
+/// the hook command it already has. `None` when it has no verdict hooks: it was
+/// never set up, and verdict doesn't ask to set it up.
+fn stale_in(dir: &Path, text: &str, project: bool) -> Option<Stale> {
+    let settings: serde_json::Value = serde_json::from_str(text).ok()?;
+    let command = our_command(&settings)?;
+    let mut missing = Vec::new();
+    if edit_settings(&mut settings.clone(), &command, false) {
+        missing.push("newer hooks");
+    }
+    if edit_permission(&mut settings.clone(), &commit_rule(&command), false) {
+        missing.push("the commit permission");
+    }
+    let skill = std::fs::read_to_string(skill_path(dir)).ok();
+    if skill.as_deref().is_some_and(|s| s != SKILL) {
+        missing.push("the newer skill");
+    }
+    (!missing.is_empty()).then(|| Stale {
+        file: dir.join("settings.json"),
+        project,
+        command,
+        skill: skill.is_some(),
+        missing,
+    })
+}
+
+/// The settings files (`~/.claude` and this repo's `.claude`) whose verdict
+/// setup is out of date.
+pub fn stale() -> Vec<Stale> {
+    let mut dirs = Vec::new();
+    if let Ok(d) = claude_dir(false) {
+        dirs.push((d, false));
+    }
+    if let Ok(d) = claude_dir(true)
+        && dirs.iter().all(|(u, _)| *u != d)
+    {
+        dirs.push((d, true));
+    }
+    dirs.into_iter()
+        .filter_map(|(dir, project)| {
+            let text = std::fs::read_to_string(dir.join("settings.json")).ok()?;
+            stale_in(&dir, &text, project)
+        })
+        .collect()
+}
+
+/// Where the reviewer's "not now" is kept: the version they declined.
+fn declined_path() -> PathBuf {
+    crate::highlight::config_dir().join("setup-declined")
+}
+
+/// The out-of-date setups to offer to refresh: none when the reviewer declined
+/// for this version, or in tests, CI and scripted runs.
+pub fn offer() -> Vec<Stale> {
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    if [
+        "VERDICT_NO_SETUP_CHECK",
+        "VERDICT_SCRIPT",
+        "VERDICT_SCREENSHOT",
+        "CI",
+    ]
+    .iter()
+    .any(|k| set(k))
+    {
+        return Vec::new();
+    }
+    let declined = std::fs::read_to_string(declined_path()).unwrap_or_default();
+    if declined.trim() == crate::update::CURRENT_VERSION {
+        return Vec::new();
+    }
+    stale()
+}
+
+/// Don't offer again until the next version.
+pub fn decline() {
+    let _ = crate::store::write_atomic(
+        &declined_path(),
+        format!("{}\n", crate::update::CURRENT_VERSION),
+    );
+}
+
+/// Bring each of `list` up to date, keeping its hook command.
+pub fn refresh(list: &[Stale]) -> Result<(), String> {
+    for s in list {
+        write_setup(s.project, false, !s.skill, false, &s.command)?;
+    }
+    Ok(())
+}
+
+/// One line saying what's out of date, for the question.
+pub fn describe(list: &[Stale]) -> String {
+    let parts: Vec<String> = list
+        .iter()
+        .map(|s| format!("{} is missing {}", s.file.display(), s.missing.join(", ")))
+        .collect();
+    format!(
+        "This verdict changed its Claude Code setup: {}",
+        parts.join("; ")
+    )
+}
+
+/// Before a review in a terminal: ask whether to bring an out-of-date setup up to
+/// date. Asks once per version; "no" waits for the next one.
+pub fn offer_in_terminal() {
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return;
+    }
+    let list = offer();
+    if list.is_empty() {
+        return;
+    }
+    eprintln!("verdict: {}.", describe(&list));
+    eprint!("verdict: update it now? [Y/n] ");
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return;
+    }
+    if matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "" | "y" | "yes"
+    ) {
+        if let Err(e) = refresh(&list) {
+            eprintln!("verdict setup: {e}");
+        }
+    } else {
+        decline();
+        eprintln!(
+            "verdict: left it as it is; run `verdict setup --hooks` when you want it \
+             (verdict asks again after the next update)"
+        );
     }
 }
 
@@ -633,6 +812,41 @@ mod tests {
         ));
         assert!(!runs_our_hook("not json"));
         assert!(!runs_our_hook("{}"));
+    }
+
+    #[test]
+    fn finds_what_an_older_setup_is_missing() {
+        let dir = crate::testutil::temp_dir("stale-setup");
+        let dir = dir.as_path();
+        // Never set up: nothing to offer.
+        assert_eq!(stale_in(dir, r#"{"theme":"dark"}"#, false), None);
+        // Set up by an older verdict: hooks without the commit permission or PostToolUse.
+        let old = json!({ "hooks": {
+            "Stop": [{ "hooks": [{ "type": "command", "command": "/opt/verdict hook", "timeout": 86_400 }] }]
+        } });
+        let s = stale_in(dir, &old.to_string(), false).expect("stale");
+        assert_eq!(s.command, "/opt/verdict hook");
+        assert_eq!(s.missing, ["newer hooks", "the commit permission"]);
+        assert!(!s.skill);
+        // Up to date with its own command, whichever binary checks.
+        let mut current = old.clone();
+        edit_settings(&mut current, "/opt/verdict hook", false);
+        edit_permission(&mut current, "Bash(/opt/verdict hook --commit *)", false);
+        assert_eq!(stale_in(dir, &current.to_string(), false), None);
+        // An installed skill that's older than this version's.
+        crate::store::write_atomic(&skill_path(dir), "old skill").unwrap();
+        let s = stale_in(dir, &current.to_string(), false).expect("stale skill");
+        assert_eq!(s.missing, ["the newer skill"]);
+        assert!(s.skill);
+    }
+
+    #[test]
+    fn commit_rule_names_the_hooks_binary() {
+        assert_eq!(commit_rule("verdict hook"), "Bash(verdict hook --commit *)");
+        assert_eq!(
+            commit_rule("\"C:\\Program Files\\verdict.exe\" hook"),
+            "Bash(C:\\Program Files\\verdict.exe hook --commit *)"
+        );
     }
 
     #[test]

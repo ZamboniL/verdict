@@ -425,6 +425,25 @@ verdict: /home/you/project/.claude/settings.local.json also has verdict's hooks,
 For the other `settings.json`, the warning gives the `verdict setup --remove`
 command that takes them out instead. Setup never writes `settings.local.json`.
 
+`verdict update` replaces the binary but doesn't run setup again, so a new
+version can find hooks, the commit permission or the skill left over from an
+older one. Before a review starts, verdict checks `~/.claude/settings.json` and
+the repository's `.claude/settings.json`. If one of them runs verdict's hook but
+this version's setup would change it, verdict asks whether to update it. In a
+terminal it asks on the command line:
+
+```text
+verdict: This verdict changed its Claude Code setup: /home/you/.claude/settings.json is missing newer hooks, the commit permission.
+verdict: update it now? [Y/n]
+```
+
+In the window, the same question shows as a banner with **Update setup** and
+**Not now**. Updating does what `verdict setup --hooks` does, but keeps the hook
+command that's already in the file, and only refreshes the skill if it's
+installed there. If you answer no, verdict doesn't ask again until the next
+version. It never asks about a settings file without verdict's hooks, and it
+doesn't ask when `VERDICT_NO_SETUP_CHECK` or `CI` is set.
+
 verdict edits `config.toml` in place. It writes a key only when your answer
 differs from what the config says, and your comments and the keys it doesn't ask
 about (`noise`, `reasons`, `[languages]` and the rest) stay as they are. Without a

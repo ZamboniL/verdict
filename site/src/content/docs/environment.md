@@ -70,6 +70,12 @@ Disables automatic background update checks and update notifications for that
 invocation (same effect as [`[update] check = false`](configuration.md#update)).
 Any non-empty value enables it.
 
+## `VERDICT_NO_SETUP_CHECK`
+
+Stops verdict from offering to update an older Claude Code setup before a review
+(see [`verdict setup`](cli.md#verdict-setup)). Any non-empty value turns the
+offer off. verdict also skips it when `CI` is set.
+
 ## `VERDICT_SCREENSHOT` and `VERDICT_KEYS`
 
 Make the window drive itself and save a screenshot, for development and the docs.

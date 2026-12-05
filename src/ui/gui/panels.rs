@@ -268,6 +268,7 @@ impl App {
         }
 
         self.update_banner(ui, pal);
+        self.setup_banner(ui, pal);
 
         // 2. Active line-selection bar (when picking lines with `v` or line clicks)
         if let Some(l) = self.r.lines {
@@ -547,6 +548,68 @@ impl App {
             }
         } else if do_dismiss {
             self.update.show_banner = false;
+        }
+    }
+
+    /// The offer to bring an older Claude Code setup up to date, after an update
+    /// replaced verdict without running `setup` again.
+    fn setup_banner(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        if self.setup_offer.is_empty() {
+            return;
+        }
+        let text = crate::commands::setup::describe(&self.setup_offer);
+        let (mut update, mut not_now) = (false, false);
+        egui::Frame::new()
+            .fill(pal.amber_bg)
+            .inner_margin(egui::Margin::symmetric(16, 5))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        if text_link(ui, "Not now", pal.muted, pal.text)
+                            .on_hover_text("Ask again after the next update")
+                            .clicked()
+                        {
+                            not_now = true;
+                        }
+                        if text_link(ui, "Update setup", pal.text, pal.amber)
+                            .on_hover_text("Run `verdict setup --hooks` on these files")
+                            .clicked()
+                        {
+                            update = true;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{text}."))
+                                        .size(12.0)
+                                        .color(pal.amber),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
+                });
+            });
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            ui.cursor().top(),
+            Stroke::new(1.0, pal.amber_bd),
+        );
+        if update {
+            match crate::commands::setup::refresh(&self.setup_offer) {
+                Ok(()) => {
+                    self.notice = Some(
+                        "Updated verdict's Claude Code setup. New Claude Code sessions use it."
+                            .into(),
+                    );
+                }
+                Err(e) => self.error = Some(format!("verdict setup: {e}")),
+            }
+            self.setup_offer.clear();
+        } else if not_now {
+            crate::commands::setup::decline();
+            self.setup_offer.clear();
         }
     }
 

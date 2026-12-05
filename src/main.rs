@@ -284,7 +284,6 @@ enum Command {
         #[command(flatten)]
         review: SubReviewArgs,
     },
-    /// Configure verdict and install Claude Code hooks
     Setup(commands::setup::SetupArgs),
     /// Review a Claude Code session's captured changes, or list sessions
     Session {
@@ -440,6 +439,23 @@ fn dispatch(cli: Cli) -> ExitCode {
     );
     if should_notify_update {
         update::maybe_print_cli_notice();
+    }
+    // An update replaces the binary without running `setup` again: before a
+    // review, offer to bring an older setup up to date.
+    let opens_review = matches!(
+        command,
+        None | Some(
+            Command::Session { .. }
+                | Command::Show { .. }
+                | Command::Stash { .. }
+                | Command::Pr { .. }
+                | Command::Patch { .. }
+                | Command::Difftool { .. }
+                | Command::Jj { .. }
+        )
+    );
+    if opens_review {
+        commands::setup::offer_in_terminal();
     }
     match command {
         None => {
