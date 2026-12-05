@@ -154,13 +154,19 @@ impl Review {
             by_file: vec![Vec::new(); files.len()],
             unaddressed: Vec::new(),
         };
+        // The last review of this session asked for a commit along with changes:
+        // approving those changes grants it, unless the reviewer takes it back.
+        let commit = match &source {
+            Source::Session { id } if crate::hook_session::commit_next(id) => Some(true),
+            _ => None,
+        };
         Review {
             insight,
             linked,
             turn: None,
             prior: Vec::new(),
             rules: Vec::new(),
-            commit: None,
+            commit,
             cfg: ReviewConfig::default(),
             checks: Checks::default(),
             notes: notes::Placed::default(),
@@ -1345,6 +1351,12 @@ impl Review {
             }
             Source::Session { id } => {
                 crate::hook_session::apply_approvals(id, &self.files)?;
+                crate::hook_session::record_commit(
+                    id,
+                    &self.files,
+                    self.wants_commit(),
+                    self.has_feedback(),
+                );
             }
             _ => {}
         }

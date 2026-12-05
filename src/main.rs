@@ -297,8 +297,9 @@ enum Command {
         #[command(flatten)]
         review: SubReviewArgs,
     },
-    /// Claude Code hook entry point (UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd)
-    Hook,
+    /// Claude Code hook entry point (UserPromptSubmit, PreToolUse, PostToolUse, Stop,
+    /// SessionEnd), or commit what a hook review asked to have committed
+    Hook(commands::hook::HookArgs),
     /// Print the Claude Code skill or its install path
     Skill(commands::setup::SkillArgs),
     /// Explain a change to the reviewer, next to the hunk it's about
@@ -428,7 +429,7 @@ fn dispatch(cli: Cli) -> ExitCode {
     let should_notify_update = !matches!(
         command,
         Some(
-            Command::Hook
+            Command::Hook(_)
                 | Command::Update(_)
                 | Command::Completions { .. }
                 | Command::Note(_)
@@ -472,7 +473,10 @@ fn dispatch(cli: Cli) -> ExitCode {
         Some(Command::Note(args)) => notes_cmd::note(args),
         Some(Command::Notes(args)) => notes_cmd::notes(args),
         Some(Command::Pack(args)) => commands::pack::run(args),
-        Some(Command::Hook) => hook::run(flag),
+        Some(Command::Hook(args)) => match (args.commit, args.session, args.message) {
+            (true, Some(s), Some(m)) => hook::commit(&s, &m),
+            _ => hook::run(flag),
+        },
         Some(Command::TuiChild { repo, dir }) => ui::tui_child(&repo, &dir),
         Some(Command::Reset { path }) => info::reset(path.as_deref()),
         Some(Command::Init) => info::init(),
@@ -758,11 +762,11 @@ mod cli_tests {
 
         let c = Cli::try_parse_from(["verdict", "--gui", "hook"]).unwrap();
         assert!(c.ui.gui);
-        assert!(matches!(c.command, Some(Command::Hook)));
+        assert!(matches!(c.command, Some(Command::Hook(_))));
 
         let c = Cli::try_parse_from(["verdict", "hook", "--tui"]).unwrap();
         assert!(c.ui.tui);
-        assert!(matches!(c.command, Some(Command::Hook)));
+        assert!(matches!(c.command, Some(Command::Hook(_))));
 
         let c = Cli::try_parse_from(["verdict", "completions", "bash"]).unwrap();
         assert!(matches!(
