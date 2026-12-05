@@ -119,6 +119,8 @@ pub enum Command {
     OpenEditor,
     /// Read the diff again (watch mode does it by itself).
     Reload,
+    /// Reset verdict's review base to HEAD and reload.
+    ResetBase,
     /// Submit, asking first.
     AskSubmit,
     /// Submit at once.
@@ -628,6 +630,7 @@ pub const PALETTE: &[PaletteEntry] = {
         entry("View", "Open settings", "Ctrl+, / ,", Gui, C::Settings),
         // Session
         entry("Review", "Reload diff from git", "Ctrl+R", Both, C::Reload),
+        entry("Review", "Reset base to HEAD", "", Both, C::ResetBase),
         entry(
             "Review",
             "Toggle commit after submit",

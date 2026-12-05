@@ -167,3 +167,28 @@ pub fn init() -> ExitCode {
     println!("`verdict setup` asks for your preferences and writes them for you");
     ExitCode::SUCCESS
 }
+
+/// `verdict reset [PATH]`: move verdict's review base to HEAD and clear saved
+/// approvals, so only uncommitted working-tree changes remain under review.
+pub fn reset(path: Option<&std::path::Path>) -> ExitCode {
+    let dir = path.unwrap_or(std::path::Path::new("."));
+    let Some(repo) = git::toplevel(dir) else {
+        eprintln!("verdict: {} is not inside a git repository", dir.display());
+        return ExitCode::FAILURE;
+    };
+    match crate::base::reset(&repo) {
+        Ok(commit) if commit.is_empty() => {
+            println!("verdict: base reset (no commits yet)");
+            ExitCode::SUCCESS
+        }
+        Ok(commit) => {
+            let short = &commit[..commit.len().min(7)];
+            println!("verdict: base reset to {short} (HEAD)");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("verdict: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

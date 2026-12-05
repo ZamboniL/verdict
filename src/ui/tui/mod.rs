@@ -270,7 +270,21 @@ impl App {
     /// Read the diff again if it changed (watch mode), or now when asked.
     /// Returns whether the screen needs redrawing.
     fn reload(&mut self, now: bool) -> bool {
-        match crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now) {
+        let res = crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now);
+        self.apply_reload(res)
+    }
+
+    /// Reset verdict's review base to HEAD and reload the diff.
+    fn reset_base(&mut self) -> bool {
+        let res = crate::ui::reset_base(&self.repo, &mut self.r, &mut self.drafts);
+        self.apply_reload(res)
+    }
+
+    fn apply_reload(
+        &mut self,
+        res: Result<Option<(Vec<crate::ui::HlJob>, String)>, String>,
+    ) -> bool {
+        match res {
             Ok(Some((jobs, msg))) => {
                 let (tx, rx) = mpsc::channel();
                 spawn_highlighter(jobs, tx, || {});

@@ -629,7 +629,22 @@ impl App {
 
     /// Read the diff again if it changed (watch mode), or now when asked.
     fn reload(&mut self, ctx: &egui::Context, now: bool) {
-        match crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now) {
+        let res = crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now);
+        self.apply_reload(ctx, res);
+    }
+
+    /// Reset verdict's review base to HEAD and reload the diff.
+    pub(super) fn reset_base(&mut self, ctx: &egui::Context) {
+        let res = crate::ui::reset_base(&self.repo, &mut self.r, &mut self.drafts);
+        self.apply_reload(ctx, res);
+    }
+
+    fn apply_reload(
+        &mut self,
+        ctx: &egui::Context,
+        res: Result<Option<(Vec<crate::ui::HlJob>, String)>, String>,
+    ) {
+        match res {
             Ok(Some((jobs, msg))) => {
                 self.hl_left = jobs.len();
                 let (tx, rx) = mpsc::channel();
@@ -904,6 +919,7 @@ impl App {
                 self.r.clear_highlight();
             }
             Command::Reload => self.reload(ctx, true),
+            Command::ResetBase => self.reset_base(ctx),
             Command::AgentMessage => {
                 if !crate::brief::sections(&self.r).is_empty() {
                     self.tab = match self.tab {

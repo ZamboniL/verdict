@@ -66,13 +66,20 @@ The base commit moves in four cases. In the first three, it moves to HEAD:
    to review. This also holds in the middle of a turn: if the agent switches
    branches, the review shows its edits on top of the new branch, and leaves out
    the differences between the two branches.
-4. Someone merges another branch in, as `git merge origin/main` does. The base
-   moves to the merge commit, so the review leaves out what the merge brought in.
-   You won't see how the merge resolved conflicts, or commits made before it.
+4. Someone merges another branch in, as `git merge origin/main` does, or
+   fast-forwards to a remote-tracking branch (`git pull --ff-only`). The base
+   moves to that commit, so the review leaves out what came in from outside.
+   You won't see how a merge resolved conflicts, or commits made before it.
+5. You reset the base explicitly with `verdict reset`, or from the top bar /
+   command palette (**Reset base to HEAD**) when the base is behind `HEAD`.
 
 The fourth case applies when the merged branch came from a fetch, or doesn't
 contain the base commit. A local branch the agent started during the review
 stays under review when it's merged.
+
+When the base commit is behind `HEAD`, the top bar shows a `base <sha> (-N)`
+indicator so you can tell committed history is included in the diff (in the
+window, click it to reset the base to `HEAD`).
 
 While a review has left something unapproved, new turns keep the same base
 commit, so a change the agent committed stays in front of you until you approve

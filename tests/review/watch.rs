@@ -193,3 +193,25 @@ fn watch_submitting_records_what_was_shown_not_what_came_after() {
     r.quit();
     r.finish();
 }
+
+#[test]
+fn watch_follows_new_files_even_after_a_previous_session() {
+    let w = World::with("watch-session", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    // A previous Claude Code session left an unreviewed edit in a.txt.
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("edit a");
+    agent.edit("a.txt", "a2\n");
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.quit();
+    r.finish();
+
+    // `verdict --watch` without `--session` must follow newly edited files too.
+    let mut r = w.review(&["--watch"]);
+    assert_eq!(r.open().unwrap().files(), ["a.txt"]);
+    w.write("b.txt", "b2\n");
+    let s = r.expect("reload");
+    assert_eq!(s.files(), ["a.txt", "b.txt"]);
+    r.quit();
+    r.finish();
+}

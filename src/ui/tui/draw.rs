@@ -115,6 +115,12 @@ impl App {
                 spans.push(Span::styled(format!(" · {n} {label}"), fg(col)));
             }
         }
+        if let Some((short, behind)) = &self.r.base_behind {
+            spans.push(Span::styled(
+                format!(" · base {short} (-{behind})"),
+                fg(pal::AMBER),
+            ));
+        }
         if let Some(reg) = REG.get().filter(|r| !r.warnings.is_empty()) {
             spans.push(Span::styled(
                 format!(
