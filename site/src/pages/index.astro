@@ -92,20 +92,20 @@ const commands = [
 			<div class="index-list">
 				<div class="index-row" data-reveal>
 					<div class="index-label">
-						<span class="index-num">01 · Base commit</span>
+						<span class="index-num">01 · Sessions</span>
 						<h2>Commits can't dodge review.</h2>
 					</div>
 					<div class="index-body">
 						<p>
-							Verdict anchors every review to the commit where the agent's turn started, plus the
-							exact hunks you have approved since. If the agent runs <code>git add</code> or
+							The Claude Code hooks record each file before the agent touches it, plus the exact
+							hunks you have approved since. If the agent runs <code>git add</code> or
 							<code>git commit</code> mid-turn, those lines stay in front of you until you sign off on
 							them.
 						</p>
 						<pre class="inline-term"><code><span class="c-dim">$</span> git commit -am "agent: proportional refill"
 <span class="c-dim">$</span> verdict
 <span class="c-dim"># 2 files, 3 hunks still pending your decision</span></code></pre>
-						<a class="more" href={docs('how-it-works')}>Reviews and the base →</a>
+						<a class="more" href={docs('sessions')}>Sessions and turns →</a>
 					</div>
 				</div>
 

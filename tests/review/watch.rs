@@ -44,16 +44,19 @@ fn watch_starts_empty_and_waits() {
 }
 
 #[test]
-fn watch_ignores_staging_and_commits() {
-    let w = World::with("watch-git", &[("a.txt", "a\n")]);
+fn watch_ignores_staging_and_drops_committed_files() {
+    let w = World::with("watch-git", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
     w.write("a.txt", "a2\n");
+    w.write("b.txt", "b2\n");
     let mut r = w.review(&["--watch"]);
     r.open().unwrap();
     w.git(&["add", "a.txt"]);
-    w.git(&["commit", "-qm", "agent"]);
     r.send(json!({ "do": "wait_reload", "timeout_ms": 2500 }));
     let s = r.expect("timeout");
     assert_eq!(s.changes("a.txt"), ["-a", "+a2"]);
+    w.git(&["commit", "-qm", "agent"]);
+    let s = r.expect("reload");
+    assert_eq!(s.files(), ["b.txt"]);
     r.quit();
     r.finish();
 }

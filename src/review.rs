@@ -141,9 +141,6 @@ pub struct Review {
     /// Monotonic counter bumped when anything affecting row layout changes (folds,
     /// full-file mode, split toggle, notes, risk insights, or `rev`).
     pub view_rev: u64,
-    /// When reviewing the working tree and verdict's base commit is behind HEAD:
-    /// `(short_commit, commits_behind)`.
-    pub base_behind: Option<(String, usize)>,
     /// Background full risk analysis (grammar lexing + `git grep` caller checks).
     risk_rx: Option<mpsc::Receiver<RiskResult>>,
 }
@@ -175,7 +172,6 @@ impl Review {
             auto_split: false,
             rev: 0,
             view_rev: 0,
-            base_behind: None,
             risk_rx: None,
             files,
             source,
@@ -260,9 +256,6 @@ impl Review {
         };
         self.notes = notes::place(&live.read(), &self.files);
         self.live = Some(live);
-        self.base_behind = (self.source == Source::Worktree)
-            .then(|| crate::base::behind_head(repo))
-            .flatten();
         self.touch_view();
     }
 

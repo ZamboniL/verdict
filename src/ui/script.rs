@@ -220,13 +220,6 @@ pub fn run(
                 Ok(msg) => run.emit("reload", &review, json!({ "message": msg })),
                 Err(e) => run.emit("error", &review, json!({ "error": e })),
             },
-            "reset_base" => match crate::ui::reset_base(&repo, &mut review, &mut drafts) {
-                Ok(res) => {
-                    let msg = res.map(|(_, m)| m);
-                    run.emit("reload", &review, json!({ "message": msg }));
-                }
-                Err(e) => run.emit("error", &review, json!({ "error": e })),
-            },
             "wait_reload" => {
                 let ms = c["timeout_ms"].as_u64().unwrap_or(10_000);
                 waiting = Some(Instant::now() + Duration::from_millis(ms));

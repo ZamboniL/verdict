@@ -305,7 +305,7 @@ enum Command {
     Note(commands::notes::NoteArgs),
     /// List or clear notes from the agent or reviewer
     Notes(commands::notes::NotesArgs),
-    /// Reset verdict's review base to HEAD and clear saved approvals
+    /// Forget the approvals a manual review saved
     Reset {
         /// Repository path (default: .)
         #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]

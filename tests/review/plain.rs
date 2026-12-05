@@ -122,33 +122,21 @@ fn undoing_an_approved_change_shows_the_undo() {
 }
 
 #[test]
-fn staged_and_committed_changes_stay_until_reviewed() {
+fn staged_changes_stay_until_reviewed_and_commits_leave() {
     let w = World::with("plain-staged", &[("a.txt", "one\n"), ("b.txt", "b\n")]);
-    // The base is set the first time verdict looks.
-    w.verdict_quiet(&[]);
     w.write("a.txt", "one\nstaged\n");
     w.git(&["add", "a.txt"]);
     w.write("b.txt", "b\ncommitted\n");
-    w.git(&["commit", "-qam", "agent work"]);
+    w.git(&["commit", "-qm", "agent work", "--", "b.txt"]);
+    // Like `git diff HEAD`: the staged change shows, the committed one doesn't.
     let mut r = w.review(&[]);
     let s = r.open().unwrap();
-    assert_eq!(s.files(), ["a.txt", "b.txt"]);
+    assert_eq!(s.files(), ["a.txt"]);
     assert_eq!(s.changes("a.txt"), ["+staged"]);
-    assert_eq!(s.changes("b.txt"), ["+committed"]);
-    assert_eq!(s.old("b.txt"), "b\n");
-    // Leaving one unreviewed keeps the commit in review.
-    r.approve("a.txt", 0);
-    r.submit();
-    r.finish();
-    let mut r = w.review(&[]);
-    let s = r.open().unwrap();
-    assert_eq!(s.files(), ["b.txt"]);
-    // Approving everything takes it out for good.
     r.approve_all();
     r.submit();
     r.finish();
     w.verdict_quiet(&[]);
-    assert_eq!(w.read("b.txt"), "b\ncommitted\n");
 }
 
 #[test]
@@ -462,13 +450,8 @@ fn works_before_the_first_commit() {
     assert_eq!(r.open().unwrap().files(), ["sub/b.txt"]);
     r.quit();
     r.finish();
-    // The first commit doesn't bring the approved file back.
+    // The first commit holds both files, so nothing is left to review.
     w.commit_all("first");
-    let mut r = w.review(&[]);
-    assert_eq!(r.open().unwrap().files(), ["sub/b.txt"]);
-    r.approve_all();
-    r.submit();
-    r.finish();
     w.verdict_quiet(&[]);
 }
 
@@ -781,15 +764,13 @@ fn feedback_quotes_code_that_contains_a_fence() {
 }
 
 #[test]
-fn approving_everything_under_a_pathspec_keeps_other_commits_in_review() {
+fn approving_everything_under_a_pathspec_keeps_other_files_in_review() {
     let w = World::with(
-        "plain-pathspec-commit",
+        "plain-pathspec-rest",
         &[("src/a.rs", "a\n"), ("docs/b.md", "b\n")],
     );
-    w.verdict_quiet(&[]);
     w.write("src/a.rs", "a2\n");
     w.write("docs/b.md", "b2\n");
-    w.commit_all("agent work");
     let mut r = w.review(&["--", "src"]);
     assert_eq!(r.open().unwrap().files(), ["src/a.rs"]);
     r.approve_all();
@@ -799,7 +780,7 @@ fn approving_everything_under_a_pathspec_keeps_other_commits_in_review() {
     let mut r = w.review(&[]);
     let s = r
         .open()
-        .expect("the unreviewed commit to docs/ must stay in review");
+        .expect("the unreviewed docs/ change must stay in review");
     assert_eq!(s.files(), ["docs/b.md"]);
     assert_eq!(s.changes("docs/b.md"), ["-b", "+b2"]);
     r.quit();
@@ -840,18 +821,18 @@ fn a_pathspec_is_relative_to_the_current_directory() {
 #[test]
 fn a_range_review_records_no_approvals() {
     let w = World::with("plain-range", &[("a.txt", "a\n")]);
-    w.verdict_quiet(&[]);
     w.write("a.txt", "a2\n");
     w.commit_all("agent");
+    w.write("a.txt", "a3\n");
     let mut r = w.review(&["HEAD~1.."]);
     let s = r.open().unwrap();
     assert_eq!(s.changes("a.txt"), ["-a", "+a2"]);
     r.approve_all();
     r.submit();
     r.finish();
-    // The commit is still unreviewed as far as the working tree goes.
+    // The working tree's change is still unreviewed.
     let mut r = w.review(&[]);
-    assert_eq!(r.open().unwrap().changes("a.txt"), ["-a", "+a2"]);
+    assert_eq!(r.open().unwrap().changes("a.txt"), ["-a2", "+a3"]);
     r.quit();
     r.finish();
 }
@@ -982,30 +963,28 @@ fn base_outside_pr_is_an_error() {
 }
 
 #[test]
-fn reset_subcommand_and_in_review_reset_sync_base_to_head() {
+fn a_bare_review_shows_git_diff_head_and_reset_forgets_approvals() {
     let w = World::with("plain-reset", &[("a.txt", "one\n"), ("b.txt", "b\n")]);
     w.verdict_quiet(&[]);
     w.write("a.txt", "committed\n");
     w.commit_all("c2");
     w.write("b.txt", "uncommitted\n");
-
-    // Before reset, both the committed change and uncommitted edit are shown.
+    // A commit made after the last review isn't shown: the old side is HEAD.
     let mut r = w.review(&[]);
     let s = r.open().unwrap();
-    assert_eq!(s.files(), ["a.txt", "b.txt"]);
-    // Resetting from inside the review drops the committed change immediately.
-    r.send(json!({ "do": "reset_base" }));
-    let s = r.expect("reload");
     assert_eq!(s.files(), ["b.txt"]);
-    r.quit();
+    r.approve_all();
+    r.submit();
     r.finish();
-
-    // Commit b.txt too, then test `verdict reset` CLI subcommand.
-    w.commit_all("c3");
+    w.verdict_quiet(&[]);
+    // `verdict reset` forgets the approval, so b.txt shows again.
     let out = w.verdict(&["reset"]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert!(String::from_utf8_lossy(&out.stdout).contains("base reset to"));
-    w.verdict_quiet(&[]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 file"));
+    let mut r = w.review(&[]);
+    assert_eq!(r.open().unwrap().files(), ["b.txt"]);
+    r.quit();
+    r.finish();
 }
 
 #[test]
@@ -1032,7 +1011,7 @@ fn hook_turn_does_not_mutate_manual_base() {
     // still an uncommitted file in the working tree.
     let mut r = w.review(&[]);
     let s = r.open().unwrap();
-    assert_eq!(s.files(), ["a.txt", "b.txt"]);
+    assert_eq!(s.files(), ["b.txt"]);
     r.quit();
     r.finish();
 }

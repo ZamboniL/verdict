@@ -163,9 +163,6 @@ impl App {
             Command::Reload => {
                 self.reload(true);
             }
-            Command::ResetBase => {
-                self.reset_base();
-            }
             Command::AgentMessage => {
                 if crate::brief::sections(&self.r).is_empty() {
                     self.info("nothing is known about the turn behind this review");

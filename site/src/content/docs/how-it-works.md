@@ -3,26 +3,20 @@ title: "Reviews and the base"
 slug: docs/how-it-works
 ---
 
-verdict compares your working tree with a base: a commit, plus the versions of
-files you've approved since. The base commit is where HEAD was when the agent's
-turn started. A file's old side in a review is the version you last approved, or
-the base commit's version when you haven't approved anything in it yet. Once you
-see the base as the record of reviewed code, the rest of verdict's behavior
-follows from it.
+A plain `verdict` compares your working tree with a base: `HEAD`, plus the
+versions of files you've approved. A file's old side in a review is the version
+you last approved, or `HEAD`'s version when you haven't approved anything in it.
+The only thing verdict saves between reviews is those approvals, so you can close
+a review and pick it up again without losing your decisions.
+
+Reviews started by the Claude Code hooks work differently: they track the files
+each session changed, commits included. See [Sessions and turns](sessions.md).
 
 ## What a review shows
 
-A plain `verdict` shows every difference between the base and your working tree,
-new files included. Changes you've approved aren't shown.
-
-Commits made after the base commit stay in the review, so what the agent does
-with git doesn't change what you review. A change the agent stages with
-`git add`, or even commits, stays in the review until you've decided on it.
-Coding agents run `git add` and `git commit` often, and their changes would
-otherwise skip review.
-
-The first time verdict runs in a repository, the base commit is HEAD, and nothing
-is approved yet.
+A plain `verdict` shows what `git diff HEAD` shows, new files included, minus the
+changes you've approved. Staged changes stay in the review. Committed changes
+leave it, because the commit becomes the new `HEAD`.
 
 ## What submitting does
 
@@ -47,63 +41,26 @@ recorded as approved, and the comment still goes to the agent.
 
 Committing is up to the agent and to you. verdict never commits, though it can
 ask the agent to (see [Asking for a commit](reviewing.md#asking-for-a-commit)).
-Committing doesn't mark anything reviewed either: a change shows up in the review
-whether it's committed or not, until you approve it.
 
-## When the base moves
+## How long an approval lasts
 
-The base commit moves in four cases. In the first three, it moves to HEAD:
+An approval stays as long as `HEAD` still holds what it held for that file when
+you approved it. Once a commit, a reset, a rebase or a branch switch changes the
+file in `HEAD`, the approval is dropped and the file is compared with `HEAD`
+again. Committing the approved version therefore leaves nothing to review, and
+committing something else shows the difference between that commit and your
+working tree.
 
-1. A new turn starts, and the last review approved everything it showed. Commits
-   made between turns, your own and the ones a `git pull` brings in, are taken as
-   they are.
-2. You submit a review that approves every hunk in it. Whatever is committed by
-   then has been reviewed, except in files the review didn't show. A review limited
-   with `-- PATH`, or to one session's files, leaves the other changes under
-   review, and their commits stay in front of you after the move.
-3. HEAD moves to another branch, or to a commit that doesn't have the base commit
-   in its history (a reset or a rebase). What the move brings in isn't a change
-   to review. This also holds in the middle of a turn: if the agent switches
-   branches, the review shows its edits on top of the new branch, and leaves out
-   the differences between the two branches.
-4. Someone merges another branch in, as `git merge origin/main` does, or
-   fast-forwards to a remote-tracking branch (`git pull --ff-only`). The base
-   moves to that commit, so the review leaves out what came in from outside.
-   You won't see how a merge resolved conflicts, or commits made before it.
-5. You reset the base explicitly with `verdict reset`, or from the top bar /
-   command palette (**Reset base to HEAD**) when the base is behind `HEAD`.
+A `git reset --hard` that doesn't move `HEAD` looks the same as the agent undoing a
+change you approved, so the next review shows the approved change being taken out.
 
-The fourth case applies when the merged branch came from a fetch, or doesn't
-contain the base commit. A local branch the agent started during the review
-stays under review when it's merged.
+To forget every approval and see all of `git diff HEAD` again, run
+[`verdict reset`](cli.md#verdict-reset).
 
-When the base commit is behind `HEAD`, the top bar shows a `base <sha> (-N)`
-indicator so you can tell committed history is included in the diff (in the
-window, click it to reset the base to `HEAD`).
-
-While a review has left something unapproved, new turns keep the same base
-commit, so a change the agent committed stays in front of you until you approve
-it.
-
-An approval stays as long as the base commit still holds what it held when you
-approved. When the base commit moves and changes that file, the approval is
-dropped and the file is compared with the new base commit. If the move left the
-file just as the new commit has it, as `git reset --hard HEAD~1` does, there's
-nothing left to review. Approved versions that are already committed are dropped
-too.
-
-A `git reset --hard` that doesn't move HEAD is different. It looks the same as the
-agent undoing a change you approved, so the next review shows the approved change
-being taken out.
-
-Commits you make while a review is unfinished show up in the next reviews of the
-files they touch, because verdict can't tell your commits from the agent's.
-Approving them in a review, or approving everything once, clears them.
-
-verdict keeps the base in `.git/verdict/base.json`, and the approvals in
-`.git/verdict/approved.json`. Approved content that isn't committed lives in
-git's object database with nothing pointing at it, so `git gc` can prune it after
-two weeks. verdict then drops the approval and shows the change again.
+verdict keeps the approvals in `.git/verdict/approved.json`. Approved content
+that isn't committed lives in git's object database with nothing pointing at it,
+so `git gc` can prune it after two weeks. verdict then drops the approval and
+shows the change again.
 
 ## Feedback-only reviews
 

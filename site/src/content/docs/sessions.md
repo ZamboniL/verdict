@@ -11,7 +11,8 @@ you review hours later.
 
 ## Which files a turn changed
 
-Hook reviews are completely separate from manual `verdict` and `.git/verdict/base.json`.
+Hook reviews are completely separate from plain `verdict` reviews and their saved
+approvals in `.git/verdict/approved.json`.
 Each session keeps its own state under `~/.config/verdict/sessions/<id>/` (or
 `%APPDATA%\verdict\sessions\<id>\` on Windows):
 

@@ -52,7 +52,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/main.rs` | argument parsing, the `--help` text, dispatch to a command |
 | `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `wizard.rs` (the questions `setup` asks in a terminal), `pack.rs` (`pack`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
 | `src/git.rs` | a thin wrapper over the `git` CLI |
-| `src/base.rs` | what the working tree is compared with: the base commit (`.git/verdict/base.json`), when it moves, and the approved versions of files (`.git/verdict/approved.json`) |
+| `src/base.rs` | what a plain `verdict` compares the working tree with: `HEAD` and the approved versions of files (`.git/verdict/approved.json`) |
 | `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), recording approvals (`apply.rs`), the feedback message (`feedback.rs`) |
 | `src/review.rs` | review state shared by both interfaces: decisions, selection, folds, line mode, submitting |
 | `src/nav.rs` | code navigation shared by both interfaces: the identifiers in a line or hunk, Quick-Open's items, query and selection, the Peek popup's state and the search behind it, and how to launch the external editor |

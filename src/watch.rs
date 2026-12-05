@@ -148,7 +148,7 @@ mod tests {
         git(&dir, &["add", "a.txt"]);
         w.next = Instant::now();
         assert!(!w.changed(&Source::Worktree));
-        crate::base::tests::approve(&dir, "a.txt", false);
+        crate::base::tests::approve(&dir, "a.txt");
         w.next = Instant::now();
         assert!(w.changed(&Source::Worktree));
         std::fs::write(dir.join("a.txt"), "two\nthree\n").unwrap();

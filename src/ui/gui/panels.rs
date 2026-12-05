@@ -109,12 +109,7 @@ impl App {
                         let name = self.repo.file_name().unwrap_or_default().to_string_lossy();
                         let font = sans_medium(13.5);
                         // Leave the source pill at least a little room after the name.
-                        let pill_min = if self.r.source.read_only() || self.r.base_behind.is_some()
-                        {
-                            110.0
-                        } else {
-                            0.0
-                        };
+                        let pill_min = if self.r.source.read_only() { 80.0 } else { 0.0 };
                         let room = ui.available_width() - pill_min;
                         let fit = fit_end(&name, room, text_width(ui.painter(), font.clone()));
                         let cut = fit != name;
@@ -136,31 +131,6 @@ impl App {
                                 "{}\nFeedback only: submitting builds the message and records no approvals",
                                 self.r.source.describe()
                             ));
-                        }
-                        if let Some((short, behind)) = self.r.base_behind.clone() {
-                            let label = format!("base {short} (-{behind})");
-                            let resp = pill(
-                                ui,
-                                Some(Icon::Warning),
-                                &label,
-                                pal.amber,
-                                pal.amber_bg,
-                                pal.amber_bd,
-                            );
-                            let commits = if behind == 1 { "commit" } else { "commits" };
-                            let click = ui
-                                .interact(
-                                    resp.rect,
-                                    ui.scope_id().with("reset_base_pill"),
-                                    egui::Sense::click(),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(format!(
-                                    "Diffing against base {short} ({behind} {commits} behind HEAD)\nClick to reset base to HEAD and show only uncommitted changes"
-                                ));
-                            if click.clicked() {
-                                self.reset_base(ui.ctx());
-                            }
                         }
                         if let Some(reg) = REG.get()
                             && !reg.warnings.is_empty()

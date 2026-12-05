@@ -21,9 +21,8 @@ verdict [OPTIONS] [PATH] [-- PATH...]
 ```
 
 Reviews the changes you haven't reviewed yet in the repository that contains
-`PATH`, new files included. These are the differences between verdict's base and
-the working tree, so changes that are staged or committed but not reviewed show
-up too. On submit, approved hunks are recorded as reviewed, and everything else
+`PATH`, new files included: what `git diff HEAD` shows, minus the hunks you've
+already approved. Staged changes show up too. On submit, approved hunks are recorded as reviewed, and everything else
 goes to the agent as feedback. Your files and git's index don't change. See
 [Reviews and the base](how-it-works.md).
 
@@ -524,10 +523,9 @@ help and exits with status 1.
 verdict reset [PATH]
 ```
 
-Moves verdict's review base to `HEAD` and clears saved approvals, so only
-uncommitted working-tree changes remain under review. Useful when commits made
-outside a review (for example, your own commits or another tool's) are still
-showing up because the base is behind `HEAD`.
+Forgets the approvals that plain `verdict` reviews saved in the repository, so
+the next `verdict` shows everything `git diff HEAD` shows. It prints how many
+files had an approval. Hook sessions aren't affected.
 
 `PATH`
 : Any path inside the repository. Defaults to `.`.

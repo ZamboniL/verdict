@@ -168,8 +168,8 @@ pub fn init() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `verdict reset [PATH]`: move verdict's review base to HEAD and clear saved
-/// approvals, so only uncommitted working-tree changes remain under review.
+/// `verdict reset [PATH]`: forget the approvals a manual review saved, so the next
+/// `verdict` shows everything `git diff HEAD` shows.
 pub fn reset(path: Option<&std::path::Path>) -> ExitCode {
     let dir = path.unwrap_or(std::path::Path::new("."));
     let Some(repo) = git::toplevel(dir) else {
@@ -177,13 +177,12 @@ pub fn reset(path: Option<&std::path::Path>) -> ExitCode {
         return ExitCode::FAILURE;
     };
     match crate::base::reset(&repo) {
-        Ok(commit) if commit.is_empty() => {
-            println!("verdict: base reset (no commits yet)");
+        Ok(0) => {
+            println!("verdict: no saved approvals");
             ExitCode::SUCCESS
         }
-        Ok(commit) => {
-            let short = &commit[..commit.len().min(7)];
-            println!("verdict: base reset to {short} (HEAD)");
+        Ok(n) => {
+            println!("verdict: forgot saved approvals for {n} file(s)");
             ExitCode::SUCCESS
         }
         Err(e) => {

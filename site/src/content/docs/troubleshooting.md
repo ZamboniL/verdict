@@ -26,9 +26,8 @@ Go through these in order:
 ## The review is empty, or a change is missing
 
 - A plain `verdict` only shows changes you haven't reviewed. A change you
-  approved stays out until it changes again. Commits made before the current
-  turn started count as reviewed when the last review approved everything.
-  `verdict --staged` reviews everything staged, and `verdict HEAD~3..` reviews
+  approved stays out until it changes again, and committed changes aren't
+  shown, since the review compares with `HEAD`. `verdict --staged` reviews everything staged, and `verdict HEAD~3..` reviews
   recent commits. See [Reviews and the base](how-it-works.md).
 - After a Claude Code session, `verdict` only shows the files that session
   changed. `verdict --no-session` shows every change.

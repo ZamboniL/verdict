@@ -63,8 +63,8 @@ pub(crate) fn versions(f: &FileDiff) -> Vec<Pending> {
 }
 
 /// Record every approved hunk in `files`. Approved hunks then leave the review
-/// until their code changes again; everything else stays in it. When every hunk
-/// is approved, the base moves to HEAD.
+/// until their code changes again or a commit changes the file; everything else
+/// stays in it.
 pub fn apply(repo: &Path, files: &[FileDiff]) -> git::Result<()> {
     let pending: Vec<Pending> = files.iter().flat_map(versions).collect();
     // One git process writes every blob: approving thousands of files would
@@ -81,13 +81,7 @@ pub fn apply(repo: &Path, files: &[FileDiff]) -> git::Result<()> {
             (path, v)
         })
         .collect();
-    let everything = files.iter().all(|f| f.all(Decision::Approve));
-    let shown = files
-        .iter()
-        .flat_map(|f| std::iter::once(&f.path).chain(&f.old_path))
-        .cloned()
-        .collect();
-    crate::base::record(repo, all, everything, &shown)
+    crate::base::record(repo, all)
 }
 
 #[cfg(test)]
@@ -147,13 +141,11 @@ mod tests {
     }
 
     #[test]
-    fn staged_and_committed_changes_stay_under_review() {
+    fn staged_changes_stay_under_review_and_committed_ones_leave() {
         let dir = testutil::repo("apply-staged");
         std::fs::write(dir.join("t.txt"), OLD).unwrap();
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-qm", "init"]);
-        // Verdict's base is set before the agent works (the prompt hook).
-        crate::base::start_turn(&dir);
         // The agent edits, stages everything and adds a file, then commits part.
         std::fs::write(dir.join("t.txt"), NEW).unwrap();
         std::fs::write(dir.join("new.txt"), "fresh\n").unwrap();
@@ -162,9 +154,8 @@ mod tests {
 
         let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
         let names: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(names, ["new.txt", "t.txt"]);
-        files[0].hunks[0].decision = Decision::Approve; // committed already
-        files[1].hunks[0].decision = Decision::Approve; // staged
+        assert_eq!(names, ["t.txt"]);
+        files[0].hunks[0].decision = Decision::Approve; // staged
         apply(&dir, &files).unwrap();
         let left = load(&dir, &git::Source::Worktree, None).unwrap();
         assert_eq!(left.len(), 1);

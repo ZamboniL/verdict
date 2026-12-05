@@ -80,33 +80,6 @@ pub(crate) fn reload(
     Ok(Some((hl_jobs(&r.files), msg)))
 }
 
-/// Reset verdict's review base to HEAD, clear saved approvals, and reload the
-/// review so only uncommitted working-tree changes remain.
-pub(crate) fn reset_base(
-    repo: &Path,
-    r: &mut Review,
-    drafts: &mut Drafts,
-) -> Result<Option<(Vec<HlJob>, String)>, String> {
-    if r.source != crate::git::Source::Worktree {
-        return Err(format!(
-            "resetting the base only applies to working-tree reviews ({})",
-            r.source.describe()
-        ));
-    }
-    crate::base::reset(repo).map_err(|e| e.to_string())?;
-    if let Some(w) = r.watch.as_mut() {
-        w.only = None;
-    }
-    let res = reload(repo, r, drafts, true)?;
-    Ok(res.map(|(jobs, _)| {
-        let msg = match r.files.len() {
-            0 => "base reset to HEAD: no uncommitted changes left".to_owned(),
-            n => format!("base reset to HEAD: {n} file(s) remaining"),
-        };
-        (jobs, msg)
-    }))
-}
-
 /// How the review was started, which decides where its feedback goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {

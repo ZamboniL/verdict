@@ -274,12 +274,6 @@ impl App {
         self.apply_reload(res)
     }
 
-    /// Reset verdict's review base to HEAD and reload the diff.
-    fn reset_base(&mut self) -> bool {
-        let res = crate::ui::reset_base(&self.repo, &mut self.r, &mut self.drafts);
-        self.apply_reload(res)
-    }
-
     fn apply_reload(
         &mut self,
         res: Result<Option<(Vec<crate::ui::HlJob>, String)>, String>,
