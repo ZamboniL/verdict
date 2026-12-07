@@ -20,10 +20,33 @@ A pack is one TOML file. verdict has packs built in, and a
 |---|---|
 | `claude` | Claude Code. It's the default when nothing names a pack. |
 | `antigravity` | Google Antigravity |
+| `codex` | OpenAI's Codex CLI |
 
 `verdict setup --hooks --agent NAME` connects an agent through its pack, and the
 hooks it installs run `verdict hook --agent NAME`. See
 [`verdict setup`](cli.md#verdict-setup).
+
+### Codex
+
+`verdict setup --hooks --agent codex` writes the hooks to `~/.codex/hooks.json`
+and the skill to `~/.agents/skills/verdict/SKILL.md`, where Codex reads them. With
+`--project`, they go in the repository's `.codex/hooks.json` and
+`.agents/skills/`, and Codex only runs project hooks in a project you trust.
+Codex doesn't run a hook it hasn't seen before until you trust it, so open Codex
+after setup, run `/hooks`, and trust verdict's hooks. If you set `CODEX_HOME`,
+setup still writes to `~/.codex`, so copy `hooks.json` there yourself.
+
+Codex edits files with `apply_patch`, which can change several files at once.
+verdict handles it like a shell command: it snapshots the repositories the session
+works in before the patch, and diffs them after it. Codex's transcript isn't a
+stable format, so verdict doesn't read it, and the review has no
+[Turn overview](turn.md).
+
+Codex's `workspace-write` sandbox makes `.git` read-only. Inside it,
+`verdict note` can't save notes, and the `verdict hook --commit` command a review
+asks for can't commit. With approvals set to `on-request`, Codex can ask you to
+run the command outside the sandbox. `codex exec` rejects every approval request,
+so there the command fails, and Codex says so in its reply.
 
 ## Add an agent pack
 

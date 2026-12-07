@@ -50,7 +50,7 @@ when it isn't the `verdict` on your `PATH`.
 | Path | What it does |
 |---|---|
 | `src/main.rs` | argument parsing, the `--help` text, dispatch to a command |
-| `src/agents/` | the agent packs, one TOML file per agent (`claude.toml`, `antigravity.toml`): hook input pointers, event and tool mappings, reply templates, session resume, setup layout, and transcript reader. `mod.rs` reads them, and each must be listed in its `BUILTIN`. The format is in [agent-packs.md](site/src/content/docs/agent-packs.md). |
+| `src/agents/` | the agent packs, one TOML file per agent (`claude.toml`, `antigravity.toml`, `codex.toml`): hook input pointers, event and tool mappings, reply templates, session resume, setup layout, and transcript reader. `mod.rs` reads them, and each must be listed in its `BUILTIN`. The format is in [agent-packs.md](site/src/content/docs/agent-packs.md). |
 | `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the agent hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `wizard.rs` (the questions `setup` asks in a terminal), `pack.rs` (`pack`), `agent.rs` (`agent`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
 | `src/git.rs` | a thin wrapper over the `git` CLI |
 | `src/base.rs` | what a plain `verdict` compares the working tree with: `HEAD` and the approved versions of files (`.git/verdict/approved.json`) |

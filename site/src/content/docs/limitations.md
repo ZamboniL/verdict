@@ -62,6 +62,11 @@ the review.
 
 ## Agents
 
-The Claude Code hooks are verdict's only agent integration. With other agents, you
-run verdict and pass the feedback on yourself. See [Other coding
+verdict connects to Claude Code, Antigravity and Codex through their hooks, and to
+other agents through [agent packs](agent-packs.md) you add in a plugin, as long as
+the agent has hooks that can block it from stopping. With an agent that has no
+hooks, you run verdict and pass the feedback on yourself. See [Other coding
 agents](other-tools.md#other-coding-agents).
+
+Under Codex, the sandbox keeps `verdict note` and the review's commit command from
+writing to `.git`. See [Codex](agent-packs.md#codex).

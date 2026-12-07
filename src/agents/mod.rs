@@ -34,6 +34,7 @@ const VERSION: u32 = 1;
 const BUILTIN: &[(&str, &str)] = &[
     ("claude", include_str!("claude.toml")),
     ("antigravity", include_str!("antigravity.toml")),
+    ("codex", include_str!("codex.toml")),
 ];
 
 /// The agent verdict talks to when nothing says otherwise.
@@ -844,14 +845,16 @@ mod tests {
             .iter()
             .map(|a| (a.name.as_str(), a.display.as_str()))
             .collect();
+        // The plugins' first, then the built-in ones they don't replace.
         assert_eq!(
-            names,
+            names[..3],
             [
                 ("claude", "Mine"),
                 ("extra", "Claude Code"),
                 ("antigravity", "Antigravity")
             ]
         );
+        assert_eq!(names.len(), BUILTIN.len() + 1);
     }
 
     #[test]

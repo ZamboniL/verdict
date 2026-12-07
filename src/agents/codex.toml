@@ -1,0 +1,83 @@
+# OpenAI Codex CLI: how verdict talks to it. The format is described in mod.rs.
+version = 1
+name = "codex"
+display = "Codex"
+# Codex sets CODEX_THREAD_ID for the commands it runs, so `verdict note` inside it
+# signs notes as "Codex".
+author = { env = "CODEX_THREAD_ID", name = "Codex" }
+# Codex's rollout transcript isn't a stable format, so verdict doesn't read it:
+# the review takes the agent's last reply from the Stop hook's input.
+transcript = "none"
+
+# Codex sends the same snake_case fields as Claude Code.
+[input]
+event = "/hook_event_name"
+session = "/session_id"
+cwd = "/cwd"
+transcript = "/transcript_path"
+prompt = "/prompt"
+tool = "/tool_name"
+command = "/tool_input/command"
+last_message = "/last_assistant_message"
+
+# Codex's event name -> what verdict does. Subagent, compaction and model events
+# aren't mapped, so verdict ignores them.
+[events]
+UserPromptSubmit = "prompt"
+PreToolUse = "pre_tool"
+PostToolUse = "post_tool"
+Stop = "stop"
+SessionEnd = "end"
+
+# Codex reports its shell tools as `Bash`. `apply_patch` can write several files,
+# and its input is the patch text in `command`, so it's handled like a shell
+# command: verdict snapshots the session's repositories before it and diffs them
+# after it.
+[tools]
+shell = ["Bash", "apply_patch"]
+
+[reply]
+# Plain stdout on UserPromptSubmit is added to the turn as context.
+context = "{message}"
+# On Stop, the reason becomes the prompt Codex continues with.
+block = { decision = "block", reason = "{message}" }
+# Stop needs JSON on stdout when the hook exits 0; empty output is an error.
+allow_stop = {}
+
+# Resume an ended session with the feedback as its next prompt.
+[resume]
+command = ["codex", "resume", "{session}", "{message}"]
+
+# Codex reads hooks.json from ~/.codex (or $CODEX_HOME) and from a trusted
+# project's .codex/, and skills from ~/.agents/skills and the repository's
+# .agents/skills. Codex has no allow-list for commands, so there's no commit
+# permission to install.
+[install]
+layout = "matcher_groups"
+user_dir = "~/.codex"
+project_dir = ".codex"
+settings = "hooks.json"
+other_settings = ["config.toml"]
+skill = "../.agents/skills/verdict/SKILL.md"
+
+[[install.hooks]]
+event = "UserPromptSubmit"
+timeout = 30
+
+[[install.hooks]]
+event = "PreToolUse"
+matcher = "^(Bash|apply_patch)$"
+timeout = 30
+
+[[install.hooks]]
+event = "PostToolUse"
+matcher = "^(Bash|apply_patch)$"
+timeout = 30
+
+[[install.hooks]]
+event = "Stop"
+timeout = 86400
+
+[[install.hooks]]
+event = "SessionEnd"
+timeout = 3

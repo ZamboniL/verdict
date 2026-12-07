@@ -5,8 +5,9 @@ slug: docs/other-tools
 
 ## Other coding agents
 
-The hooks and the skill that `verdict setup` installs are for Claude Code, and
-they're the only agent integration verdict has. With any other agent, run
+`verdict setup` connects Claude Code, Antigravity and Codex through their hooks,
+and a [plugin](plugins.md) can add an [agent pack](agent-packs.md) for another
+agent with hooks. With any other agent, run
 `verdict` yourself when the agent stops. The review works the same way, and the
 feedback is printed and saved in `.git/verdict-feedback.md`, ready to paste into
 the agent's chat. If the agent can run shell commands, it can also leave

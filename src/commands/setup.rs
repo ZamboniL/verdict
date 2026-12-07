@@ -29,7 +29,7 @@ with verdict's hooks is older than this version's setup, verdict asks whether
 to update it, once per version (VERDICT_NO_SETUP_CHECK=1 turns this off)."
 )]
 pub struct SetupArgs {
-    /// Agent pack to connect (default: claude; e.g. claude, antigravity)
+    /// Agent pack to connect (default: claude; e.g. claude, antigravity, codex)
     #[arg(long, value_name = "AGENT")]
     pub agent: Option<String>,
     /// Skip the questions: add only the hooks and the skill
@@ -61,7 +61,7 @@ pub struct SkillArgs {
 pub enum SkillCommand {
     /// Print where `verdict setup` installs the skill
     Path {
-        /// Agent pack (default: claude; e.g. claude, antigravity)
+        /// Agent pack (default: claude; e.g. claude, antigravity, codex)
         #[arg(long, value_name = "AGENT")]
         agent: Option<String>,
         /// Use this repo's agent dir instead of the user's
@@ -812,7 +812,20 @@ pub fn offer_in_terminal() {
 }
 
 fn skill_path(agent: &Agent, dir: &Path) -> Option<PathBuf> {
-    agent.install.skill.as_deref().map(|s| dir.join(s))
+    let skill = agent.install.skill.as_deref()?;
+    // `..` steps out of the agent's directory (Codex reads skills from the
+    // `.agents/` next to its `.codex/`): resolve it here, so the path shown is plain.
+    let mut path = dir.to_path_buf();
+    for part in Path::new(skill).components() {
+        match part {
+            std::path::Component::ParentDir => {
+                path.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => path.push(other),
+        }
+    }
+    Some(path)
 }
 
 /// `verdict skill ...`.
@@ -849,6 +862,19 @@ mod tests {
 
     fn claude() -> &'static Agent {
         agents::default()
+    }
+
+    #[test]
+    fn skill_paths_resolve_parent_dirs() {
+        let codex = agents::get("codex").unwrap();
+        assert_eq!(
+            skill_path(codex, Path::new("/h/.codex")).unwrap(),
+            Path::new("/h/.agents/skills/verdict/SKILL.md")
+        );
+        assert_eq!(
+            skill_path(claude(), Path::new("/h/.claude")).unwrap(),
+            Path::new("/h/.claude/skills/verdict/SKILL.md")
+        );
     }
 
     #[test]

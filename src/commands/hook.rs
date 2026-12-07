@@ -15,7 +15,7 @@ use std::process::ExitCode;
 /// runs `verdict hook --commit` when a review asks it to commit.
 #[derive(clap::Args, Debug, Default)]
 pub struct HookArgs {
-    /// Agent pack to speak (default: claude; e.g. claude, antigravity)
+    /// Agent pack to speak (default: claude; e.g. claude, antigravity, codex)
     #[arg(long, value_name = "AGENT", conflicts_with = "commit")]
     pub agent: Option<String>,
     /// Commit the files SESSION changed, once a review of it asked for a commit

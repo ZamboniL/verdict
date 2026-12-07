@@ -360,7 +360,7 @@ saved as `settings.json.bak-verdict`. See [Set up Claude Code](claude-code.md).
 
 `--agent AGENT`
 : Which [agent pack](agent-packs.md) to connect (default: `claude`; built-in: `claude`,
-  `antigravity`, plus any agent packs from [plugins](plugins.md)). Implies
+  `antigravity`, `codex`, plus any agent packs from [plugins](plugins.md)). Implies
   `--hooks`.
 
 `--hooks`
