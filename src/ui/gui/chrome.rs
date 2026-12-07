@@ -53,8 +53,118 @@ impl Frame {
     }
 }
 
+/// Whether the window fills the screen: maximized, or standing in for it on WSLg.
 fn maximized(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+    ctx.input(|i| i.viewport().maximized.unwrap_or(false)) || wslg(ctx).restore.is_some()
+}
+
+/// Maximize or restore the window.
+fn set_maximized(ctx: &egui::Context, on: bool) {
+    let mut w = wslg(ctx);
+    if !on && let Some(r) = w.restore.take() {
+        place(ctx, r);
+        ctx.data_mut(|d| d.insert_temp(wslg_id(), w));
+        return;
+    }
+    ctx.send_viewport_cmd(ViewportCommand::Maximized(on));
+}
+
+/// WSLg shows a maximized X11 window without its own frame (verdict's) shifted by
+/// the 32px margin of the frame WSLg's window manager puts around it, so its right
+/// and bottom edges, with the close button, end up off the screen. A normal window
+/// of the same size in the same place shows correctly. So on WSLg, once the
+/// window manager maximizes the window, verdict notes where it put it, restores it
+/// and moves the normal window there; restoring goes back to the size it had.
+///
+/// The window manager's changes arrive over several frames, the position after
+/// the size, so each step waits until the window's place stops changing.
+#[derive(Clone, Copy, Default)]
+struct Wslg {
+    /// Where the window was before it filled the screen, while it does.
+    restore: Option<Rect>,
+    /// Where the window manager maximized it.
+    target: Option<Rect>,
+    /// The window's place on the last frame, to tell when it has settled.
+    last: Option<Rect>,
+    /// The window's place the last time it was a normal window.
+    normal: Option<Rect>,
+    stage: Stage,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Stage {
+    #[default]
+    Idle,
+    /// Maximized: waiting for its place to settle.
+    Maximized,
+    /// Asked the window manager to restore it.
+    Restoring,
+    /// Moved to `target`, this many times so far.
+    Placing(u8),
+}
+
+/// Times to move the window before giving up on it landing on `target`.
+const PLACE_TRIES: u8 = 5;
+
+fn wslg_id() -> egui::Id {
+    egui::Id::unique("verdict wslg maximize")
+}
+
+fn wslg(ctx: &egui::Context) -> Wslg {
+    ctx.data(|d| d.get_temp(wslg_id())).unwrap_or_default()
+}
+
+/// Turns the window manager's maximize into a normal window of the same size, on
+/// WSLg. Call it every frame there. See [`Wslg`].
+pub(super) fn wslg_maximize(ctx: &egui::Context) {
+    let (max, inner) = ctx.input(|i| (i.viewport().maximized, i.viewport().inner_rect));
+    let (Some(max), Some(inner)) = (max, inner) else {
+        return;
+    };
+    let mut w = wslg(ctx);
+    let settled = w.last == Some(inner);
+    w.last = Some(inner);
+    match w.stage {
+        Stage::Idle if max => w.stage = Stage::Maximized,
+        Stage::Idle => {
+            if w.restore.is_none() {
+                w.normal = Some(inner);
+            }
+        }
+        Stage::Maximized if settled => {
+            w.target = Some(inner);
+            w.restore = w.normal.or(Some(inner));
+            w.stage = Stage::Restoring;
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
+        Stage::Restoring if !max && settled => {
+            if let Some(t) = w.target {
+                place(ctx, t);
+            }
+            w.stage = Stage::Placing(1);
+        }
+        Stage::Placing(n) if settled => {
+            if Some(inner) == w.target || n >= PLACE_TRIES {
+                w.stage = Stage::Idle;
+            } else if let Some(t) = w.target {
+                place(ctx, t);
+                w.stage = Stage::Placing(n + 1);
+            }
+        }
+        _ => {}
+    }
+    if w.stage != Stage::Idle {
+        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+    }
+    ctx.data_mut(|d| d.insert_temp(wslg_id(), w));
+}
+
+/// Move and size the window so its inside covers `r`. WSLg's window manager
+/// reports a frame around the window that it doesn't draw, and moves the window
+/// itself to the position asked for, so `r`'s corner goes in unchanged.
+fn place(ctx: &egui::Context, r: Rect) {
+    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(r.min));
+    ctx.send_viewport_cmd(ViewportCommand::InnerSize(r.size()));
 }
 
 /// Makes `rect`'s empty space move the window, and double-clicking it maximize.
@@ -63,8 +173,13 @@ pub(super) fn drag_area(ui: &mut egui::Ui, rect: Rect) {
     let r = ui.interact(rect, ui.scope_id().with("drag"), Sense::click_and_drag());
     if r.double_clicked() {
         let max = maximized(ui.ctx());
-        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max));
+        set_maximized(ui.ctx(), !max);
     } else if r.drag_started() {
+        // Dragged away, a window standing in for a maximized one is a normal one.
+        let mut w = wslg(ui.ctx());
+        if w.restore.take().is_some() {
+            ui.ctx().data_mut(|d| d.insert_temp(wslg_id(), w));
+        }
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }
 }
@@ -79,7 +194,7 @@ pub(super) fn window_buttons(ui: &mut egui::Ui, pal: &Palette) {
     }
     let tip = if max { "Restore" } else { "Maximize" };
     if window_button(ui, Icon::Maximize(max), tip, pal).clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+        set_maximized(&ctx, !max);
     }
     if window_button(ui, Icon::Minimize, "Minimize", pal).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));

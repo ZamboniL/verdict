@@ -72,7 +72,7 @@ impl App {
         }
         if let State::Agent(scroll) = &mut self.state {
             let sections = brief::sections(&self.r);
-            turn_box(f, area, &sections, scroll);
+            turn_box(f, area, &brief::glance(&self.r), &sections, scroll);
         }
         if let State::QuickOpen(qo) = &self.state {
             quick_open_box(f, area, qo);
@@ -657,7 +657,13 @@ fn truncate_left(s: &str, room: usize) -> String {
 }
 
 /// The turn summary in a scrollable box over the review.
-fn turn_box(f: &mut Frame, area: Rect, sections: &[brief::Section], scroll: &mut u16) {
+fn turn_box(
+    f: &mut Frame,
+    area: Rect,
+    glance: &[(brief::Tone, String)],
+    sections: &[brief::Section],
+    scroll: &mut u16,
+) {
     let w = (area.width * 9 / 10).clamp(20.min(area.width), 110);
     let h = area.height.saturating_sub(4).max(3).min(area.height);
     let rect = Rect {
@@ -667,6 +673,18 @@ fn turn_box(f: &mut Frame, area: Rect, sections: &[brief::Section], scroll: &mut
         height: h,
     };
     let mut lines: Vec<Line> = Vec::new();
+    // The state of the turn first, worst first.
+    if !glance.is_empty() && !sections.is_empty() {
+        let mut spans = Vec::new();
+        for (i, (tone, text)) in glance.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" · ", fg(pal::DIM)));
+            }
+            spans.push(Span::styled(text.clone(), fg(tone_color(*tone))));
+        }
+        lines.push(Line::from(spans));
+        lines.push(Line::from(""));
+    }
     for (i, s) in sections.iter().enumerate() {
         if i > 0 {
             lines.push(Line::from(""));
@@ -675,13 +693,24 @@ fn turn_box(f: &mut Frame, area: Rect, sections: &[brief::Section], scroll: &mut
             s.title,
             Style::new().fg(pal::ACCENT).add_modifier(Modifier::BOLD),
         )));
-        for (tone, l) in &s.lines {
-            let text = if *tone == brief::Tone::Code {
-                format!("  {l}")
-            } else {
-                l.clone()
-            };
-            lines.push(Line::from(Span::styled(text, fg(tone_color(*tone)))));
+        for l in s.text.iter().flat_map(|t| t.lines()) {
+            lines.push(Line::from(Span::styled(l.to_owned(), fg(pal::TEXT))));
+        }
+        for l in &s.lines {
+            let mut spans = vec![Span::styled(l.text.clone(), fg(tone_color(l.tone)))];
+            if let Some(m) = &l.meta {
+                spans.push(Span::styled(format!("  {m}"), fg(pal::DIM)));
+            }
+            lines.push(Line::from(spans));
+            // A failure's output, as much as fits a glance.
+            if l.open
+                && let Some(d) = &l.detail
+            {
+                let tail: Vec<_> = d.lines().rev().take(12).collect();
+                for o in tail.into_iter().rev() {
+                    lines.push(Line::from(Span::styled(format!("  {o}"), fg(pal::DIM))));
+                }
+            }
         }
     }
     if lines.is_empty() {

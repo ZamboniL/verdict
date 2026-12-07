@@ -1185,141 +1185,277 @@ impl App {
         });
     }
 
-    /// Spacious centered Turn overview tab (Atelier-inspired reading page).
+    /// The Turn tab: the turn's state at a glance, then what was asked, what the
+    /// agent did and said, and the files, each line leading into the review.
     pub(super) fn turn_view(&mut self, ui: &mut egui::Ui, sections: &[Section], pal: &Palette) {
-        let c = self.r.counts();
-        let stats = self.r.line_stats();
-        let headline = brief::headline(&self.r);
-
+        let glance = brief::glance(&self.r);
+        let mut clicked = None;
         egui::ScrollArea::vertical()
             .id_salt("turn_tab_scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
                 let avail = ui.available_width();
-                let content_w = (avail - 64.0).clamp(320.0, 760.0);
-                let side_pad = ((avail - content_w) / 2.0).max(16.0);
+                // Beside the reading column, a narrow one for the files, when it fits.
+                let wide = avail >= TURN_WIDE && sections.iter().any(|s| s.aside);
+                let main_w = if wide {
+                    (avail - 64.0 - TURN_ASIDE - TURN_GAP).min(760.0)
+                } else {
+                    (avail - 64.0).clamp(320.0, 760.0)
+                };
+                let total = main_w + if wide { TURN_GAP + TURN_ASIDE } else { 0.0 };
+                let side_pad = ((avail - total) / 2.0).max(16.0);
 
-                ui.add_space(32.0);
+                ui.add_space(28.0);
                 ui.horizontal(|ui| {
                     ui.add_space(side_pad);
                     ui.allocate_ui_with_layout(
-                        vec2(content_w, 0.0),
+                        vec2(total, 0.0),
                         egui::Layout::top_down(Align::Min),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-
-                            // Page header
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 3.0;
-                                    ui.label(
-                                        RichText::new("Turn overview")
-                                            .font(sans_semibold(17.0))
-                                            .color(pal.text),
-                                    );
-                                    let mut meta = format!(
-                                        "{} file{} changed (+{} −{}) · {}/{} decided",
-                                        self.r.files.len(),
-                                        if self.r.files.len() == 1 { "" } else { "s" },
-                                        stats.added,
-                                        stats.removed,
-                                        c.total - c.pending,
-                                        c.total
-                                    );
-                                    if let Some(s) = &self.r.session {
-                                        let short: String = s.chars().take(8).collect();
-                                        meta = format!("session {short} · {meta}");
+                            self.turn_header(ui, &glance, total, pal);
+                            if wide {
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    for (w, aside) in [(main_w, false), (TURN_ASIDE, true)] {
+                                        if aside {
+                                            ui.add_space(TURN_GAP);
+                                        }
+                                        ui.allocate_ui_with_layout(
+                                            vec2(w, 0.0),
+                                            egui::Layout::top_down(Align::Min),
+                                            |ui| {
+                                                ui.set_width(w);
+                                                let col = sections
+                                                    .iter()
+                                                    .enumerate()
+                                                    .filter(|(_, s)| s.aside == aside);
+                                                for (n, (si, s)) in col.enumerate() {
+                                                    if n > 0 {
+                                                        ui.add_space(24.0);
+                                                    }
+                                                    if let Some(t) = turn_section(ui, si, s, w, pal)
+                                                    {
+                                                        clicked = Some(t);
+                                                    }
+                                                }
+                                            },
+                                        );
                                     }
-                                    ui.label(
-                                        RichText::new(meta).font(mono_light(11.5)).color(pal.faint),
-                                    );
                                 });
-                                if let Some((tone, text)) = &headline {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(Align::Center),
-                                        |ui| {
-                                            let (fg, bg, bd) = pal.tone_pill(*tone);
-                                            pill(ui, None, text, fg, bg, bd);
-                                        },
-                                    );
+                            } else {
+                                for (si, s) in sections.iter().enumerate() {
+                                    if si > 0 {
+                                        ui.add_space(24.0);
+                                    }
+                                    if let Some(t) = turn_section(ui, si, s, main_w, pal) {
+                                        clicked = Some(t);
+                                    }
                                 }
-                            });
-
-                            ui.add_space(16.0);
-                            let y = ui.cursor().top();
-                            ui.painter().hline(
-                                ui.max_rect().x_range(),
-                                y,
-                                Stroke::new(1.0, pal.border),
-                            );
-                            ui.add_space(24.0);
-
-                            for (idx, s) in sections.iter().enumerate() {
-                                if idx > 0 {
-                                    ui.add_space(24.0);
-                                }
-                                ui.label(
-                                    RichText::new(s.title)
-                                        .font(sans_semibold(11.5))
-                                        .color(pal.muted),
-                                );
-                                ui.add_space(8.0);
-                                egui::Frame::new()
-                                    .fill(pal.surface)
-                                    .stroke(Stroke::new(1.0, pal.border))
-                                    .corner_radius(8)
-                                    .inner_margin(egui::Margin::symmetric(18, 14))
-                                    .show(ui, |ui| {
-                                        ui.set_width(content_w - 36.0);
-                                        ui.spacing_mut().item_spacing.y = 5.0;
-                                        render_section_lines(ui, &s.lines, pal);
-                                    });
                             }
                             ui.add_space(48.0);
                         },
                     );
                 });
             });
+        if let Some(t) = clicked {
+            self.tab = Tab::Review;
+            match t {
+                brief::Target::File(fi) => self.r.select_file(fi),
+                brief::Target::Hunk(fi, hi) => self.r.select_hunk(fi, hi),
+            }
+        }
+    }
+
+    /// The title, the session, and the turn's state as a row of pills.
+    fn turn_header(&self, ui: &mut egui::Ui, glance: &[(Tone, String)], width: f32, pal: &Palette) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Turn overview")
+                    .font(sans_semibold(17.0))
+                    .color(pal.text),
+            );
+            if let Some(s) = &self.r.session {
+                let short: String = s.chars().take(8).collect();
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("session {short}"))
+                        .font(mono_light(11.5))
+                        .color(pal.faint),
+                );
+            }
+        });
+        if !glance.is_empty() {
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(
+                vec2(width, 0.0),
+                egui::Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for (tone, text) in glance {
+                        let (fg, bg, bd) = pal.tone_pill(*tone);
+                        pill(ui, None, text, fg, bg, bd);
+                    }
+                },
+            );
+        }
+        ui.add_space(16.0);
+        let y = ui.cursor().top();
+        ui.painter()
+            .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.border));
+        ui.add_space(24.0);
     }
 }
 
-/// Group consecutive `Tone::Code` lines into a recessed monospace block; render
-/// prose/status lines with clean spacing.
-fn render_section_lines(ui: &mut egui::Ui, lines: &[(Tone, String)], pal: &Palette) {
-    let mut i = 0;
-    while i < lines.len() {
-        if lines[i].0 == Tone::Code {
-            let start = i;
-            while i < lines.len() && lines[i].0 == Tone::Code {
-                i += 1;
+/// Window width from which the Turn tab puts its files beside the rest.
+const TURN_WIDE: f32 = 1120.0;
+/// Width of that side column, and the gap before it.
+const TURN_ASIDE: f32 = 330.0;
+const TURN_GAP: f32 = 28.0;
+
+/// One section of the Turn tab as a titled card. Returns where a clicked line leads.
+fn turn_section(
+    ui: &mut egui::Ui,
+    si: usize,
+    s: &Section,
+    width: f32,
+    pal: &Palette,
+) -> Option<brief::Target> {
+    let mut clicked = None;
+    ui.label(
+        RichText::new(s.title)
+            .font(sans_semibold(11.5))
+            .color(pal.muted),
+    );
+    ui.add_space(8.0);
+    egui::Frame::new()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(18, 14))
+        .show(ui, |ui| {
+            ui.set_width(width - 36.0);
+            ui.spacing_mut().item_spacing.y = 5.0;
+            if let Some(t) = &s.text {
+                super::markdown::show(ui, t, pal);
+                if !s.lines.is_empty() {
+                    ui.add_space(8.0);
+                }
             }
-            egui::Frame::new()
-                .fill(pal.canvas)
-                .stroke(Stroke::new(1.0, pal.border_soft))
-                .corner_radius(6)
-                .inner_margin(egui::Margin::symmetric(12, 10))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    for (_, l) in &lines[start..i] {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(l)
-                                    .font(FontId::monospace(11.5))
-                                    .color(pal.muted),
-                            )
-                            .wrap()
-                            .selectable(true),
-                        );
-                    }
-                });
-        } else {
-            let (tone, l) = &lines[i];
-            let t = RichText::new(l).size(13.0).color(pal.tone_color(*tone));
-            ui.add(egui::Label::new(t).wrap().selectable(true));
-            i += 1;
-        }
+            // Background lines stay hidden until the reader asks for them.
+            let id = ui.make_persistent_id(("turn_all", si));
+            let all = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+            let hidden = s.lines.iter().filter(|l| l.minor).count();
+            for (li, l) in s.lines.iter().enumerate() {
+                if l.minor && !all {
+                    continue;
+                }
+                if let Some(t) = turn_line(ui, (si, li), l, pal) {
+                    clicked = Some(t);
+                }
+            }
+            if hidden > 0 {
+                ui.add_space(4.0);
+                let label = if all {
+                    "Show less".to_owned()
+                } else {
+                    format!("Show everything ({hidden} more)")
+                };
+                if text_link(ui, &label, pal.muted, pal.text).clicked() {
+                    ui.data_mut(|d| d.insert_temp(id, !all));
+                }
+            }
+        });
+    clicked
+}
+
+/// One line: a link into the review, a command whose output opens under it, or
+/// plain text.
+fn turn_line(
+    ui: &mut egui::Ui,
+    key: (usize, usize),
+    l: &brief::Line,
+    pal: &Palette,
+) -> Option<brief::Target> {
+    let id = ui.make_persistent_id(("turn_line", key));
+    let open = l.detail.is_some() && ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(l.open);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = ui.available_width();
+    let mark = |job: &mut LayoutJob, s: &str, c: Color32| {
+        job.append(s, 0.0, TextFormat::simple(FontId::proportional(11.0), c));
+    };
+    if l.detail.is_some() {
+        // Room for the arrow painted below.
+        job.append(
+            "",
+            14.0,
+            TextFormat::simple(FontId::proportional(13.0), pal.faint),
+        );
     }
+    job.append(
+        &l.text,
+        0.0,
+        TextFormat::simple(FontId::proportional(13.0), pal.tone_color(l.tone)),
+    );
+    if let Some(m) = &l.meta {
+        job.append(
+            m,
+            10.0,
+            TextFormat::simple(FontId::proportional(11.5), pal.faint),
+        );
+    }
+    if l.target.is_some() {
+        mark(&mut job, "  →", pal.faint);
+    }
+    let label = egui::Label::new(job).wrap();
+    let r = if l.target.is_some() || l.detail.is_some() {
+        ui.add(label.sense(Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        ui.add(label.selectable(true))
+    };
+    if r.hovered() && (l.target.is_some() || l.detail.is_some()) {
+        ui.painter().hline(
+            r.rect.x_range(),
+            r.rect.bottom(),
+            Stroke::new(1.0, pal.border),
+        );
+    }
+    if let Some(d) = &l.detail {
+        let c = pos2(r.rect.left() + 4.0, r.rect.top() + 8.5);
+        let pts = if open {
+            vec![
+                c + vec2(-3.5, -2.0),
+                c + vec2(3.5, -2.0),
+                c + vec2(0.0, 2.5),
+            ]
+        } else {
+            vec![
+                c + vec2(-2.0, -3.5),
+                c + vec2(2.5, 0.0),
+                c + vec2(-2.0, 3.5),
+            ]
+        };
+        let col = if r.hovered() { pal.muted } else { pal.faint };
+        ui.painter()
+            .add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+        if r.clicked() {
+            ui.data_mut(|m| m.insert_temp(id, !open));
+        }
+        if open {
+            let lines: Vec<&str> = d.lines().collect();
+            ui.add_space(2.0);
+            super::markdown::code_block(ui, &lines, pal);
+            ui.horizontal(|ui| {
+                if text_link(ui, "Copy output", pal.muted, pal.text).clicked() {
+                    ui.ctx().copy_text(d.clone());
+                }
+            });
+            ui.add_space(4.0);
+        }
+        return None;
+    }
+    r.clicked().then_some(l.target).flatten()
 }
 
 /// One half of the centered `Review | Turn` segmented tab switcher.

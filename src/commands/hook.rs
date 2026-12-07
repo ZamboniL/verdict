@@ -292,6 +292,20 @@ pub fn commit(session: &str, message: &str) -> ExitCode {
     }
 }
 
+/// The paths git can commit: those on disk, and deleted ones git knows. A file
+/// the session made and deleted again is neither, and naming it fails `git add`.
+fn known_paths<'a>(repo: &Path, paths: &'a [String]) -> Result<Vec<&'a str>, String> {
+    let mut ls = vec!["ls-files", "-z", "--"];
+    ls.extend(paths.iter().map(String::as_str));
+    let out = git::run(repo, &ls).map_err(|e| e.to_string())?;
+    let tracked: std::collections::HashSet<&[u8]> = out.split(|&b| b == 0).collect();
+    Ok(paths
+        .iter()
+        .filter(|p| repo.join(p).exists() || tracked.contains(p.as_bytes()))
+        .map(String::as_str)
+        .collect())
+}
+
 fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
     if message.trim().is_empty() {
         return Err("the commit message is empty".into());
@@ -326,7 +340,10 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
     }
     let mut any = false;
     for (repo, paths) in &repos {
-        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let refs = known_paths(repo, paths)?;
+        if refs.is_empty() {
+            continue;
+        }
         let mut status = vec!["status", "--porcelain", "--"];
         status.extend(&refs);
         let st = git::run(repo, &status).map_err(|e| e.to_string())?;
@@ -358,7 +375,7 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
             .unwrap_or_default();
         done.push(format!(
             "committed {} file(s) in {} as {head}",
-            paths.len(),
+            refs.len(),
             repo.display()
         ));
     }
@@ -374,4 +391,31 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
         done.push("nothing to commit: the reviewed files already match HEAD".into());
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{git, repo};
+
+    #[test]
+    fn commits_only_paths_git_can_name() {
+        let dir = repo("hook_known_paths");
+        std::fs::write(dir.join("kept.rs"), "a").unwrap();
+        std::fs::write(dir.join("gone.rs"), "b").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "base"]);
+        std::fs::remove_file(dir.join("gone.rs")).unwrap();
+        std::fs::write(dir.join("new.rs"), "c").unwrap();
+        let paths: Vec<String> = ["kept.rs", "gone.rs", "new.rs", "made_and_deleted.rs"]
+            .map(String::from)
+            .into();
+        // A deleted tracked file stays, so its deletion is committed; a file made and
+        // deleted again is left out.
+        assert_eq!(
+            known_paths(&dir, &paths).unwrap(),
+            ["kept.rs", "gone.rs", "new.rs"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

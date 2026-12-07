@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Just enough Markdown for what people and agents write in a turn: headings,
+//! lists, quotes, fenced code, tables, and `code`, **bold** and [links](..) inside
+//! a line. Line breaks are kept, as chat shows them.
+
+use super::theme::{Palette, mono_light, sans_semibold};
+use eframe::egui::{self, Color32, FontId, Stroke, TextFormat, text::LayoutJob};
+
+/// Size of body text.
+const BODY: f32 = 13.0;
+
+/// Draw `text` as Markdown, filling the width.
+pub(super) fn show(ui: &mut egui::Ui, text: &str, pal: &Palette) {
+    let mut lines = text.lines().peekable();
+    let mut gap = false;
+    let mut first = true;
+    while let Some(line) = lines.next() {
+        let t = line.trim_start();
+        if t.is_empty() {
+            gap = true;
+            continue;
+        }
+        if !first && gap {
+            ui.add_space(6.0);
+        }
+        first = false;
+        gap = false;
+        if let Some(fence) = t
+            .strip_prefix("```")
+            .map(|_| t.len() - t.trim_start_matches('`').len())
+        {
+            let mut code = Vec::new();
+            for l in lines.by_ref() {
+                if l.trim_start().starts_with(&"`".repeat(fence)) {
+                    break;
+                }
+                code.push(l);
+            }
+            code_block(ui, &code, pal);
+            continue;
+        }
+        if t.starts_with('|') {
+            let mut rows = vec![t];
+            while let Some(l) = lines.next_if(|l| l.trim_start().starts_with('|')) {
+                rows.push(l.trim_start());
+            }
+            let rows: Vec<_> = rows.into_iter().filter(|r| !is_rule_row(r)).collect();
+            code_block(ui, &rows, pal);
+            continue;
+        }
+        let hashes = t.len() - t.trim_start_matches('#').len();
+        if (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
+            let size = match hashes {
+                1 => 16.0,
+                2 => 14.5,
+                _ => 13.5,
+            };
+            ui.add_space(2.0);
+            let mut job = LayoutJob::default();
+            inline(
+                &mut job,
+                t[hashes..].trim(),
+                sans_semibold(size),
+                pal.text,
+                pal,
+            );
+            ui.add(egui::Label::new(job).wrap().selectable(true));
+            continue;
+        }
+        if let Some(q) = t.strip_prefix('>') {
+            let mut job = LayoutJob::default();
+            inline(
+                &mut job,
+                q.trim(),
+                FontId::proportional(BODY),
+                pal.muted,
+                pal,
+            );
+            let r = ui
+                .horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.add(egui::Label::new(job).wrap().selectable(true));
+                })
+                .response;
+            ui.painter().vline(
+                r.rect.left() + 2.0,
+                r.rect.y_range(),
+                Stroke::new(2.0, pal.border),
+            );
+            continue;
+        }
+        let indent = (line.len() - t.len()) as f32 * 4.0;
+        if let Some((mark, rest)) = list_item(t) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(indent + 4.0);
+                ui.add_sized(
+                    [18.0, 16.0],
+                    egui::Label::new(egui::RichText::new(mark).size(BODY).color(pal.faint)),
+                );
+                let mut job = LayoutJob::default();
+                inline(&mut job, rest, FontId::proportional(BODY), pal.text, pal);
+                ui.add(egui::Label::new(job).wrap().selectable(true));
+            });
+            continue;
+        }
+        let mut job = LayoutJob::default();
+        inline(&mut job, t, FontId::proportional(BODY), pal.text, pal);
+        ui.add(egui::Label::new(job).wrap().selectable(true));
+    }
+}
+
+/// A recessed monospace block.
+pub(super) fn code_block<S: AsRef<str>>(ui: &mut egui::Ui, lines: &[S], pal: &Palette) {
+    egui::Frame::new()
+        .fill(pal.canvas)
+        .stroke(Stroke::new(1.0, pal.border_soft))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let text = lines
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join("\n");
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .font(FontId::monospace(11.5))
+                        .color(pal.muted),
+                )
+                .wrap()
+                .selectable(true),
+            );
+        });
+}
+
+/// The separator under a table's header: `|---|:--:|`.
+fn is_rule_row(r: &str) -> bool {
+    r.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+}
+
+/// A bullet or numbered item: its mark and the rest of the line.
+fn list_item(t: &str) -> Option<(String, &str)> {
+    for b in ["- ", "* ", "+ "] {
+        if let Some(rest) = t.strip_prefix(b) {
+            return Some(("•".into(), rest));
+        }
+    }
+    let digits = t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits > 0 && digits <= 3 {
+        let rest = &t[digits..];
+        if let Some(rest) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            return Some((format!("{}.", &t[..digits]), rest));
+        }
+    }
+    None
+}
+
+/// One line of prose with its `code`, **bold** and [links](url), into `job`.
+fn inline(job: &mut LayoutJob, text: &str, font: FontId, color: Color32, pal: &Palette) {
+    job.wrap.max_width = f32::INFINITY;
+    let plain = TextFormat::simple(font.clone(), color);
+    let bold = TextFormat::simple(
+        sans_semibold(font.size),
+        if color == pal.text { pal.text } else { color },
+    );
+    let code = TextFormat {
+        background: pal.subtle,
+        ..TextFormat::simple(mono_light(font.size - 1.0), pal.text)
+    };
+    let mut rest = text;
+    let mut buf = String::new();
+    let flush = |job: &mut LayoutJob, buf: &mut String| {
+        if !buf.is_empty() {
+            job.append(buf, 0.0, plain.clone());
+            buf.clear();
+        }
+    };
+    while let Some(c) = rest.chars().next() {
+        if c == '`'
+            && let Some(end) = rest[1..].find('`')
+        {
+            flush(job, &mut buf);
+            job.append(&rest[1..=end], 0.0, code.clone());
+            rest = &rest[end + 2..];
+            continue;
+        }
+        if rest.starts_with("**")
+            && let Some(end) = rest[2..].find("**")
+            && end > 0
+        {
+            flush(job, &mut buf);
+            job.append(&rest[2..2 + end], 0.0, bold.clone());
+            rest = &rest[end + 4..];
+            continue;
+        }
+        if c == '['
+            && let Some(close) = rest.find("](")
+            && let Some(end) = rest[close..].find(')')
+        {
+            buf.push_str(&rest[1..close]);
+            rest = &rest[close + end + 1..];
+            continue;
+        }
+        buf.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    flush(job, &mut buf);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_list_items() {
+        assert_eq!(list_item("- a"), Some(("•".into(), "a")));
+        assert_eq!(list_item("12. b"), Some(("12.".into(), "b")));
+        assert_eq!(list_item("2024 was"), None);
+        assert_eq!(list_item("-x"), None);
+    }
+
+    #[test]
+    fn styles_inline_spans() {
+        let pal = Palette::GRAPHITE;
+        let mut job = LayoutJob::default();
+        inline(
+            &mut job,
+            "run `cargo test` on **all** [docs](http://x) now",
+            FontId::proportional(BODY),
+            pal.text,
+            &pal,
+        );
+        assert_eq!(job.text, "run cargo test on all docs now");
+        assert_eq!(job.sections.len(), 5);
+        assert!(is_rule_row("|---|:-:|"));
+        assert!(!is_rule_row("| a |"));
+    }
+}

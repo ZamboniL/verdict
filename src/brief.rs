@@ -6,7 +6,7 @@
 
 use crate::checks::State;
 use crate::review::Review;
-use crate::turn::Verify;
+use crate::turn::{CmdKind, TurnInfo, Verify};
 
 /// How a line should look.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,15 +16,92 @@ pub enum Tone {
     Good,
     Warn,
     Bad,
-    /// Code or command output, in a monospace font where there is one.
-    Code,
 }
 
-/// One section of the turn panel: a title and its lines, each with a tone.
+/// Where a line leads in the review.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    /// A file, by index.
+    File(usize),
+    /// A hunk, as (file, hunk).
+    Hunk(usize, usize),
+}
+
+/// One line of a section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub tone: Tone,
+    pub text: String,
+    /// Said quietly after the text: where it is, who did it, how long it took.
+    pub meta: Option<String>,
+    /// Where a click on it goes, in the window.
+    pub target: Option<Target>,
+    /// What there is to read under it: a command's output.
+    pub detail: Option<String>,
+    /// Show `detail` without being asked: a failure.
+    pub open: bool,
+    /// Background a reader can skip: the window hides it until asked.
+    pub minor: bool,
+}
+
+impl Line {
+    pub fn new(tone: Tone, text: impl Into<String>) -> Line {
+        Line {
+            tone,
+            text: text.into(),
+            meta: None,
+            target: None,
+            detail: None,
+            open: false,
+            minor: false,
+        }
+    }
+
+    fn minor(mut self, m: bool) -> Line {
+        self.minor = m;
+        self
+    }
+
+    fn meta(mut self, m: impl Into<String>) -> Line {
+        let m = m.into();
+        self.meta = (!m.is_empty()).then_some(m);
+        self
+    }
+
+    fn to(mut self, t: Option<Target>) -> Line {
+        self.target = t;
+        self
+    }
+
+    fn detail(mut self, d: &str, open: bool) -> Line {
+        if !d.trim().is_empty() {
+            self.detail = Some(d.trim_end().to_owned());
+            self.open = open;
+        }
+        self
+    }
+}
+
+/// One section of the turn panel: a title, some prose and its lines.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
     pub title: &'static str,
-    pub lines: Vec<(Tone, String)>,
+    /// Prose written by a person or the agent, as Markdown, shown before `lines`.
+    pub text: Option<String>,
+    pub lines: Vec<Line>,
+    /// A side column's worth: shown beside the rest when there's room.
+    pub aside: bool,
+}
+
+impl Section {
+    fn new(title: &'static str) -> Section {
+        Section {
+            title,
+            text: None,
+            lines: Vec::new(),
+            aside: false,
+        }
+    }
 }
 
 /// The status in one short phrase, for the top bar: the most important warning,
@@ -53,6 +130,63 @@ pub fn headline(r: &Review) -> Option<(Tone, String)> {
     }
 }
 
+/// The turn's state as a few short phrases, worst first, for the top of the Turn
+/// tab: whether the checks back up the diff, what wasn't addressed, how far the
+/// review is.
+pub fn glance(r: &Review) -> Vec<(Tone, String)> {
+    let mut out = Vec::new();
+    let failed = r.checks.failed().count();
+    if failed > 0 {
+        out.push((Tone::Bad, format!("{failed} of your checks failed")));
+    }
+    if let Some(t) = &r.turn {
+        let v = t.verify();
+        match &v {
+            Verify::Failing(_) => out.push((Tone::Bad, v.short())),
+            Verify::Stale(c) => {
+                let n = unchecked_in_review(r, t).len();
+                out.push((
+                    Tone::Warn,
+                    if n > 0 {
+                        format!("{n} file(s) edited after the last {}", c.kind.label())
+                    } else {
+                        v.short()
+                    },
+                ));
+            }
+            Verify::Nothing => out.push((Tone::Warn, v.short())),
+            Verify::Passed { tests: true, .. } => out.push((Tone::Good, v.short())),
+            Verify::Passed { .. } => out.push((Tone::Warn, v.short())),
+            Verify::NoEdits => {}
+        }
+    }
+    if r.checks.running() {
+        out.push((Tone::Dim, "your checks are running…".into()));
+    } else if !r.checks.list.is_empty() && failed == 0 {
+        out.push((Tone::Good, "your checks passed".into()));
+    }
+    let n = r.linked.unaddressed.len();
+    if n > 0 {
+        out.push((
+            Tone::Warn,
+            format!("{n} not addressed since your last review"),
+        ));
+    }
+    let c = r.counts();
+    if c.total > 0 {
+        let tone = if c.pending == 0 {
+            Tone::Good
+        } else {
+            Tone::Dim
+        };
+        out.push((
+            tone,
+            format!("{}/{} hunks decided", c.total - c.pending, c.total),
+        ));
+    }
+    out
+}
+
 /// The prompt on one line, cut to `max` characters.
 #[cfg_attr(not(feature = "tui"), allow(dead_code))]
 pub fn prompt_line(r: &Review, max: usize) -> Option<String> {
@@ -65,197 +199,383 @@ pub fn prompt_line(r: &Review, max: usize) -> Option<String> {
     })
 }
 
-/// Every section that has something in it.
+/// The checks the timeline shows without being asked: the last ones run.
+const CHECKS_SHOWN: usize = 3;
+
+/// Characters of a command shown in the timeline; opening it shows all of it.
+const CMD_SHOWN: usize = 72;
+
+/// Routine commands in a row from which they're one step of the timeline.
+const ROUTINE_RUN: usize = 3;
+
+/// Notes listed by name in "What the agent says it did"; the rest are counted.
+const NOTES_LISTED: usize = 30;
+
+/// Every section that has something in it, in reading order.
 pub fn sections(r: &Review) -> Vec<Section> {
     let mut out = Vec::new();
     if let Some(p) = r.turn.as_ref().and_then(|t| t.prompt.as_deref()) {
-        out.push(Section {
-            title: "What you asked",
-            lines: p.lines().map(|l| (Tone::Text, l.to_owned())).collect(),
-        });
+        let mut s = Section::new("What you asked");
+        s.text = Some(p.to_owned());
+        out.push(s);
     }
-    let notes = r.notes.total();
-    if !r.notes.summary.is_empty() || notes > 0 {
-        let mut lines: Vec<(Tone, String)> = r
-            .notes
-            .summary
-            .lines()
-            .map(|l| (Tone::Text, l.to_owned()))
-            .collect();
-        if notes > 0 {
-            lines.push((
-                Tone::Dim,
-                format!(
-                    "{notes} note(s) from the agent on its hunks and files: {{ and }} jump between them"
-                ),
-            ));
-        }
-        if r.notes.elsewhere > 0 {
-            lines.push((
-                Tone::Dim,
-                format!(
-                    "{} more about files not in this review (verdict notes lists them)",
-                    r.notes.elsewhere
-                ),
-            ));
-        }
-        out.push(Section {
-            title: "What the agent says it did",
-            lines,
-        });
+    if let Some(s) = agent_notes(r) {
+        out.push(s);
     }
+    if let Some(s) = last_review(r) {
+        out.push(s);
+    }
+    let files_at = out.len();
     if let Some(t) = &r.turn {
-        let v = t.verify();
-        let tone = match &v {
-            Verify::Failing(_) => Tone::Bad,
-            Verify::Stale(_) | Verify::Nothing => Tone::Warn,
-            Verify::Passed { tests: false, .. } => Tone::Warn,
-            Verify::Passed { .. } => Tone::Good,
-            Verify::NoEdits => Tone::Dim,
-        };
-        let mut lines = vec![(tone, v.long())];
-        let checks: Vec<_> = t
-            .commands
+        out.push(timeline(r, t));
+    }
+    if let Some(s) = own_checks(r) {
+        out.push(s);
+    }
+    if let Some(t) = r.turn.as_ref().filter(|t| !t.subagents.is_empty()) {
+        let mut s = Section::new("Sub-agents");
+        s.aside = true;
+        s.lines = t
+            .subagents
             .iter()
-            .filter(|c| c.kind != crate::turn::CmdKind::Other)
+            .map(|a| Line::new(Tone::Text, a.clone()))
             .collect();
-        let others = t.commands.len() - checks.len();
-        for c in checks.iter().rev().take(10).rev() {
-            let (mark, tone) = match c.ok {
-                Some(true) => ("passed", Tone::Good),
-                Some(false) => ("failed", Tone::Bad),
-                None => ("no result", Tone::Dim),
-            };
-            let by =
-                c.by.as_deref()
-                    .map(|b| format!("  ({b})"))
-                    .unwrap_or_default();
-            lines.push((
-                tone,
-                format!(
-                    "{mark} {}: {}{by}",
-                    c.kind.label(),
-                    one_line(&c.command, 100)
-                ),
-            ));
-        }
-        if let Some(c) = checks.iter().rev().find(|c| c.ok == Some(false))
-            && !c.output.trim().is_empty()
-        {
-            lines.push((Tone::Dim, format!("End of `{}`:", one_line(&c.command, 60))));
-            for l in c
-                .output
-                .lines()
-                .rev()
-                .take(8)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-            {
-                lines.push((Tone::Code, l.to_owned()));
-            }
-        }
-        if others > 0 {
-            lines.push((Tone::Dim, format!("…and {others} other command(s)")));
-        }
-        out.push(Section {
-            title: "Did the agent check its work?",
-            lines,
-        });
-        if !t.subagents.is_empty() {
-            out.push(Section {
-                title: "Sub-agents",
-                lines: t
-                    .subagents
-                    .iter()
-                    .map(|s| (Tone::Text, format!("• {s}")))
-                    .collect(),
-            });
-        }
+        out.push(s);
     }
-    if !r.checks.list.is_empty() {
-        let mut lines = Vec::new();
-        for c in &r.checks.list {
-            match &c.state {
-                State::Running => lines.push((Tone::Dim, format!("running: {}", c.command))),
-                State::Done { ok: true, secs, .. } => {
-                    lines.push((Tone::Good, format!("passed: {} ({secs:.1}s)", c.command)));
-                }
-                State::Done { output, secs, .. } => {
-                    lines.push((Tone::Bad, format!("failed: {} ({secs:.1}s)", c.command)));
-                    for l in output
-                        .lines()
-                        .rev()
-                        .take(12)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                    {
-                        lines.push((Tone::Code, l.to_owned()));
-                    }
-                }
-            }
-        }
-        lines.push((
+    if let Some(m) = &r.agent_message {
+        let mut s = Section::new("What the agent said");
+        s.text = Some(m.clone());
+        out.push(s);
+    }
+    // The files only mean something next to what the turn says about them.
+    if !out.is_empty() && !r.files.is_empty() {
+        out.insert(files_at, files(r));
+    }
+    out
+}
+
+fn agent_notes(r: &Review) -> Option<Section> {
+    let total = r.notes.total();
+    if r.notes.summary.trim().is_empty() && total == 0 {
+        return None;
+    }
+    let mut s = Section::new("What the agent says it did");
+    if !r.notes.summary.trim().is_empty() {
+        s.text = Some(r.notes.summary.clone());
+    }
+    let placed = r
+        .notes
+        .by_file
+        .iter()
+        .enumerate()
+        .flat_map(|(fi, v)| v.iter().map(move |(h, n)| (fi, *h, n)));
+    for (fi, h, n) in placed.take(NOTES_LISTED) {
+        let target = match h {
+            Some(h) => Target::Hunk(fi, h),
+            None => Target::File(fi),
+        };
+        s.lines.push(
+            Line::new(Tone::Text, n.summary.clone())
+                .meta(r.files[fi].path.clone())
+                .to(Some(target)),
+        );
+    }
+    if total > NOTES_LISTED {
+        s.lines.push(Line::new(
             Tone::Dim,
-            "Run on the agent's version. Failures go in the feedback if you send any.".into(),
+            format!(
+                "…and {} more: {{ and }} jump between them in the review",
+                total - NOTES_LISTED
+            ),
         ));
-        out.push(Section {
-            title: "Your checks",
-            lines,
-        });
     }
+    if r.notes.elsewhere > 0 {
+        s.lines.push(Line::new(
+            Tone::Dim,
+            format!(
+                "{} more about files not in this review (verdict notes lists them)",
+                r.notes.elsewhere
+            ),
+        ));
+    }
+    Some(s)
+}
+
+fn last_review(r: &Review) -> Option<Section> {
     let general: Vec<_> = r
         .prior
         .iter()
         .filter(|a| a.kind == crate::followup::AskKind::General)
         .collect();
-    if !r.linked.unaddressed.is_empty() || !general.is_empty() {
-        let mut lines = Vec::new();
-        for &i in &r.linked.unaddressed {
-            let a = &r.prior[i];
-            lines.push((
-                Tone::Warn,
-                format!("{}: {} ({})", a.kind.label(), a.note, a.path),
-            ));
-        }
-        if !r.linked.unaddressed.is_empty() {
-            lines.push((
-                Tone::Dim,
-                "The agent didn't change these files again since your last review.".into(),
-            ));
-        }
-        for a in general {
-            lines.push((Tone::Text, format!("{}: {}", a.kind.label(), a.note)));
-        }
-        out.push(Section {
-            title: "Your last review",
-            lines,
-        });
+    if r.linked.unaddressed.is_empty() && general.is_empty() {
+        return None;
     }
-    if let Some(m) = &r.agent_message {
-        out.push(Section {
-            title: "What the agent said",
-            lines: m.lines().map(|l| (Tone::Text, l.to_owned())).collect(),
-        });
+    let mut s = Section::new("Your last review");
+    for &i in &r.linked.unaddressed {
+        let a = &r.prior[i];
+        s.lines.push(
+            Line::new(Tone::Warn, format!("{}: {}", a.kind.label(), a.note))
+                .meta(a.path.clone())
+                .to(prior_target(r, i)),
+        );
     }
-    out
+    if !r.linked.unaddressed.is_empty() {
+        s.lines.push(Line::new(
+            Tone::Dim,
+            "The agent didn't change these files again since your last review.",
+        ));
+    }
+    for a in general {
+        s.lines.push(Line::new(
+            Tone::Text,
+            format!("{}: {}", a.kind.label(), a.note),
+        ));
+    }
+    Some(s)
 }
 
-fn one_line(s: &str, max: usize) -> String {
-    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one.chars().count() > max {
-        one.chars().take(max - 1).collect::<String>() + "…"
-    } else {
-        one
+/// Where item `i` of the last review lands in this one.
+fn prior_target(r: &Review, i: usize) -> Option<Target> {
+    for (fi, v) in r.linked.by_file.iter().enumerate() {
+        if let Some((h, _)) = v.iter().find(|(_, j)| *j == i) {
+            return Some(match h {
+                Some(h) => Target::Hunk(fi, *h),
+                None => Target::File(fi),
+            });
+        }
     }
+    let path = &r.prior[i].path;
+    r.files
+        .iter()
+        .position(|f| &f.path == path)
+        .map(Target::File)
+}
+
+/// The files of the review that the agent edited after its last passing check.
+fn unchecked_in_review<'a>(r: &Review, t: &'a TurnInfo) -> Vec<&'a str> {
+    t.unchecked()
+        .into_iter()
+        .filter(|p| r.files.iter().any(|f| f.path == *p))
+        .collect()
+}
+
+fn files(r: &Review) -> Section {
+    let unchecked = r
+        .turn
+        .as_ref()
+        .filter(|t| !t.edits.is_empty())
+        .map(|t| t.unchecked())
+        .unwrap_or_default();
+    let mut s = Section::new("Files");
+    s.aside = true;
+    for (fi, f) in r.files.iter().enumerate() {
+        let one = std::slice::from_ref(f);
+        let c = crate::diff::counts(one);
+        let st = crate::diff::line_stats(one);
+        let mut meta = vec![
+            format!("+{} −{}", st.added, st.removed),
+            format!("{}/{} decided", c.total - c.pending, c.total),
+        ];
+        if let Some(by) = r.turn.as_ref().and_then(|t| t.subagent_authors(&f.path)) {
+            meta.push(format!("by {by}"));
+        }
+        let late = unchecked.contains(&f.path.as_str());
+        if late {
+            meta.push("edited after the last check".into());
+        }
+        let tone = if late {
+            Tone::Warn
+        } else if c.pending == 0 {
+            Tone::Dim
+        } else {
+            Tone::Text
+        };
+        s.lines.push(
+            Line::new(tone, f.path.clone())
+                .meta(meta.join(" · "))
+                .to(Some(Target::File(fi))),
+        );
+    }
+    s
+}
+
+/// What the agent did, in order: its edits and the commands it ran, with whether
+/// the checks it ran back up the edits.
+fn timeline(r: &Review, t: &TurnInfo) -> Section {
+    let v = t.verify();
+    let tone = match &v {
+        Verify::Failing(_) => Tone::Bad,
+        Verify::Stale(_) | Verify::Nothing => Tone::Warn,
+        Verify::Passed { tests: false, .. } => Tone::Warn,
+        Verify::Passed { .. } => Tone::Good,
+        Verify::NoEdits => Tone::Dim,
+    };
+    let mut s = Section::new("Did the agent check its work?");
+    s.aside = true;
+    s.lines.push(Line::new(tone, v.long()));
+    // Shown up front: the last few checks, the failure the verdict is about, and
+    // edits no check covers. The rest of the timeline is there on request.
+    let mut recent: Vec<usize> = t
+        .commands
+        .iter()
+        .filter(|c| c.kind != CmdKind::Other)
+        .map(|c| c.seq)
+        .collect();
+    recent.sort_unstable();
+    let recent = &recent[recent.len().saturating_sub(CHECKS_SHOWN)..];
+    let through = t.checked_through().unwrap_or(0);
+    // The failure to open: the one the verdict above is about.
+    let failing = match &v {
+        Verify::Failing(c) => Some(c.seq),
+        _ => None,
+    };
+    enum Step<'a> {
+        Edit(&'a crate::turn::Edit),
+        Cmd(&'a crate::turn::Cmd),
+    }
+    let mut steps: Vec<(usize, Step)> = t
+        .edits
+        .iter()
+        .map(|e| (e.seq, Step::Edit(e)))
+        .chain(t.commands.iter().map(|c| (c.seq, Step::Cmd(c))))
+        .collect();
+    steps.sort_by_key(|(seq, _)| *seq);
+    let by = |b: Option<&str>| b.map(|b| format!("by {b}")).unwrap_or_default();
+    let mut i = 0;
+    while i < steps.len() {
+        match &steps[i].1 {
+            Step::Edit(e) => {
+                // Edits to one file in a row read as one step.
+                let mut n = 1;
+                while let Some((_, Step::Edit(next))) = steps.get(i + n)
+                    && next.path == e.path
+                    && next.by == e.by
+                {
+                    n += 1;
+                }
+                let last = steps[i + n - 1].0;
+                let path = e.path.as_deref().unwrap_or("a file outside the repository");
+                let mut meta = Vec::new();
+                if n > 1 {
+                    meta.push(format!("{n} edits"));
+                }
+                if !by(e.by.as_deref()).is_empty() {
+                    meta.push(by(e.by.as_deref()));
+                }
+                let late = last > through;
+                if late {
+                    meta.push("not checked after".into());
+                }
+                let target = e
+                    .path
+                    .as_deref()
+                    .and_then(|p| r.files.iter().position(|f| f.path == p))
+                    .map(Target::File);
+                s.lines.push(
+                    Line::new(
+                        if late { Tone::Warn } else { Tone::Text },
+                        format!("edited {path}"),
+                    )
+                    .meta(meta.join(" · "))
+                    .to(target)
+                    .minor(!late),
+                );
+                i += n;
+            }
+            Step::Cmd(c) => {
+                // Routine commands in a row (reading files, searching) read as one
+                // step that opens to list them.
+                let mut n = 0;
+                while let Some((_, Step::Cmd(next))) = steps.get(i + n)
+                    && next.kind == CmdKind::Other
+                    && next.by == c.by
+                {
+                    n += 1;
+                }
+                if n >= ROUTINE_RUN {
+                    let list: Vec<String> = steps[i..i + n]
+                        .iter()
+                        .filter_map(|(_, st)| match st {
+                            Step::Cmd(c) => Some(format!("$ {}", c.short(200))),
+                            Step::Edit(_) => None,
+                        })
+                        .collect();
+                    s.lines.push(
+                        Line::new(Tone::Dim, format!("ran {n} other commands"))
+                            .meta(by(c.by.as_deref()))
+                            .detail(&list.join("\n"), false)
+                            .minor(true),
+                    );
+                    i += n;
+                    continue;
+                }
+                let (tone, text) = if c.kind == CmdKind::Other {
+                    (Tone::Dim, format!("ran {}", c.short(CMD_SHOWN)))
+                } else {
+                    let (mark, tone) = match c.ok {
+                        Some(true) => ("passed", Tone::Good),
+                        Some(false) => ("failed", Tone::Bad),
+                        None => ("no result", Tone::Dim),
+                    };
+                    (
+                        tone,
+                        format!("{mark} {}: {}", c.kind.label(), c.short(CMD_SHOWN)),
+                    )
+                };
+                s.lines.push(
+                    Line::new(tone, text)
+                        .meta(by(c.by.as_deref()))
+                        .detail(
+                            &format!("$ {}\n{}", c.command.trim(), c.output),
+                            failing == Some(c.seq),
+                        )
+                        .minor(
+                            c.kind == CmdKind::Other
+                                || !(recent.contains(&c.seq) || failing == Some(c.seq)),
+                        ),
+                );
+                i += 1;
+            }
+        }
+    }
+    s
+}
+
+fn own_checks(r: &Review) -> Option<Section> {
+    if r.checks.list.is_empty() {
+        return None;
+    }
+    let mut s = Section::new("Your checks");
+    s.aside = true;
+    for c in &r.checks.list {
+        s.lines.push(match &c.state {
+            State::Running => Line::new(Tone::Dim, format!("running: {}", c.command)),
+            State::Done {
+                ok: true,
+                secs,
+                output,
+            } => Line::new(Tone::Good, format!("passed: {}", c.command))
+                .meta(format!("{secs:.1}s"))
+                .detail(output, false),
+            State::Done { output, secs, .. } => {
+                Line::new(Tone::Bad, format!("failed: {}", c.command))
+                    .meta(format!("{secs:.1}s"))
+                    .detail(output, true)
+            }
+        });
+    }
+    s.lines.push(Line::new(
+        Tone::Dim,
+        "Run on the agent's version. Failures go in the feedback if you send any.",
+    ));
+    Some(s)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::git::Source;
-    use crate::turn::{Cmd, CmdKind, TurnInfo};
+    use crate::turn::{Cmd, CmdKind, Edit, TurnInfo};
 
     #[test]
     fn summarizes_the_turn() {
@@ -272,7 +592,11 @@ mod tests {
                 seq: 1,
                 by: None,
             }],
-            edits: vec![2],
+            edits: vec![Edit {
+                seq: 2,
+                path: None,
+                by: None,
+            }],
             ..TurnInfo::default()
         });
         r.agent_message = Some("Done.".into());
@@ -291,5 +615,116 @@ mod tests {
             Some((Tone::Warn, "edited after last test".into()))
         );
         assert_eq!(prompt_line(&r, 8).as_deref(), Some("fix the…"));
+    }
+
+    fn cmd(command: &str, kind: CmdKind, ok: bool, seq: usize) -> Cmd {
+        Cmd {
+            command: command.into(),
+            kind,
+            ok: Some(ok),
+            output: format!("output of {command}"),
+            seq,
+            by: None,
+        }
+    }
+
+    fn edit(path: &str, seq: usize) -> Edit {
+        Edit {
+            seq,
+            path: Some(path.into()),
+            by: None,
+        }
+    }
+
+    #[test]
+    fn lays_out_the_turn_in_order() {
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-x\n+y\n\
+                     diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-x\n+y\n";
+        let files = crate::diff::files_from_patch(patch, None).unwrap();
+        let mut r = Review::new(files, false, Source::Worktree);
+        r.turn = Some(TurnInfo {
+            prompt: Some("fix it".into()),
+            commands: vec![
+                cmd("ls", CmdKind::Other, true, 1),
+                cmd("cargo test", CmdKind::Test, false, 4),
+                cmd("cargo test", CmdKind::Test, true, 6),
+            ],
+            edits: vec![edit("a.rs", 2), edit("a.rs", 3), edit("b.rs", 7)],
+            ..TurnInfo::default()
+        });
+        let s = sections(&r);
+        let titles: Vec<_> = s.iter().map(|s| s.title).collect();
+        assert_eq!(
+            titles,
+            ["What you asked", "Files", "Did the agent check its work?"]
+        );
+
+        // b.rs was edited after the passing test; both lead to their file.
+        let files = &s[1];
+        assert!(files.aside);
+        assert_eq!(files.lines[0].tone, Tone::Text);
+        assert_eq!(files.lines[0].target, Some(Target::File(0)));
+        assert_eq!(files.lines[1].tone, Tone::Warn);
+        assert!(
+            files.lines[1]
+                .meta
+                .as_deref()
+                .unwrap()
+                .contains("after the last check")
+        );
+
+        // Every command shows, in order with the edits; repeated edits to a file are
+        // one step.
+        let steps: Vec<_> = s[2].lines[1..].iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            steps,
+            [
+                "ran ls",
+                "edited a.rs",
+                "failed test: cargo test",
+                "passed test: cargo test",
+                "edited b.rs",
+            ]
+        );
+        let a = &s[2].lines[2];
+        assert_eq!(a.meta.as_deref(), Some("2 edits"));
+        assert_eq!(a.target, Some(Target::File(0)));
+        // The earlier failure was fixed: its output is there but closed.
+        let failed = &s[2].lines[3];
+        assert!(failed.detail.is_some() && !failed.open);
+        assert_eq!(s[2].lines[5].tone, Tone::Warn);
+        // Up front: the verdict, the checks and the unchecked edit. Behind "Show
+        // everything": the routine command and the edit a test covered.
+        let minor: Vec<_> = s[2].lines.iter().map(|l| l.minor).collect();
+        assert_eq!(minor, [false, true, true, false, false, false]);
+        assert!(s[2].aside);
+
+        let g = glance(&r);
+        assert_eq!(
+            g[0],
+            (Tone::Warn, "1 file(s) edited after the last test".into())
+        );
+        assert_eq!(g.last().unwrap().1, "0/2 hunks decided");
+    }
+
+    #[test]
+    fn opens_the_failure_the_verdict_is_about() {
+        let mut r = Review::new(Vec::new(), false, Source::Worktree);
+        r.turn = Some(TurnInfo {
+            commands: vec![cmd("cargo test", CmdKind::Test, false, 4)],
+            edits: vec![edit("a.rs", 2)],
+            ..TurnInfo::default()
+        });
+        let s = sections(&r);
+        assert_eq!(s[0].lines[0].tone, Tone::Bad);
+        // Not a file of the review: nothing to click.
+        assert_eq!(s[0].lines[1].target, None);
+        let failed = &s[0].lines[2];
+        assert_eq!(failed.tone, Tone::Bad);
+        assert!(failed.open);
+        assert_eq!(
+            failed.detail.as_deref(),
+            Some("$ cargo test\noutput of cargo test")
+        );
     }
 }

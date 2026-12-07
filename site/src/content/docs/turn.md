@@ -40,47 +40,81 @@ counts as failed even if it exited with 0, as `cargo test | tail` does.
 
 Press `t` (or click **Turn** in the window's top bar) to open the Turn overview tab
 in the window, or the turn panel in the terminal. Press `t` or `Esc` to go back to
-the diff. It shows these sections, each only when there's something in it:
+the diff.
 
 ![The Turn overview tab, showing the prompt, agent summary, test run status, and final reply](images/turn.png)
+
+The overview starts with a row of short phrases giving the state of the turn,
+worst first: whether the agent's checks back up the diff (and how many files it
+edited after the last one passed), whether your own checks passed, how many things
+from your last review weren't addressed, and how many hunks you've decided. Below
+that come these sections, each only when there's something in it:
 
 What you asked
 : The prompt that started the turn. A turn the agent spent on your review
   feedback still shows your original prompt.
 
 What the agent says it did
-: The summary the agent left with `verdict note --summary`, and how many
-  [notes](agent-notes.md) it left on hunks and files.
-
-Did the agent check its work?
-: Every test, build and lint the agent ran during the turn, including its
-  sub-agents' runs, with whether each passed, and the end of the last failure's
-  output.
-
-Sub-agents
-: The sub-agents that wrote files during the turn.
-
-Your checks
-: The commands you set in [`checks`](configuration.md#review), run on the
-  agent's version while you review. Failures go in the feedback if you send any.
+: The summary the agent left with `verdict note --summary`, then each
+  [note](agent-notes.md) it left on a hunk or file.
 
 Your last review
 : Things you rejected, commented on or asked in the last review, on files the
   agent hasn't changed since, and your general message from that review.
 
+Files
+: Every file in the review, with its added and removed lines, how many of its
+  hunks you've decided, the sub-agent that wrote it, and whether the agent edited
+  it after its last passing test, build or lint.
+
+Did the agent check its work?
+: What the agent did during the turn, in order: the files it edited and every
+  command it ran, including its sub-agents' edits and commands. Each test, build
+  and lint says whether it passed. Three or more other commands in a row, such as
+  reading or searching files, are folded into one line. An edit made after the
+  last passing check is marked "not checked after". The window shows the last
+  three checks, the failure the first sentence is about, and the edits no check
+  covers. Click **Show everything** under them for the rest.
+
+Your checks
+: The commands you set in [`checks`](configuration.md#review), run on the
+  agent's version while you review. Failures go in the feedback if you send any.
+
+Sub-agents
+: The sub-agents that wrote files during the turn.
+
 What the agent said
 : The agent's last message of the turn.
 
-Here's the overview for a turn where the agent ran `cargo test` and then edited two
-files:
+In the window, a line with an arrow (`→`), such as a file, a note or an item from
+your last review, opens the Review tab at that file or hunk when you click it. A
+command with a triangle opens its output when you click it, with a **Copy output**
+link under it. The failure that the "Did the agent check its work?" sentence is
+about, and failures of your own checks, start open. The prompt and the agent's
+messages are shown as Markdown. When the window is at least 1120 pixels wide, the
+Files, "Did the agent check its work?", Your checks and Sub-agents sections move to
+a column on the right.
+
+The terminal shows the same row and sections as plain text, with every step of the
+timeline and the last 12 lines of each open failure's output under it. Its lines
+don't link anywhere.
+
+Here's the turn panel for a turn where the agent ran `cargo test` and then edited a
+file:
 
 ```text
+1 file(s) edited after the last test · 0/1 hunks decided
+
 What you asked
 Make the limiter refill in proportion to elapsed time
+
+Files
+src/limiter.rs  +6 −2 · 0/1 decided · edited after the last check
 
 Did the agent check its work?
 Files were edited after the last passing test: `cargo test`. What you're reviewing hasn't been checked.
 passed test: cargo test
+edited src/limiter.rs  not checked after
 
 What the agent said
 The limiter now refills in proportion to the time since the last refill.

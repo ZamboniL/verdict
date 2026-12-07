@@ -61,7 +61,7 @@ pub(super) fn tone_color(t: crate::brief::Tone) -> Color {
     use crate::brief::Tone;
     match t {
         Tone::Text => pal::TEXT,
-        Tone::Dim | Tone::Code => pal::DIM,
+        Tone::Dim => pal::DIM,
         Tone::Good => pal::GREEN,
         Tone::Warn => pal::AMBER,
         Tone::Bad => pal::RED,
