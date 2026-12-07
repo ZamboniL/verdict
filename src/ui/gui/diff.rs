@@ -32,6 +32,7 @@ struct Clicks {
     clear: Option<(usize, usize)>,
     file_action: Option<(usize, Decision)>,
     fold: Option<usize>,
+    fold_hunk: Option<(usize, usize)>,
     full: Option<usize>,
     toggle_notes: Option<(usize, usize)>,
     toggle_hunk_note_hide: Option<(usize, usize)>,
@@ -55,6 +56,9 @@ impl Clicks {
         }
         if out.toggle_note_hide {
             self.toggle_hunk_note_hide = Some((fi, hi));
+        }
+        if out.toggle_fold {
+            self.fold_hunk = Some((fi, hi));
         }
         if let Some((li, extend)) = out.line_click {
             self.line = Some((fi, hi, li, extend));
@@ -102,6 +106,7 @@ struct View<'a> {
 struct FileSection<'a> {
     fi: usize,
     collapsed: bool,
+    collapsed_hunks: &'a HashSet<(usize, usize)>,
     selected: bool,
     gaps: Option<&'a Vec<Vec<DLine>>>,
     expanded_gaps: &'a HashMap<(usize, usize), ExpandedGap>,
@@ -338,6 +343,7 @@ impl App {
             let Review {
                 files,
                 collapsed,
+                collapsed_hunks,
                 full,
                 insight,
                 prior,
@@ -367,6 +373,7 @@ impl App {
                             let sec = FileSection {
                                 fi,
                                 collapsed: collapsed.contains(&fi),
+                                collapsed_hunks,
                                 selected: view.sel.map(|p| p.0) == Some(fi),
                                 gaps: full.get(&fi),
                                 expanded_gaps,
@@ -582,6 +589,9 @@ impl App {
         }
         if let Some(fi) = c.fold {
             self.r.toggle_fold(fi);
+        }
+        if let Some((fi, hi)) = c.fold_hunk {
+            self.r.toggle_hunk_fold(fi, hi);
         }
         if let Some(key) = c.toggle_notes
             && !self.expanded_notes.remove(&key)
@@ -1091,7 +1101,9 @@ fn file_hunks(
             has_below: idx < total_hunks,
         })
     };
-    let FileDiff { hunks, hl, .. } = f;
+    let FileDiff {
+        hunks, hl, path, ..
+    } = f;
 
     if show_split_header {
         super::code::split_pane_header(
@@ -1144,6 +1156,8 @@ fn file_hunks(
         highlight_ident: view
             .highlighted_ident
             .and_then(|(hfi, s)| (hfi == fi).then_some(s)),
+        collapsed: false,
+        mechanical_banner: None,
     };
 
     for (hi, h) in hunks.iter_mut().enumerate() {
@@ -1195,6 +1209,8 @@ fn file_hunks(
             active_match: hunk_active_match,
             active_nth: hunk_active.and_then(|(_, nth)| nth),
             scroll_to_match: view.scroll_to_match && hunk_active_match.is_some(),
+            collapsed: sec.collapsed_hunks.contains(&(fi, hi)),
+            mechanical_banner: h.mechanical.as_ref().map(|m| m.banner(path)),
             ..base_ctx.clone()
         };
         let mut out = hunk_ui(ui, h, ctx.clone());

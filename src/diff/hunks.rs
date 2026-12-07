@@ -74,6 +74,7 @@ fn build_hunks(old: &[String], new: &[String], ops: Vec<DiffOp>) -> Vec<Hunk> {
             decision: Decision::Pending,
             note: String::new(),
             comments: Vec::new(),
+            mechanical: None,
         });
     }
     hunks

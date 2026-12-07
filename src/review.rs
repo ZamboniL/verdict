@@ -82,6 +82,8 @@ pub struct Review {
     flat: Vec<(usize, usize)>,
     sel: usize,
     pub collapsed: HashSet<usize>,
+    /// `(file_index, hunk_index)` pairs folded in the view (e.g. pure moved or mechanical hunks).
+    pub collapsed_hunks: HashSet<(usize, usize)>,
     /// Files shown in full: their unchanged blocks between hunks.
     pub full: HashMap<usize, Vec<Vec<DLine>>>,
     pub general: String,
@@ -184,6 +186,7 @@ impl Review {
             flat,
             sel: 0,
             collapsed: HashSet::new(),
+            collapsed_hunks: HashSet::new(),
             full: HashMap::new(),
             general: String::new(),
             split,
@@ -248,8 +251,22 @@ impl Review {
         self.flat = flat_of(&self.files);
         self.sel = 0;
         self.moved = true;
+        diff::moves::annotate(&mut self.files);
         self.collapsed = (0..self.files.len())
             .filter(|&i| self.insight[i].noise)
+            .collect();
+        self.collapsed_hunks = self
+            .files
+            .iter()
+            .enumerate()
+            .flat_map(|(fi, f)| {
+                f.hunks.iter().enumerate().filter_map(move |(hi, h)| {
+                    h.mechanical
+                        .as_ref()
+                        .is_some_and(diff::Mechanical::is_pure)
+                        .then_some((fi, hi))
+                })
+            })
             .collect();
         self.full.clear();
         self.linked = followup::link(&self.prior, &self.files);
@@ -380,6 +397,51 @@ impl Review {
     /// Files that are noise (lockfiles, generated code).
     pub fn noise_files(&self) -> usize {
         self.insight.iter().filter(|i| i.noise).count()
+    }
+
+    /// Pure mechanical hunks (unchanged moves, formatting-only, reordered imports).
+    pub fn mechanical_hunks(&self) -> usize {
+        self.files
+            .iter()
+            .flat_map(|f| &f.hunks)
+            .filter(|h| h.mechanical.as_ref().is_some_and(diff::Mechanical::is_pure))
+            .count()
+    }
+
+    /// Approve every undecided pure mechanical hunk and collapse it.
+    pub fn approve_mechanical(&mut self) -> usize {
+        let mut n = 0;
+        for (fi, f) in self.files.iter_mut().enumerate() {
+            for (hi, h) in f.hunks.iter_mut().enumerate() {
+                if h.mechanical.as_ref().is_some_and(diff::Mechanical::is_pure) {
+                    if h.decision == Decision::Pending {
+                        h.decision = Decision::Approve;
+                        n += 1;
+                    }
+                    self.collapsed_hunks.insert((fi, hi));
+                }
+            }
+        }
+        if n > 0 {
+            self.dirty = true;
+            self.touch();
+            if self
+                .sel_pair()
+                .is_some_and(|(fi, hi)| self.files[fi].hunks[hi].decision != Decision::Pending)
+            {
+                self.next_pending();
+            }
+        }
+        n
+    }
+
+    /// Fold or unfold hunk `hi` in file `fi`.
+    pub fn toggle_hunk_fold(&mut self, fi: usize, hi: usize) {
+        if !self.collapsed_hunks.remove(&(fi, hi)) {
+            self.collapsed_hunks.insert((fi, hi));
+        }
+        self.moved = true;
+        self.touch_view();
     }
 
     /// Approve every undecided hunk of the noise files and fold them.
@@ -1869,5 +1931,45 @@ pub(crate) mod tests {
         r.toggle_ignore_ws();
         assert!(!r.ignore_ws);
         assert_eq!(r.files[0].hunks[0].lines.len(), 2);
+    }
+
+    #[test]
+    fn pure_mechanical_hunks_start_collapsed_and_approve_together() {
+        let body =
+            "fn helper(x: i32) -> i32 {\n    let y = x * 2;\n    let z = y + 1;\n    z * 3\n}\n";
+        let repo = crate::testutil::temp_dir("mech-review");
+        let mut r = Review::new(
+            vec![
+                file(
+                    "a.rs",
+                    &format!("fn keep() {{}}\n\n{body}"),
+                    "fn keep() {}\n",
+                ),
+                file(
+                    "b.rs",
+                    "fn other() {}\n",
+                    &format!("fn other() {{}}\n\n{body}"),
+                ),
+                file("c.rs", "let x = 1;\n", "let x = 2;\n"),
+            ],
+            false,
+            Source::Worktree,
+        );
+        r.prepare_fast(&repo);
+        assert_eq!(r.mechanical_hunks(), 2);
+        assert!(r.collapsed_hunks.contains(&(0, 0)));
+        assert!(r.collapsed_hunks.contains(&(1, 0)));
+        assert!(!r.collapsed_hunks.contains(&(2, 0)));
+
+        // Toggle expand/collapse on the first moved hunk.
+        r.toggle_hunk_fold(0, 0);
+        assert!(!r.collapsed_hunks.contains(&(0, 0)));
+
+        // Approving mechanical hunks approves only the 2 pure ones and leaves c.rs pending.
+        assert_eq!(r.approve_mechanical(), 2);
+        assert_eq!(r.files[0].hunks[0].decision, Approve);
+        assert_eq!(r.files[1].hunks[0].decision, Approve);
+        assert_eq!(r.files[2].hunks[0].decision, Pending);
+        assert!(r.collapsed_hunks.contains(&(0, 0)));
     }
 }

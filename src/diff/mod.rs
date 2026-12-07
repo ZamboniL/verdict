@@ -12,6 +12,7 @@ mod apply;
 mod feedback;
 mod hunks;
 mod load;
+pub mod moves;
 mod patch;
 
 pub use apply::apply;
@@ -22,6 +23,7 @@ pub use feedback::{Extra, feedback_with};
 pub use hunks::{Pair, compute_hunks, compute_hunks_ignore_ws, cut_emph, split_pairs};
 pub use load::load;
 pub(crate) use load::{Versions, build as build_file, pair_renames};
+pub use moves::Mechanical;
 pub use patch::{files_from_pair, files_from_patch, looks_like_diff, strip_ansi};
 
 use crate::git::{Mode, Status};
@@ -108,6 +110,8 @@ pub struct Hunk {
     pub note: String,
     /// Comments on single lines or line ranges, kept in the order they were added.
     pub comments: Vec<LineComment>,
+    /// Set when this hunk is a moved block, formatting-only change, or import reorder.
+    pub mechanical: Option<Mechanical>,
 }
 
 impl Hunk {
@@ -124,6 +128,7 @@ impl Hunk {
             decision: Decision::Pending,
             note: String::new(),
             comments: Vec::new(),
+            mechanical: None,
         }
     }
 

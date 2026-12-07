@@ -47,6 +47,10 @@ pub enum Command {
     ApproveAllPending,
     /// Approve the lockfiles and generated files.
     ApproveNoise,
+    /// Approve every pure moved, formatting-only, or import-reorder hunk.
+    ApproveMechanical,
+    /// Fold or unfold the selected mechanical/moved hunk.
+    ToggleHunkFold,
     /// Make the selected note a project rule.
     AddRule,
     ToggleFull,
@@ -193,6 +197,8 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Char('w') => C::Decide(Decision::Ask),
         K::Char('!') => C::AddRule,
         K::Char('z') => C::ApproveNoise,
+        K::Char('Z') => C::ApproveMechanical,
+        K::Char('M') => C::ToggleHunkFold,
         K::Char('A') => C::File(Decision::Approve),
         K::Char('R') => C::File(Decision::Reject),
         K::Char('C') => C::File(Decision::Comment),
@@ -301,6 +307,12 @@ pub const HELP: &[HelpRow] = {
             Both,
         ),
         row("z", "approve the lockfiles and generated files", Both),
+        row(
+            "Z",
+            "approve unchanged moved, formatting, and import-reorder hunks",
+            Both,
+        ),
+        row("M", "expand or collapse a moved or mechanical hunk", Both),
         row(
             "o",
             "ask the agent to commit the work when you submit",
@@ -487,6 +499,20 @@ pub const PALETTE: &[PaletteEntry] = {
             "z",
             Both,
             C::ApproveNoise,
+        ),
+        entry(
+            "Decision",
+            "Approve moved & mechanical hunks",
+            "Z",
+            Both,
+            C::ApproveMechanical,
+        ),
+        entry(
+            "View",
+            "Expand or collapse moved/mechanical hunk",
+            "M",
+            Both,
+            C::ToggleHunkFold,
         ),
         // Notes & Rules
         entry(

@@ -994,6 +994,20 @@ impl App {
                     n => format!("Approved {n} hunk(s) of lockfiles and generated files."),
                 });
             }
+            Command::ApproveMechanical => {
+                self.notice = Some(match self.r.approve_mechanical() {
+                    0 if self.r.mechanical_hunks() == 0 => {
+                        "No unchanged moved or mechanical hunks here.".into()
+                    }
+                    0 => "All mechanical hunks are already decided.".into(),
+                    n => format!("Approved {n} moved/mechanical hunk(s)."),
+                });
+            }
+            Command::ToggleHunkFold => {
+                if let Some((fi, hi)) = self.r.sel_pair() {
+                    self.r.toggle_hunk_fold(fi, hi);
+                }
+            }
             Command::Submit => self.submit(ctx),
             Command::SkipReview => {
                 self.drafts.discard();

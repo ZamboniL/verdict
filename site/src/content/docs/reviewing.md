@@ -40,7 +40,10 @@ the approach.
 - `A`, `R`, and `C` approve, reject, or comment on every hunk in the selected
   file at once. Approving a file folds it and moves to the next undecided hunk.
 - `z` approves all undecided hunks in noise files.
+- `Z` approves all undecided mechanical hunks (unchanged moved blocks, formatting-only hunks, and reordered imports).
 - `Ctrl+A` approves every remaining undecided hunk.
+
+Unchanged moved blocks, formatting-only hunks, and reordered imports start collapsed under a single summary line. Press `M` (or click the banner in the window) to expand or collapse one. Moved blocks that also have edited lines stay expanded so you can see what changed inside them.
 
 In the window, those last two actions are also at the bottom of the file rail
 (**Approve generated** and **Approve pending**).

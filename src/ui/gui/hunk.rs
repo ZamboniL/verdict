@@ -77,6 +77,10 @@ pub(super) struct HunkCtx<'a> {
     pub scroll_to_match: bool,
     /// Identifier softly highlighted across this file (click or select).
     pub highlight_ident: Option<&'a str>,
+    /// Whether this hunk's code body is folded (e.g. pure moved/mechanical hunk).
+    pub collapsed: bool,
+    /// Optional mechanical/move banner label (`↔ moved from ...`, `≈ formatting only`).
+    pub mechanical_banner: Option<String>,
 }
 
 /// A piece of context attached to a hunk or file (agent note, flag, prior feedback).
@@ -103,6 +107,8 @@ pub(super) struct HunkOut {
     pub clear: bool,
     pub toggle_notes: bool,
     pub toggle_note_hide: bool,
+    /// Clicked the expand/collapse banner of a moved or mechanical hunk.
+    pub toggle_fold: bool,
     /// A line number was clicked or dragged: `(line, extend)`.
     pub line_click: Option<(usize, bool)>,
     /// A line comment's Delete button was clicked.
@@ -142,6 +148,7 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
         clear: false,
         toggle_notes: false,
         toggle_note_hide: false,
+        toggle_fold: false,
         line_click: None,
         remove_comment: None,
         split_ratio: None,
@@ -184,7 +191,7 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
             out.toggle_notes = true;
         }
 
-        // 4. Single crisp code surface
+        // 4. Single crisp code surface (or collapsed mechanical/move banner)
         let border_col = if c.selected { pal.faint } else { pal.border };
         egui::Frame::new()
             .fill(pal.surface)
@@ -194,6 +201,42 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
             .show(ui, |ui| {
                 ui.set_width(c.content_w - 2.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
+                if let Some(banner) = &c.mechanical_banner {
+                    let action_text = if c.collapsed {
+                        "Click or press M to expand"
+                    } else {
+                        "Click or press M to collapse"
+                    };
+                    let resp = egui::Frame::new()
+                        .fill(pal.subtle)
+                        .inner_margin(egui::Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(c.content_w - 26.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(banner)
+                                        .font(FontId::proportional(12.0))
+                                        .color(pal.muted),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(action_text)
+                                            .font(FontId::proportional(11.0))
+                                            .color(pal.faint),
+                                    );
+                                });
+                            });
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if resp.clicked() {
+                        out.toggle_fold = true;
+                        out.clicked = true;
+                    }
+                    if c.collapsed {
+                        return;
+                    }
+                }
                 ui.add_space(5.0);
                 if c_rows.split || c_rows.wrap {
                     hunk_rows(ui, h, &c_rows, &mut out);

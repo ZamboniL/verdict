@@ -357,6 +357,7 @@ mod tests {
                     decision: d,
                     note: String::new(),
                     comments: Vec::new(),
+                    mechanical: None,
                 })
                 .collect(),
             file_mode: None,

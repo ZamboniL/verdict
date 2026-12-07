@@ -31,6 +31,7 @@ to see the key list. On macOS, `Cmd` works in place of `Ctrl`.
 | `x` | clear the hunk's decision | |
 | `A` / `R` / `C` | approve / reject / comment on the whole file | |
 | `z` | approve all undecided hunks in noise files | |
+| `Z` | approve all undecided unchanged moved, formatting, and import-reorder hunks | |
 | `Ctrl+A` | approve all remaining undecided hunks | |
 | `!` | promote the hunk's note into a project rule | |
 | `Enter`, `i` | edit the note on the current hunk or file | terminal |
@@ -67,6 +68,7 @@ Pressing a hunk's current decision key a second time clears it.
 | `e`, `Ctrl+O` | open the current file and line in your external editor | |
 | click or select an identifier | highlight all occurrences in the file (`Esc` clears) | |
 | `Space` | fold or unfold the selected file | |
+| `M` | expand or collapse a moved or mechanical hunk | |
 | `t` | toggle the Turn overview | |
 | `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks | |
 | `Ctrl+,`, `,` | open Settings | window |

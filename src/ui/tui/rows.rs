@@ -199,7 +199,21 @@ impl App {
                     flag_rows(rows, Some(hi), flag);
                 }
             }
-            self.line_rows(rows, hi, h);
+            if let Some(mech) = &h.mechanical {
+                let collapsed = self.r.collapsed_hunks.contains(&(rows.fi, hi));
+                let banner = mech.banner(&f.path);
+                let hint = if collapsed {
+                    format!("{banner}  [M to expand]")
+                } else {
+                    format!("{banner}  [M to collapse]")
+                };
+                rows.wrapped(Some(hi), 4, &hint, fg(pal::DIM));
+                if !collapsed {
+                    self.line_rows(rows, hi, h);
+                }
+            } else {
+                self.line_rows(rows, hi, h);
+            }
             decision_rows(rows, hi, h, file_reason);
             if gaps.is_none() && hi + 1 < total {
                 rows.push(RowKind::Blank, Some(hi));

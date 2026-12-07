@@ -178,6 +178,18 @@ impl App {
                     "approved {n} hunk(s) of lockfiles and generated files"
                 )),
             },
+            Command::ApproveMechanical => match self.r.approve_mechanical() {
+                0 if self.r.mechanical_hunks() == 0 => {
+                    self.info("no unchanged moved or mechanical hunks here")
+                }
+                0 => self.info("all mechanical hunks are already decided"),
+                n => self.info(format!("approved {n} moved/mechanical hunk(s)")),
+            },
+            Command::ToggleHunkFold => {
+                if let Some((fi, hi)) = self.r.sel_pair() {
+                    self.r.toggle_hunk_fold(fi, hi);
+                }
+            }
             Command::Note => self.edit_note(),
             Command::GeneralNote => self.open_input(Target::General),
             Command::ToggleCommit => match self.r.toggle_commit() {
