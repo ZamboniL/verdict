@@ -202,3 +202,80 @@ pub fn reset(path: Option<&std::path::Path>) -> ExitCode {
         }
     }
 }
+
+/// `verdict trust [--revoke | --list] [PATH]`: allow or revoke `[review].checks`
+/// from a repository's `.verdict.toml`.
+pub fn trust(path: Option<&std::path::Path>, revoke: bool, list: bool) -> ExitCode {
+    if list {
+        let map = crate::config::list_trusted();
+        if map.is_empty() {
+            println!("No trusted repositories.");
+        } else {
+            for (repo, checks) in map {
+                println!("{repo}");
+                for c in checks {
+                    println!("  {c}");
+                }
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let dir = path.unwrap_or(std::path::Path::new("."));
+    let Some(repo) = git::toplevel(dir) else {
+        eprintln!("verdict: {} is not inside a git repository", dir.display());
+        return ExitCode::FAILURE;
+    };
+
+    if revoke {
+        return match crate::config::revoke_trust(&repo) {
+            Ok(true) => {
+                println!("verdict: revoked trust for {}", repo.display());
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("verdict: {} was not trusted", repo.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("verdict: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    let cfg_path = crate::config::repo_config_path(&repo);
+    let text = match std::fs::read_to_string(&cfg_path) {
+        Ok(t) => t,
+        Err(_) => {
+            eprintln!(
+                "verdict: no {} in {}",
+                crate::config::REPO_CONFIG_FILE,
+                repo.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let info = crate::config::inspect(&text);
+    if let Some(err) = info.parse_error {
+        eprintln!("verdict: {}: {err}", cfg_path.display());
+        return ExitCode::FAILURE;
+    }
+    let checks = crate::config::parse_checks(&text);
+    if checks.is_empty() {
+        println!(
+            "verdict: {} has no checks to trust (other settings already apply automatically)",
+            cfg_path.display()
+        );
+        return ExitCode::SUCCESS;
+    }
+    if let Err(e) = crate::config::trust_repo(&repo, &checks) {
+        eprintln!("verdict: {e}");
+        return ExitCode::FAILURE;
+    }
+    println!("verdict: trusted checks for {}:", repo.display());
+    for c in &checks {
+        println!("  {c}");
+    }
+    ExitCode::SUCCESS
+}

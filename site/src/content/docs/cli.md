@@ -307,6 +307,39 @@ Creates the config directory with an example `config.toml` and empty
 `grammars/`, `themes/`, `extensions/`, and `plugins/` folders. Leaves an
 existing `config.toml` untouched.
 
+### `verdict doctor`
+
+```text
+verdict doctor [--fix] [PATH]
+```
+
+Checks your global `config.toml`, any repository `.verdict.toml` and its trust
+status, installed agent hooks, loaded plugins and syntax grammars, external
+tools (`git`, `rg`, `gh`), and compiled interfaces. Exits non-zero if any check
+fails.
+
+`--fix`
+: Migrates a 0.x `config.toml` to `version = 1` and renames legacy `check` to
+  `checks`, keeping comments and formatting intact.
+
+### `verdict trust`
+
+```text
+verdict trust [PATH]
+verdict trust --revoke [PATH]
+verdict trust --list
+```
+
+Allows `[review].checks` from a repository's `.verdict.toml` to run when
+reviews open. Trust is tied to the exact list of commands in `.verdict.toml`;
+if the list changes, run `verdict trust` again.
+
+`--revoke`
+: Removes trust for the repository at `PATH` (default `.`).
+
+`--list`
+: Prints every trusted repository and its allowed checks.
+
 ### `verdict langs`
 
 Prints the config directory, every available language and alias (custom ones

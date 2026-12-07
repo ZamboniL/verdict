@@ -4,6 +4,8 @@
 
 /// `verdict agent`: what an agent pack reads from a hook's input and replies.
 pub mod agent;
+/// `verdict doctor`: check hooks, config, packs, plugins, and external tools.
+pub mod doctor;
 /// `verdict hook`: the Claude Code hook entry point.
 pub mod hook;
 /// `verdict langs`, `themes`, `lang`, `plugins` and `init`.

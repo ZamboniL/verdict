@@ -22,6 +22,8 @@ If `config.toml` has a syntax error, verdict ignores the file and `verdict
 langs` prints the error.
 
 ```toml
+version = 1
+
 [ui]
 mode = "auto"
 layout = "unified"
@@ -217,6 +219,31 @@ valid values.
 Whether to check GitHub Releases in the background once a day and show update
 notices. Default `true`. Set `check = false` (or click **Stop seeing this** in
 the app) to turn off automatic checks; `verdict update` still works on demand.
+
+## Per-repository `.verdict.toml`
+
+You can commit a `.verdict.toml` file at the root of a repository to share
+`[review]` settings with everyone working on that repo. Settings in
+`.verdict.toml` layer on top of your global `config.toml`:
+
+- `noise` globs are added to your global `noise` list (unless `noise_defaults =
+  false`, which replaces it).
+- `noise_defaults`, `reasons`, `rules_file`, `order`, and
+  `commit_when_approved` override your global values.
+- `checks` are ignored until you trust the repository with `verdict trust`.
+
+Because `checks` runs shell commands, verdict records the exact list of
+commands you trusted in `trusted.json` inside your config directory. If a
+commit changes or adds a check in `.verdict.toml`, verdict skips repo checks
+again until you run `verdict trust`. Run `verdict trust --revoke` to remove
+trust, or `verdict trust --list` to see every trusted repository.
+
+## Config versions and migration
+
+Config files use `version = 1`. Configs written by 0.x versions without a
+`version` field (or using the older `check` spelling in `[review]`) continue to
+work. Run `verdict doctor --fix` to add `version = 1` and rename `check` to
+`checks` while keeping your comments and formatting.
 
 ## See also
 

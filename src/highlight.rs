@@ -106,6 +106,7 @@ struct HighlightCfg {
 
 /// The `config.toml` that `verdict init` writes.
 pub const EXAMPLE_CONFIG: &str = r#"# verdict configuration
+version = 1
 
 [ui]
 # "gui" (native window), "tui" (terminal) or "auto": the window when a display is

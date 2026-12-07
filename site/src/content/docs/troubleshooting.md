@@ -5,7 +5,8 @@ slug: docs/troubleshooting
 
 ## verdict doesn't open when the agent stops
 
-Check these in order:
+Start with `verdict doctor` to check your hooks, config, plugins, and external
+tools at once. If hooks look fine, check these in order:
 
 1. Confirm hooks are installed. Run `verdict setup --hooks --dry-run` to see
    what should be in your settings. Hooks installed with `--project` only apply

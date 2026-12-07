@@ -152,7 +152,12 @@ pub fn run(opts: Opts) -> Result<(), String> {
     let choice = ui::choice(flag, &cfg);
     let mut review = review::Review::new(files, cfg.split, source);
     review.auto_split = cfg.auto_split;
-    review.cfg = config::load();
+    review.cfg = config::load_for(&repo);
+    if !review.cfg.untrusted_repo_checks.is_empty() {
+        eprintln!(
+            "verdict: .verdict.toml defines checks that aren't trusted yet; run `verdict trust` to allow them"
+        );
+    }
     review.extra_notes = extra_notes;
     if post {
         review.github = Some(github.ok_or(

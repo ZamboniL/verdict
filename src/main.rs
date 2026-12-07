@@ -330,6 +330,20 @@ enum Command {
     Pack(commands::pack::PackArgs),
     /// Inspect what an agent pack reads from a hook's input and what it replies
     Agent(commands::agent::AgentArgs),
+    /// Check hooks, config, packs, plugins, and external tools
+    Doctor(commands::doctor::DoctorArgs),
+    /// Allow or revoke checks from a repository's .verdict.toml
+    Trust {
+        /// Repository path (default: .)
+        #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
+        path: Option<PathBuf>,
+        /// Revoke trust for this repository's checks
+        #[arg(long, conflicts_with = "list")]
+        revoke: bool,
+        /// List all trusted repositories and their checks
+        #[arg(long, conflicts_with_all = ["path", "revoke"])]
+        list: bool,
+    },
     /// Check for a newer release and install it
     Update(commands::update::UpdateArgs),
     /// Print shell completion script
@@ -496,6 +510,8 @@ fn dispatch(cli: Cli) -> ExitCode {
         Some(Command::Notes(args)) => notes_cmd::notes(args),
         Some(Command::Pack(args)) => commands::pack::run(args),
         Some(Command::Agent(args)) => commands::agent::run(args),
+        Some(Command::Doctor(args)) => commands::doctor::run(args),
+        Some(Command::Trust { path, revoke, list }) => info::trust(path.as_deref(), revoke, list),
         Some(Command::Hook(args)) => match (args.commit, args.session, args.message) {
             (true, Some(s), Some(m)) => hook::commit(&s, &m),
             _ => hook::run(args.agent.as_deref(), flag),

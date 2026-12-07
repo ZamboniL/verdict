@@ -220,7 +220,7 @@ pub fn tui_child(repo: &Path, dir: &Path) -> std::process::ExitCode {
         review.session = ctx.session;
         review.turn = ctx.turn;
         review.prior = ctx.prior;
-        review.cfg = crate::config::load();
+        review.cfg = crate::config::load_for(repo);
         review.prepare(repo);
         run_tui(repo.to_path_buf(), review, Mode::Hook)
     })();

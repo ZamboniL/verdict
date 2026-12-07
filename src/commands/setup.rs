@@ -623,14 +623,14 @@ pub struct Stale {
     /// The settings file.
     pub file: PathBuf,
     /// The agent pack this setup belongs to.
-    agent: String,
+    pub agent: String,
     project: bool,
     /// The hook command already there, kept when the setup is refreshed.
     command: String,
     /// Whether the skill is installed next to it, so a refresh updates it too.
     skill: bool,
     /// What it's missing, for the question.
-    missing: Vec<&'static str>,
+    pub missing: Vec<&'static str>,
 }
 
 /// The hook command verdict's hooks in `settings` run, if it has any.

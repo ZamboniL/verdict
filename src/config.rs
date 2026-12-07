@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The `[review]` table of config.toml: what counts as noise, the saved reasons,
-//! the checks to run, where project rules go, and the order files are shown in.
+//! The `[review]` table of config.toml and per-repo `.verdict.toml`: what counts
+//! as noise, the saved reasons, the checks to run, where project rules go, and
+//! the order files are shown in.
 //!
 //! ```toml
+//! version = 1
+//!
 //! [review]
 //! noise = ["docs/generated/**"]   # added to the built-in lockfile/generated list
 //! noise_defaults = true           # false: only your own patterns
@@ -12,6 +15,35 @@
 //! order = "risk"                  # or "path": the order git lists them in
 //! commit_when_approved = false    # true: ask for a commit when all is approved
 //! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Current config schema version.
+pub const CONFIG_VERSION: i64 = 1;
+
+/// Per-repository config file checked at the repository root.
+pub const REPO_CONFIG_FILE: &str = ".verdict.toml";
+
+const KNOWN_TOP_LEVEL_KEYS: &[&str] = &[
+    "version",
+    "ui",
+    "review",
+    "highlight",
+    "languages",
+    "update",
+];
+
+const KNOWN_REVIEW_KEYS: &[&str] = &[
+    "noise",
+    "noise_defaults",
+    "reasons",
+    "checks",
+    "check",
+    "rules_file",
+    "order",
+    "commit_when_approved",
+];
 
 /// Shown as quick picks for a reason or comment when the config has none.
 pub const DEFAULT_REASONS: &[&str] = &[
@@ -42,6 +74,9 @@ pub struct ReviewConfig {
     /// Ask the agent to commit when every hunk is approved and there's no other
     /// feedback.
     pub commit_when_approved: bool,
+    /// Checks found in `.verdict.toml` that were skipped because the repository
+    /// isn't trusted yet (or its checks changed since it was trusted).
+    pub untrusted_repo_checks: Vec<String>,
 }
 
 impl Default for ReviewConfig {
@@ -54,8 +89,130 @@ impl Default for ReviewConfig {
             rules_file: "CLAUDE.md".into(),
             risk_order: true,
             commit_when_approved: false,
+            untrusted_repo_checks: Vec::new(),
         }
     }
+}
+
+/// What [`inspect`] found in a `config.toml` or `.verdict.toml` file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigInspection {
+    /// Syntax error if the file failed to parse as TOML.
+    pub parse_error: Option<String>,
+    /// Top-level `version` integer, if present.
+    pub version: Option<i64>,
+    /// Top-level `version` was present, but not an integer.
+    pub invalid_version: bool,
+    /// Deprecated keys still accepted for 0.x compatibility (e.g. `review.check`).
+    pub legacy_keys: Vec<String>,
+    /// Unrecognized top-level or `[review]` keys.
+    pub unknown_keys: Vec<String>,
+}
+
+impl ConfigInspection {
+    /// True if [`migrate`] would update this file (missing `version = 1` or legacy keys).
+    pub fn needs_migration(&self) -> bool {
+        self.parse_error.is_none()
+            && !self.invalid_version
+            && (self.version.is_none() || !self.legacy_keys.is_empty())
+    }
+}
+
+/// Inspect a `config.toml` or `.verdict.toml` without failing on 0.x files.
+pub fn inspect(text: &str) -> ConfigInspection {
+    let mut out = ConfigInspection::default();
+    let table = match text.parse::<toml::Table>() {
+        Ok(t) => t,
+        Err(e) => {
+            out.parse_error = Some(e.message().to_owned());
+            return out;
+        }
+    };
+    if let Some(v) = table.get("version") {
+        match v.as_integer() {
+            Some(n) => out.version = Some(n),
+            None => out.invalid_version = true,
+        }
+    }
+    for k in table.keys() {
+        if !KNOWN_TOP_LEVEL_KEYS.contains(&k.as_str()) {
+            out.unknown_keys.push(k.clone());
+        }
+    }
+    if let Some(review) = table.get("review").and_then(toml::Value::as_table) {
+        if review.contains_key("check") {
+            out.legacy_keys.push("review.check".into());
+        }
+        for k in review.keys() {
+            if !KNOWN_REVIEW_KEYS.contains(&k.as_str()) {
+                out.unknown_keys.push(format!("review.{k}"));
+            }
+        }
+    }
+    out
+}
+
+/// Migrate a 0.x `config.toml` to v1 in place, preserving comments and formatting.
+/// Returns `Ok(None)` if the file is already at v1 with no legacy keys.
+pub fn migrate(text: &str) -> Result<Option<String>, String> {
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| e.to_string())?;
+    let mut changed = false;
+
+    if !doc.contains_key("version") {
+        // Insert `version = 1` before the first table so it stays at the top level.
+        let existing = doc.to_string();
+        let prefix = if existing.trim().is_empty() {
+            format!("version = {CONFIG_VERSION}\n")
+        } else {
+            let mut header = Vec::new();
+            let mut rest = Vec::new();
+            let mut in_header = true;
+            for line in existing.lines() {
+                if in_header && (line.starts_with('#') || line.trim().is_empty()) {
+                    header.push(line);
+                } else {
+                    in_header = false;
+                    rest.push(line);
+                }
+            }
+            let mut rebuilt = String::new();
+            for h in &header {
+                rebuilt.push_str(h);
+                rebuilt.push('\n');
+            }
+            rebuilt.push_str(&format!("version = {CONFIG_VERSION}\n"));
+            if !rest.is_empty() && !header.last().is_some_and(|l| l.trim().is_empty()) {
+                rebuilt.push('\n');
+            }
+            for r in rest {
+                rebuilt.push_str(r);
+                rebuilt.push('\n');
+            }
+            rebuilt
+        };
+        doc = prefix
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|e| e.to_string())?;
+        changed = true;
+    }
+
+    if let Some(review) = doc.get_mut("review").and_then(|r| r.as_table_mut())
+        && review.contains_key("check")
+    {
+        if !review.contains_key("checks") {
+            let val = review.remove("check");
+            if let Some(item) = val {
+                review.insert("checks", item);
+            }
+        } else {
+            review.remove("check");
+        }
+        changed = true;
+    }
+
+    Ok(changed.then(|| doc.to_string()))
 }
 
 fn strings(v: Option<&toml::Value>) -> Option<Vec<String>> {
@@ -108,12 +265,142 @@ pub fn parse(text: &str) -> ReviewConfig {
     c
 }
 
+/// Overlay a repository `.verdict.toml` onto `base`.
+///
+/// Repo `checks` are only applied when `checks_trusted` is true; otherwise they
+/// are recorded in `untrusted_repo_checks` so verdict can warn the user.
+pub fn overlay_repo(base: &ReviewConfig, text: &str, checks_trusted: bool) -> ReviewConfig {
+    let mut c = base.clone();
+    let Ok(v) = text.parse::<toml::Table>() else {
+        return c;
+    };
+    let Some(t) = v.get("review").and_then(|r| r.as_table()) else {
+        return c;
+    };
+    if let Some(b) = t.get("noise_defaults").and_then(toml::Value::as_bool) {
+        c.noise_defaults = b;
+        if !b {
+            c.noise.clear();
+        }
+    }
+    if let Some(n) = strings(t.get("noise")) {
+        for g in n {
+            if !c.noise.contains(&g) {
+                c.noise.push(g);
+            }
+        }
+    }
+    if let Some(r) = strings(t.get("reasons")) {
+        c.reasons = r;
+    }
+    if let Some(ch) = strings(t.get("checks").or_else(|| t.get("check"))) {
+        if checks_trusted {
+            c.checks = ch;
+        } else if !ch.is_empty() {
+            c.untrusted_repo_checks = ch;
+        }
+    }
+    if let Some(f) = t
+        .get("rules_file")
+        .and_then(|f| f.as_str())
+        .filter(|f| !f.trim().is_empty())
+    {
+        c.rules_file = f.to_owned();
+    }
+    if let Some(o) = t.get("order").and_then(|o| o.as_str()) {
+        c.risk_order = o != "path";
+    }
+    if let Some(b) = t.get("commit_when_approved").and_then(toml::Value::as_bool) {
+        c.commit_when_approved = b;
+    }
+    c
+}
+
+/// Extract `[review].checks` from a `.verdict.toml` file, if any.
+pub fn parse_checks(text: &str) -> Vec<String> {
+    let Ok(v) = text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let Some(t) = v.get("review").and_then(|r| r.as_table()) else {
+        return Vec::new();
+    };
+    strings(t.get("checks").or_else(|| t.get("check"))).unwrap_or_default()
+}
+
+/// Path to `<repo>/.verdict.toml`.
+pub fn repo_config_path(repo: &Path) -> PathBuf {
+    repo.join(REPO_CONFIG_FILE)
+}
+
+/// Canonical repository key used in `trusted.json`.
+fn repo_key(repo: &Path) -> String {
+    let p = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let s = p.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
+}
+
+/// Path to `~/.config/verdict/trusted.json`.
+pub fn trust_store_path() -> PathBuf {
+    crate::highlight::config_dir().join("trusted.json")
+}
+
+/// Read the map of trusted repositories -> exact trusted `checks` list.
+pub fn list_trusted() -> BTreeMap<String, Vec<String>> {
+    let Ok(text) = std::fs::read_to_string(trust_store_path()) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+/// True when `repo` is trusted for this exact `checks` list.
+pub fn is_trusted(repo: &Path, checks: &[String]) -> bool {
+    if checks.is_empty() {
+        return true;
+    }
+    let map = list_trusted();
+    map.get(&repo_key(repo))
+        .is_some_and(|saved| saved == checks)
+}
+
+/// Trust `checks` for `repo` in `trusted.json`.
+pub fn trust_repo(repo: &Path, checks: &[String]) -> Result<(), String> {
+    let mut map = list_trusted();
+    map.insert(repo_key(repo), checks.to_vec());
+    let json = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+    crate::store::write_atomic(&trust_store_path(), format!("{json}\n")).map_err(|e| e.to_string())
+}
+
+/// Revoke trust for `repo`. Returns `Ok(true)` if an entry was removed.
+pub fn revoke_trust(repo: &Path) -> Result<bool, String> {
+    let mut map = list_trusted();
+    let removed = map.remove(&repo_key(repo)).is_some();
+    if removed {
+        let json = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+        crate::store::write_atomic(&trust_store_path(), format!("{json}\n"))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(removed)
+}
+
 /// The `[review]` table of the user's config.toml.
 pub fn load() -> ReviewConfig {
     let path = crate::highlight::config_dir().join("config.toml");
     std::fs::read_to_string(path)
         .map(|t| parse(&t))
         .unwrap_or_default()
+}
+
+/// The `[review]` table for `repo`: global `config.toml` layered with
+/// `<repo>/.verdict.toml` when present.
+pub fn load_for(repo: &Path) -> ReviewConfig {
+    let base = load();
+    let path = repo_config_path(repo);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return base;
+    };
+    let checks = parse_checks(&text);
+    let trusted = is_trusted(repo, &checks);
+    overlay_repo(&base, &text, trusted)
 }
 
 #[cfg(test)]
@@ -124,6 +411,7 @@ mod tests {
     fn parses_the_review_table() {
         let c = parse(
             r#"
+            version = 1
             [ui]
             mode = "tui"
             [review]
@@ -145,5 +433,49 @@ mod tests {
         assert!(c.commit_when_approved);
         assert_eq!(parse("not toml ["), ReviewConfig::default());
         assert_eq!(parse("[ui]\nmode='gui'"), ReviewConfig::default());
+    }
+
+    #[test]
+    fn inspects_and_migrates_0x_config() {
+        let old = "# My config\n[review]\ncheck = \"cargo test\"\norder = \"path\"\n";
+        let info = inspect(old);
+        assert!(info.parse_error.is_none());
+        assert_eq!(info.version, None);
+        assert_eq!(info.legacy_keys, ["review.check"]);
+        assert!(info.needs_migration());
+
+        let migrated = migrate(old).unwrap().expect("should migrate");
+        assert!(migrated.contains("# My config"));
+        assert!(migrated.contains("version = 1"));
+        assert!(migrated.contains("checks = \"cargo test\""));
+        assert!(!migrated.contains("check ="));
+
+        let after = inspect(&migrated);
+        assert_eq!(after.version, Some(1));
+        assert!(after.legacy_keys.is_empty());
+        assert!(!after.needs_migration());
+        assert_eq!(migrate(&migrated).unwrap(), None);
+    }
+
+    #[test]
+    fn repo_overlay_respects_trust_for_checks() {
+        let base = parse("[review]\nnoise = [\"global/**\"]\nchecks = [\"echo global\"]\n");
+        let repo_toml = r#"
+            version = 1
+            [review]
+            noise = ["repo/**"]
+            rules_file = "AGENTS.md"
+            checks = ["cargo test"]
+        "#;
+
+        let untrusted = overlay_repo(&base, repo_toml, false);
+        assert_eq!(untrusted.noise, ["global/**", "repo/**"]);
+        assert_eq!(untrusted.rules_file, "AGENTS.md");
+        assert_eq!(untrusted.checks, ["echo global"]);
+        assert_eq!(untrusted.untrusted_repo_checks, ["cargo test"]);
+
+        let trusted = overlay_repo(&base, repo_toml, true);
+        assert_eq!(trusted.checks, ["cargo test"]);
+        assert!(trusted.untrusted_repo_checks.is_empty());
     }
 }
