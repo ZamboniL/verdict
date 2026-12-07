@@ -130,6 +130,26 @@ fn flag_note(f: &Flag, pal: &Palette) -> CardNote {
     }
 }
 
+fn tour_note(step: &crate::notes::PlacedTourStep, total: usize, pal: &Palette) -> CardNote {
+    let mut text = format!("Tour {}/{total}: {}", step.number, step.title);
+    if !step.description.is_empty() {
+        text.push_str(" — ");
+        text.push_str(
+            &step
+                .description
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    CardNote {
+        icon: Icon::Message,
+        color: pal.blue,
+        text,
+        tip: Some("Guided tour step (press ) / ( to step through the tour)".to_owned()),
+    }
+}
+
 fn agent_note(n: &Note, reply: bool, pal: &Palette) -> CardNote {
     let mut text = format!("{}{}", if reply { "↳ " } else { "" }, n.headline());
     if !n.rationale.trim().is_empty() {
@@ -161,11 +181,16 @@ fn prior_note(a: &Asked, pal: &Palette) -> CardNote {
 impl FileSection<'_> {
     fn hunk_notes(&self, hi: usize, pal: &Palette) -> Vec<CardNote> {
         let mut v: Vec<CardNote> = self
-            .linked
-            .on_hunk(self.fi, hi)
-            .map(|i| prior_note(&self.prior[i], pal))
+            .notes
+            .tour_on_hunk(self.fi, hi)
+            .map(|s| tour_note(s, self.notes.tour.len(), pal))
             .collect();
-        let reply = !v.is_empty();
+        v.extend(
+            self.linked
+                .on_hunk(self.fi, hi)
+                .map(|i| prior_note(&self.prior[i], pal)),
+        );
+        let reply = v.iter().any(|n| n.color == pal.violet);
         v.extend(
             self.notes
                 .on_hunk(self.fi, hi)
@@ -207,6 +232,11 @@ impl FileSection<'_> {
         let reply = v.len() > before;
         v.extend(
             self.notes
+                .tour_on_file(self.fi)
+                .map(|s| tour_note(s, self.notes.tour.len(), pal)),
+        );
+        v.extend(
+            self.notes
                 .on_file(self.fi)
                 .map(|n| agent_note(n, reply, pal)),
         );
@@ -215,6 +245,90 @@ impl FileSection<'_> {
 }
 
 impl App {
+    fn tour_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let total = self.r.notes.tour.len();
+        if total == 0 {
+            return;
+        }
+        let sel = self.r.sel_pair();
+        let active = sel
+            .and_then(|(fi, hi)| {
+                self.r
+                    .notes
+                    .tour
+                    .iter()
+                    .find(|s| s.file == fi && s.hunk == Some(hi))
+                    .or_else(|| {
+                        self.r
+                            .notes
+                            .tour
+                            .iter()
+                            .find(|s| s.file == fi && s.hunk.is_none())
+                    })
+                    .or_else(|| self.r.notes.tour.iter().find(|s| s.file == fi))
+            })
+            .cloned();
+
+        let mut step_dir: Option<bool> = None;
+        egui::Frame::new()
+            .fill(pal.subtle)
+            .stroke(Stroke::new(1.0, pal.border_soft))
+            .inner_margin(egui::Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let badge = match &active {
+                        Some(s) => format!("GUIDED TOUR · {}/{total}", s.number),
+                        None => format!("GUIDED TOUR · {total} steps"),
+                    };
+                    ui.label(
+                        RichText::new(badge)
+                            .font(sans_semibold(10.5))
+                            .color(pal.blue),
+                    );
+                    if let Some(s) = &active {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(&s.title)
+                                .font(sans_semibold(12.5))
+                                .color(pal.text),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if text_link(ui, "Next ›", pal.blue, pal.text)
+                            .on_hover_text("Next tour step — press )")
+                            .clicked()
+                        {
+                            step_dir = Some(true);
+                        }
+                        ui.add_space(8.0);
+                        if text_link(ui, "‹ Prev", pal.muted, pal.text)
+                            .on_hover_text("Previous tour step — press (")
+                            .clicked()
+                        {
+                            step_dir = Some(false);
+                        }
+                    });
+                });
+                if let Some(s) = &active
+                    && !s.description.is_empty()
+                {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(&s.description)
+                            .font(sans_light(12.0))
+                            .color(pal.muted),
+                    );
+                }
+            });
+        if let Some(forward) = step_dir
+            && let Some((n, t, title)) = self.r.next_tour_step(forward)
+        {
+            self.focus.scroll_to_sel = true;
+            self.notice = Some(format!("Tour {n}/{t}: {title}"));
+        }
+    }
+
     pub(super) fn diff_view(&mut self, ui: &mut egui::Ui, pal: &Palette) {
         self.r.fit_layout(ui.available_width() >= 1360.0);
         if self.r.files.is_empty() {
@@ -239,6 +353,10 @@ impl App {
         // The search bar, when open, then its matches as they stand after any edit there.
         if self.search.is_active() {
             self.search_bar(ui, pal);
+        }
+        // Pinned guided tour bar so the current chapter stays visible while reviewing hunks.
+        if !self.r.notes.tour.is_empty() {
+            self.tour_bar(ui, pal);
         }
         // Owned, so the view can hold it while the review's files are drawn.
         let compiled_search = self.search.compiled().cloned();

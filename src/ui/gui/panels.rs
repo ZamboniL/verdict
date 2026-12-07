@@ -916,6 +916,7 @@ impl App {
         let list_h = (ui.available_height() - bottom_h).max(80.0);
 
         let mut jump = None;
+        let mut jump_tour: Option<(usize, usize)> = None;
         let mut toggle_dir: Option<String> = None;
         let mut fold_dir: Option<(String, Vec<usize>)> = None;
         let mut approve_dir: Option<(String, Vec<usize>)> = None;
@@ -937,6 +938,90 @@ impl App {
                     return;
                 }
                 let cur_file = self.r.cur_file();
+                let cur_sel = self.r.sel_pair();
+                if !self.r.notes.tour.is_empty() {
+                    rail_section_header(
+                        ui,
+                        "GUIDED TOUR",
+                        &format!("{}", self.r.notes.tour.len()),
+                        pal.blue,
+                        pal,
+                    );
+                    for step in &self.r.notes.tour {
+                        let target_hunk = step.hunk.unwrap_or(0);
+                        let is_cur = match step.hunk {
+                            Some(hi) => cur_sel == Some((step.file, hi)),
+                            None => cur_file == Some(step.file),
+                        };
+                        let (rect, resp) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let hover_tip = if step.description.is_empty() {
+                            format!(
+                                "{}. {} ({})",
+                                step.number,
+                                step.title,
+                                self.r.files.get(step.file).map_or("", |f| f.path.as_str())
+                            )
+                        } else {
+                            format!("{}. {}\n{}", step.number, step.title, step.description)
+                        };
+                        let resp = resp.on_hover_text(hover_tip);
+                        if resp.clicked() {
+                            jump_tour = Some((step.file, target_hunk));
+                        }
+                        let p = ui.painter().with_clip_rect(rect);
+                        if is_cur {
+                            p.rect_filled(rect, 5, pal.subtle);
+                            let bar = Rect::from_min_max(
+                                pos2(rect.left() + 1.0, rect.top() + 5.0),
+                                pos2(rect.left() + 3.5, rect.bottom() - 5.0),
+                            );
+                            p.rect_filled(bar, 2, pal.blue);
+                        } else if resp.hovered() {
+                            p.rect_filled(rect, 5, pal.subtle);
+                        }
+                        let num = format!("{}.", step.number);
+                        let num_galley = p.layout_no_wrap(
+                            num,
+                            sans_semibold(11.0),
+                            if is_cur { pal.blue } else { pal.muted },
+                        );
+                        let num_x = rect.left() + 8.0;
+                        let num_y = rect.center().y - num_galley.size().y / 2.0;
+                        let text_x = num_x + num_galley.size().x + 5.0;
+                        p.galley(pos2(num_x, num_y), num_galley, pal.blue);
+                        let max_w = (rect.right() - text_x - 8.0).max(0.0);
+                        let title_font = if is_cur {
+                            sans_semibold(11.5)
+                        } else {
+                            sans_light(11.5)
+                        };
+                        let fitted = fit_end(&step.title, max_w, |s| {
+                            p.layout_no_wrap(s.to_owned(), title_font.clone(), pal.text)
+                                .size()
+                                .x
+                        });
+                        let title_galley = p.layout_no_wrap(
+                            fitted,
+                            title_font,
+                            if is_cur { pal.text } else { pal.muted },
+                        );
+                        let title_y = rect.center().y - title_galley.size().y / 2.0;
+                        p.galley(pos2(text_x, title_y), title_galley, pal.text);
+                    }
+                    ui.add_space(6.0);
+                    rail_section_header(
+                        ui,
+                        "FILES",
+                        &format!("{}", self.r.files.len()),
+                        pal.faint,
+                        pal,
+                    );
+                }
                 for row in &rows {
                     match row {
                         crate::rail::RailRow::Dir {
@@ -1159,6 +1244,11 @@ impl App {
         }
         if let Some(fi) = jump {
             self.r.select_file(fi);
+            self.tab = Tab::Review;
+        }
+        if let Some((fi, hi)) = jump_tour {
+            self.r.jump_to(fi, hi, None, None);
+            self.focus.scroll_to_sel = true;
             self.tab = Tab::Review;
         }
 
@@ -1517,6 +1607,39 @@ fn segmented_tab(
 }
 
 /// Full-width subtle action button at the bottom of the file rail.
+fn rail_section_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    count: &str,
+    accent: Color32,
+    pal: &Palette,
+) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = ui.painter().with_clip_rect(rect);
+    let label_galley = p.layout_no_wrap(title.to_owned(), sans_semibold(10.0), accent);
+    let count_galley = p.layout_no_wrap(count.to_owned(), sans_light(10.0), pal.faint);
+    let lx = rect.left() + 6.0;
+    let ly = rect.center().y - label_galley.size().y / 2.0;
+    let cx = (rect.right() - count_galley.size().x - 6.0).max(lx + label_galley.size().x + 8.0);
+    let cy = rect.center().y - count_galley.size().y / 2.0;
+    let rule_x0 = lx + label_galley.size().x + 8.0;
+    let rule_x1 = cx - 8.0;
+    p.galley(pos2(lx, ly), label_galley, accent);
+    if rule_x1 > rule_x0 + 4.0 {
+        p.line_segment(
+            [
+                pos2(rule_x0, rect.center().y),
+                pos2(rule_x1, rect.center().y),
+            ],
+            Stroke::new(1.0, pal.border_soft),
+        );
+    }
+    p.galley(pos2(cx, cy), count_galley, pal.faint);
+}
+
 fn rail_action_button(
     ui: &mut egui::Ui,
     label: &str,

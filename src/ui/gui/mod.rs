@@ -852,6 +852,18 @@ impl App {
                     self.notice = Some("The agent hasn't written a note on any hunk.".into());
                 }
             }
+            Command::NextTourStep { forward } => {
+                self.tab = Tab::Review;
+                match self.r.next_tour_step(forward) {
+                    Some((n, total, title)) => {
+                        self.focus.scroll_to_sel = true;
+                        self.notice = Some(format!("Tour {n}/{total}: {title}"));
+                    }
+                    None => {
+                        self.notice = Some("No guided tour in this review.".into());
+                    }
+                }
+            }
             Command::Decide(d) => {
                 self.tab = Tab::Review;
                 self.set_decision(d);

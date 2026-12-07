@@ -98,6 +98,7 @@ verdict note src/limiter.rs:31-33 "Refill by elapsed time, not all at once" \
   --why "A burst after a long idle period used to refill the whole bucket."
 verdict note src/limiter.rs:18 "Temporary debug output, removed in the next step" --confidence low
 verdict note --file src/limiter.rs "Proportional refill for the token bucket"
+verdict note --tour src/limiter.rs:31-33 "1. Proportional refill math" --why "Start here, then check callers."
 verdict note --summary "Proportional refill, plus tracing for the next step."
 ```
 
@@ -109,6 +110,8 @@ verdict note --summary "Proportional refill, plus tracing for the next step."
 - `--confidence low` tells the reviewer where to look hardest. Be honest.
 - Many notes at once: `verdict note --stdin` with
   `{"files":[{"path":"a.rs","annotations":[{"newRange":[3,9],"summary":"...","rationale":"..."}]}]}`.
+- Send a whole guided tour in one call: `verdict note --tour --stdin` with one
+  `PATH[:LINE[-END]] | title | why` line per step (or a JSON array).
 
 ## When the review comes back
 

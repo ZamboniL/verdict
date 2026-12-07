@@ -118,6 +118,10 @@ impl App {
                     self.info("the agent hasn't written a note on any hunk");
                 }
             }
+            Command::NextTourStep { forward } => match self.r.next_tour_step(forward) {
+                Some((n, total, title)) => self.info(format!("tour {n}/{total}: {title}")),
+                None => self.info("no guided tour in this review"),
+            },
             Command::Decide(d) => return self.set_decision(d),
             Command::File(d) => return self.file_action(d),
             Command::Clear => self.r.clear(),

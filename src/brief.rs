@@ -219,6 +219,9 @@ pub fn sections(r: &Review) -> Vec<Section> {
         s.text = Some(p.to_owned());
         out.push(s);
     }
+    if let Some(s) = guided_tour(r) {
+        out.push(s);
+    }
     if let Some(s) = agent_notes(r) {
         out.push(s);
     }
@@ -252,6 +255,32 @@ pub fn sections(r: &Review) -> Vec<Section> {
         out.insert(files_at, files(r));
     }
     out
+}
+
+fn guided_tour(r: &Review) -> Option<Section> {
+    if r.notes.tour.is_empty() {
+        return None;
+    }
+    let mut s = Section::new("Guided tour");
+    for step in &r.notes.tour {
+        let mut line = Line::new(Tone::Text, format!("{}. {}", step.number, step.title));
+        if let Some(f) = r.files.get(step.file) {
+            line.meta = Some(match step.hunk {
+                Some(hi) => format!("{} (hunk {})", f.path, hi + 1),
+                None => f.path.clone(),
+            });
+        }
+        line.target = Some(match step.hunk {
+            Some(hi) => Target::Hunk(step.file, hi),
+            None => Target::File(step.file),
+        });
+        if !step.description.is_empty() {
+            line.detail = Some(step.description.clone());
+            line.open = true;
+        }
+        s.lines.push(line);
+    }
+    Some(s)
 }
 
 fn agent_notes(r: &Review) -> Option<Section> {

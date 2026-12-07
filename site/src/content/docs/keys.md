@@ -16,6 +16,7 @@ to see the key list. On macOS, `Cmd` works in place of `Ctrl`.
 | `g` / `G`, `Home` / `End` | first / last hunk | |
 | `n` | next undecided hunk | |
 | `}` / `{` | next / previous hunk with an agent note | |
+| `)` / `(` | next / previous step in the guided tour | |
 | `h` / `l`, `←` / `→` | scroll sideways | |
 | `0` | scroll back to the left edge | |
 | `Ctrl+D` / `Ctrl+U`, `PageDown` / `PageUp` | scroll half a page | terminal |

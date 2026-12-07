@@ -44,12 +44,15 @@ pub struct NoteArgs {
     #[arg(long)]
     pub old: bool,
     /// Set the overall summary of the change (shown in the turn panel)
-    #[arg(long, conflicts_with_all = ["stdin", "file", "why", "confidence", "hunk", "old"])]
+    #[arg(long, conflicts_with_all = ["stdin", "file", "tour", "why", "confidence", "hunk", "old"])]
     pub summary: bool,
     /// Set the summary for a single file (shown at the top of its card)
-    #[arg(long, conflicts_with_all = ["stdin", "summary", "why", "confidence", "hunk", "old"])]
+    #[arg(long, conflicts_with_all = ["stdin", "summary", "tour", "why", "confidence", "hunk", "old"])]
     pub file: bool,
-    /// Read a JSON batch of notes from stdin
+    /// Add an ordered walkthrough step for a guided tour (`PATH[:LINE[-END]] "title"`)
+    #[arg(long, conflicts_with_all = ["summary", "file", "confidence", "old"])]
+    pub tour: bool,
+    /// Read a JSON batch of notes (or with `--tour`, JSON or `PATH | title | why` lines) from stdin
     #[arg(long, conflicts_with_all = ["summary", "file", "why", "confidence", "hunk", "old", "pos"])]
     pub stdin: bool,
     /// Target (`PATH[:LINE[-END]]`) followed by the note summary
@@ -128,6 +131,16 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
         std::io::stdin()
             .read_to_string(&mut text)
             .map_err(|e| e.to_string())?;
+        if args.tour {
+            let steps = parse_tour_batch(&repo, &cwd, &text)?;
+            let n = steps.len();
+            notes::update(&repo, |all| {
+                for step in steps {
+                    all.add_tour(step);
+                }
+            })?;
+            return Ok(format!("verdict: added {n} tour step(s)"));
+        }
         let mut batch = notes::parse(&text)?;
         for f in &mut batch.files {
             // Paths in a batch are repo-relative already; tidy "./x" and "\" spellings.
@@ -137,6 +150,9 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
                     n.author.clone_from(&author);
                 }
             }
+        }
+        for step in &mut batch.tour {
+            step.path = step.path.trim_start_matches("./").replace('\\', "/");
         }
         let n = batch.count();
         notes::update(&repo, |all| all.merge(batch))?;
@@ -162,6 +178,24 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
         notes::update(&repo, |n| n.set_file_summary(&path, &summary))?;
         return Ok(format!("verdict: summary of {path} saved"));
     }
+    if args.tour {
+        let step = notes::TourStep {
+            title: summary.trim().to_owned(),
+            description: why.trim().to_owned(),
+            path: path.clone(),
+            new_range: lines,
+            hunk: if lines.is_some() {
+                None
+            } else {
+                args.hunk.map(std::num::NonZeroUsize::get)
+            },
+        };
+        let mut num = 0;
+        notes::update(&repo, |n| {
+            num = n.add_tour(step);
+        })?;
+        return Ok(format!("verdict: tour step {num} on {path} saved"));
+    }
     let note = Note {
         new_range: lines.filter(|_| !args.old),
         old_range: lines.filter(|_| args.old),
@@ -182,6 +216,71 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
     } else {
         format!("verdict: note on {path}, {place}, saved")
     })
+}
+
+/// Parse a batch of tour steps from stdin: either a JSON array of `TourStep`
+/// (or a `NoteFile` JSON with `tour`), or lines of `PATH[:LINE[-END]] | title [| description]`.
+fn parse_tour_batch(repo: &Path, cwd: &Path, text: &str) -> Result<Vec<notes::TourStep>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("stdin is empty".into());
+    }
+    if trimmed.starts_with('[') {
+        let mut steps: Vec<notes::TourStep> =
+            serde_json::from_str(trimmed).map_err(|e| format!("invalid tour JSON: {e}"))?;
+        for s in &mut steps {
+            s.path = s.path.trim_start_matches("./").replace('\\', "/");
+        }
+        if steps.is_empty() {
+            return Err("tour JSON array is empty".into());
+        }
+        let nf = NoteFile {
+            tour: steps.clone(),
+            ..NoteFile::default()
+        };
+        notes::parse(&serde_json::to_string(&nf).map_err(|e| e.to_string())?)?;
+        return Ok(steps);
+    }
+    if trimmed.starts_with('{') {
+        let mut batch = notes::parse(trimmed)?;
+        for s in &mut batch.tour {
+            s.path = s.path.trim_start_matches("./").replace('\\', "/");
+        }
+        if batch.tour.is_empty() {
+            return Err("JSON object has no `tour` steps".into());
+        }
+        return Ok(batch.tour);
+    }
+
+    let mut steps = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.splitn(3, '|').map(str::trim);
+        let target = parts.next().unwrap_or("");
+        let title = parts.next().unwrap_or("");
+        let description = parts.next().unwrap_or("");
+        if target.is_empty() || title.is_empty() {
+            return Err(format!(
+                "line {}: expected `PATH[:LINE[-END]] | title [| description]`",
+                idx + 1
+            ));
+        }
+        let (path, lines) = notes::parse_target(repo, cwd, target)?;
+        steps.push(notes::TourStep {
+            title: title.to_owned(),
+            description: description.to_owned(),
+            path,
+            new_range: lines,
+            hunk: None,
+        });
+    }
+    if steps.is_empty() {
+        return Err("no tour steps found on stdin".into());
+    }
+    Ok(steps)
 }
 
 /// `verdict notes ...`.
@@ -235,6 +334,22 @@ pub fn render(n: &NoteFile) -> String {
     if !n.summary.is_empty() {
         s.push_str(&format!("Summary: {}\n\n", n.summary));
     }
+    if !n.tour.is_empty() {
+        s.push_str("Tour:\n");
+        for (i, step) in n.tour.iter().enumerate() {
+            let loc = match (step.new_range, step.hunk) {
+                (Some([a, b]), _) if a == b => format!("{}:{a}", step.path),
+                (Some([a, b]), _) => format!("{}:{a}-{b}", step.path),
+                (None, Some(h)) => format!("{} (hunk {h})", step.path),
+                (None, None) => step.path.clone(),
+            };
+            s.push_str(&format!("  {}. {} [{loc}]\n", i + 1, step.title));
+            for l in step.description.lines() {
+                s.push_str(&format!("      {l}\n"));
+            }
+        }
+        s.push('\n');
+    }
     for f in &n.files {
         s.push_str(&format!("{}\n", f.path));
         if !f.summary.is_empty() {
@@ -284,4 +399,33 @@ fn print_reviewer(repo: &Path, json: bool) -> ExitCode {
         println!("{what} [{}]{note}", i.decision);
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tour_batch_tests {
+    use super::*;
+
+    #[test]
+    fn parses_line_and_json_tour_batches() {
+        let repo = crate::testutil::temp_dir("tour-batch");
+        let lines = "\
+            # comment\n\
+            src/a.rs:10-20 | First step | Why it matters\n\
+            src/b.rs | Second step\n\
+        ";
+        let steps = parse_tour_batch(&repo, &repo, lines).unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].path, "src/a.rs");
+        assert_eq!(steps[0].new_range, Some([10, 20]));
+        assert_eq!(steps[0].title, "First step");
+        assert_eq!(steps[0].description, "Why it matters");
+        assert_eq!(steps[1].path, "src/b.rs");
+        assert_eq!(steps[1].new_range, None);
+
+        let json = r#"[{"path":"src/c.rs","title":"From JSON","description":"Fast batch"}]"#;
+        let jsteps = parse_tour_batch(&repo, &repo, json).unwrap();
+        assert_eq!(jsteps.len(), 1);
+        assert_eq!(jsteps[0].path, "src/c.rs");
+        assert_eq!(jsteps[0].title, "From JSON");
+    }
 }

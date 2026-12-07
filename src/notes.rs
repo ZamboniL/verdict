@@ -23,6 +23,25 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// One step of an agent-guided walkthrough of the change.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TourStep {
+    /// Short chapter title, e.g. "Add token bucket state".
+    pub title: String,
+    /// Optional longer explanation of why this step matters.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Repo-relative, `/`-separated file path.
+    pub path: String,
+    /// Optional 1-based inclusive line range in the new version of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_range: Option<[usize; 2]>,
+    /// Optional 1-based hunk number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hunk: Option<usize>,
+}
+
 /// The notes file: Hunk's agent-context format.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct NoteFile {
@@ -33,6 +52,9 @@ pub struct NoteFile {
     pub summary: String,
     #[serde(default)]
     pub files: Vec<FileNotes>,
+    /// Ordered walkthrough steps across files and hunks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tour: Vec<TourStep>,
 }
 
 fn one() -> u32 {
@@ -45,6 +67,7 @@ impl Default for NoteFile {
             version: 1,
             summary: String::new(),
             files: Vec::new(),
+            tour: Vec::new(),
         }
     }
 }
@@ -197,6 +220,23 @@ impl NoteFile {
                 }
             }
         }
+        for step in &self.tour {
+            if step.path.trim().is_empty() {
+                return Err("a tour step has no path".into());
+            }
+            if step.title.trim().is_empty() {
+                return Err(format!("a tour step on {} has no title", step.path));
+            }
+            if let Some([a, b]) = step.new_range
+                && (a == 0 || b < a)
+            {
+                return Err(format!(
+                    "a tour step on {} has the range [{a}, {b}]: lines start at 1 and \
+                     the end can't come before the start",
+                    step.path
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -227,6 +267,15 @@ impl NoteFile {
         self.entry(path).summary = summary.trim().to_owned();
     }
 
+    /// Append a guided tour step. Duplicate steps are skipped. Returns the 1-based step number.
+    pub fn add_tour(&mut self, step: TourStep) -> usize {
+        if let Some(i) = self.tour.iter().position(|s| s == &step) {
+            return i + 1;
+        }
+        self.tour.push(step);
+        self.tour.len()
+    }
+
     /// Take in every note of `other`.
     pub fn merge(&mut self, other: NoteFile) {
         if !other.summary.trim().is_empty() {
@@ -240,27 +289,32 @@ impl NoteFile {
                 self.add(&f.path, n);
             }
         }
+        for step in other.tour {
+            self.add_tour(step);
+        }
     }
 
     /// Drop the notes about `paths`, and the summary once no file is left.
     pub fn forget(&mut self, paths: &[&str]) {
         self.files.retain(|f| !paths.contains(&f.path.as_str()));
-        if self.files.is_empty() {
+        self.tour.retain(|s| !paths.contains(&s.path.as_str()));
+        if self.files.is_empty() && self.tour.is_empty() {
             self.summary.clear();
         }
     }
 
-    /// Whether the file holds no summary and no notes.
+    /// Whether the file holds no summary, tour steps, or notes.
     pub fn is_empty(&self) -> bool {
-        self.summary.trim().is_empty() && self.files.is_empty()
+        self.summary.trim().is_empty() && self.files.is_empty() && self.tour.is_empty()
     }
 
-    /// How many notes, file summaries included.
+    /// How many notes, file summaries, and tour steps.
     pub fn count(&self) -> usize {
         self.files
             .iter()
             .map(|f| f.annotations.len() + usize::from(!f.summary.is_empty()))
-            .sum()
+            .sum::<usize>()
+            + self.tour.len()
     }
 }
 
@@ -330,6 +384,17 @@ pub fn update(repo: &Path, f: impl FnOnce(&mut NoteFile)) -> Result<(), String> 
     save(repo, &n)
 }
 
+/// A guided tour step resolved onto a file (and optionally a hunk) in the review.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedTourStep {
+    /// 1-based step number in the tour.
+    pub number: usize,
+    pub title: String,
+    pub description: String,
+    pub file: usize,
+    pub hunk: Option<usize>,
+}
+
 /// The notes as placed in a review: each one on the hunk it's about, or on its
 /// file.
 #[derive(Clone, Debug, Default)]
@@ -340,11 +405,26 @@ pub struct Placed {
     pub by_file: Vec<Vec<(Option<usize>, Note)>>,
     /// File summaries, per file of the review.
     pub file_summary: Vec<String>,
+    /// Ordered guided tour steps that matched files in this review.
+    pub tour: Vec<PlacedTourStep>,
     /// Notes about files that aren't in this review.
     pub elsewhere: usize,
 }
 
 impl Placed {
+    /// Tour steps anchored to hunk `hi` of file `fi`.
+    pub fn tour_on_hunk(&self, fi: usize, hi: usize) -> impl Iterator<Item = &PlacedTourStep> {
+        self.tour
+            .iter()
+            .filter(move |s| s.file == fi && s.hunk == Some(hi))
+    }
+
+    /// Tour steps anchored to file `fi` as a whole (no specific hunk).
+    pub fn tour_on_file(&self, fi: usize) -> impl Iterator<Item = &PlacedTourStep> {
+        self.tour
+            .iter()
+            .filter(move |s| s.file == fi && s.hunk.is_none())
+    }
     /// The notes placed on hunk `hi` of file `fi`.
     pub fn on_hunk(&self, fi: usize, hi: usize) -> impl Iterator<Item = &Note> {
         self.by_file
@@ -412,6 +492,7 @@ pub fn place(notes: &NoteFile, files: &[FileDiff]) -> Placed {
         summary: notes.summary.trim().to_owned(),
         by_file: vec![Vec::new(); files.len()],
         file_summary: vec![String::new(); files.len()],
+        tour: Vec::new(),
         elsewhere: 0,
     };
     for fnotes in &notes.files {
@@ -443,6 +524,36 @@ pub fn place(notes: &NoteFile, files: &[FileDiff]) -> Placed {
             };
             p.by_file[fi].push((hunk, n.clone()));
         }
+    }
+    for step in &notes.tour {
+        let Some(fi) = files
+            .iter()
+            .position(|f| f.path == step.path || f.old_path.as_deref() == Some(&step.path))
+        else {
+            p.elsewhere += 1;
+            continue;
+        };
+        let f = &files[fi];
+        let hunk = match (step.new_range, step.hunk) {
+            (Some([a, _]), _) => {
+                let at = a.saturating_sub(1);
+                f.hunks
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, h)| distance(&h.ctx_new, at))
+                    .map(|(hi, _)| hi)
+            }
+            (None, Some(h)) => (h >= 1 && h <= f.hunks.len()).then(|| h - 1),
+            (None, None) => None,
+        };
+        let number = p.tour.len() + 1;
+        p.tour.push(PlacedTourStep {
+            number,
+            title: step.title.trim().to_owned(),
+            description: step.description.trim().to_owned(),
+            file: fi,
+            hunk,
+        });
     }
     p
 }

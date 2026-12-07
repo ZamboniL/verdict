@@ -228,8 +228,35 @@ impl Review {
                 ins.author = t.subagent_authors(&f.path);
             }
         }
+        let live = match self.live.take() {
+            Some(l) => l,
+            None => notes::Live::new(repo, std::mem::take(&mut self.extra_notes)),
+        };
+        let raw_notes = live.read();
         let mut order: Vec<usize> = (0..self.files.len()).collect();
-        if self.cfg.risk_order {
+        if !raw_notes.tour.is_empty() {
+            let tour_rank = |i: usize| {
+                let f = &self.files[i];
+                raw_notes
+                    .tour
+                    .iter()
+                    .position(|s| s.path == f.path || f.old_path.as_deref() == Some(&s.path))
+            };
+            order.sort_by_key(|&i| {
+                let ins = &self.insight[i];
+                let rank = tour_rank(i);
+                (
+                    rank.is_none(),
+                    rank.unwrap_or(usize::MAX),
+                    ins.noise,
+                    if self.cfg.risk_order {
+                        std::cmp::Reverse(ins.max())
+                    } else {
+                        std::cmp::Reverse(None)
+                    },
+                )
+            });
+        } else if self.cfg.risk_order {
             order.sort_by_key(|&i| {
                 let ins = &self.insight[i];
                 (ins.noise, std::cmp::Reverse(ins.max()))
@@ -273,11 +300,7 @@ impl Review {
         // Noise sorts last, so the first file is noise only when all of them are:
         // keep that one open.
         self.collapsed.remove(&0);
-        let live = match self.live.take() {
-            Some(l) => l,
-            None => notes::Live::new(repo, std::mem::take(&mut self.extra_notes)),
-        };
-        self.notes = notes::place(&live.read(), &self.files);
+        self.notes = notes::place(&raw_notes, &self.files);
         self.live = Some(live);
         self.touch_view();
     }
@@ -433,6 +456,31 @@ impl Review {
             }
         }
         n
+    }
+
+    /// Jump to the next (or previous) step in the agent's guided tour.
+    /// Returns `(step_number, total_steps, title)` when a tour is present.
+    pub fn next_tour_step(&mut self, forward: bool) -> Option<(usize, usize, String)> {
+        let len = self.notes.tour.len();
+        if len == 0 {
+            return None;
+        }
+        let cur = self.sel_pair();
+        let cur_idx = cur.and_then(|(fi, hi)| {
+            self.notes
+                .tour
+                .iter()
+                .position(|s| s.file == fi && s.hunk.unwrap_or(0) == hi)
+        });
+        let next_idx = match (cur_idx, forward) {
+            (Some(i), true) => (i + 1) % len,
+            (Some(i), false) => (i + len - 1) % len,
+            (None, true) => 0,
+            (None, false) => len - 1,
+        };
+        let step = self.notes.tour[next_idx].clone();
+        self.jump_to(step.file, step.hunk.unwrap_or(0), None, None);
+        Some((step.number, len, step.title))
     }
 
     /// Fold or unfold hunk `hi` in file `fi`.
@@ -1971,5 +2019,48 @@ pub(crate) mod tests {
         assert_eq!(r.files[1].hunks[0].decision, Approve);
         assert_eq!(r.files[2].hunks[0].decision, Pending);
         assert!(r.collapsed_hunks.contains(&(0, 0)));
+    }
+
+    #[test]
+    fn guided_tour_orders_files_and_steps_through_hunks() {
+        let repo = crate::testutil::temp_dir("tour-review");
+        let mut r = Review::new(
+            vec![
+                file("a.rs", "fn a() {}\n", "fn a() { 1 }\n"),
+                file("z.rs", "fn z() {}\n", "fn z() { 2 }\n"),
+            ],
+            false,
+            Source::Worktree,
+        );
+        r.extra_notes.add_tour(notes::TourStep {
+            title: "Start with z".into(),
+            description: "z defines the core type".into(),
+            path: "z.rs".into(),
+            new_range: Some([1, 1]),
+            hunk: None,
+        });
+        r.extra_notes.add_tour(notes::TourStep {
+            title: "Then check a".into(),
+            description: String::new(),
+            path: "a.rs".into(),
+            new_range: None,
+            hunk: Some(1),
+        });
+        r.prepare_fast(&repo);
+
+        // Tour order puts z.rs before a.rs.
+        assert_eq!(r.files[0].path, "z.rs");
+        assert_eq!(r.files[1].path, "a.rs");
+        assert_eq!(r.notes.tour.len(), 2);
+
+        // Stepping forward advances from step 1 (currently selected) to step 2, then wraps.
+        assert_eq!(r.next_tour_step(true), Some((2, 2, "Then check a".into())));
+        assert_eq!(r.sel_pair(), Some((1, 0)));
+        assert_eq!(r.next_tour_step(false), Some((1, 2, "Start with z".into())));
+        assert_eq!(r.sel_pair(), Some((0, 0)));
+
+        // The Turn overview includes a Guided tour section.
+        let secs = crate::brief::sections(&r);
+        assert!(secs.iter().any(|s| s.title == "Guided tour"));
     }
 }

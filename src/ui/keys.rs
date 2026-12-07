@@ -39,6 +39,10 @@ pub enum Command {
     NextNote {
         forward: bool,
     },
+    /// The next / previous step in the agent's guided tour.
+    NextTourStep {
+        forward: bool,
+    },
     /// Decide the selected hunk.
     Decide(Decision),
     /// Act on the whole file.
@@ -191,6 +195,8 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Char('n') => C::NextPending,
         K::Char('}') => C::NextNote { forward: true },
         K::Char('{') => C::NextNote { forward: false },
+        K::Char(')') => C::NextTourStep { forward: true },
+        K::Char('(') => C::NextTourStep { forward: false },
         K::Char('a') => C::Decide(Decision::Approve),
         K::Char('r') => C::Decide(Decision::Reject),
         K::Char('c') => C::Decide(Decision::Comment),
@@ -266,6 +272,7 @@ pub const HELP: &[HelpRow] = {
         row("g / G", "first / last hunk", Both),
         row("n", "next undecided hunk", Both),
         row("} / {", "next / previous hunk with an agent note", Both),
+        row(") / (", "next / previous step in the guided tour", Both),
         row("a", "approve hunk", Both),
         row("r", "reject hunk and give a reason", Both),
         row("c", "comment on the hunk", Both),
@@ -538,6 +545,20 @@ pub const PALETTE: &[PaletteEntry] = {
         ),
         entry("Notes", "Add lasting project rule", "!", Both, C::AddRule),
         entry("Notes", "Toggle Turn overview", "t", Both, C::AgentMessage),
+        entry(
+            "Navigate",
+            "Next guided tour step",
+            ")",
+            Both,
+            C::NextTourStep { forward: true },
+        ),
+        entry(
+            "Navigate",
+            "Previous guided tour step",
+            "(",
+            Both,
+            C::NextTourStep { forward: false },
+        ),
         // Search & Filter
         entry("Search", "Find in diff", "Ctrl+F / /", Both, C::Search),
         entry(

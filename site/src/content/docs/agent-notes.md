@@ -43,6 +43,24 @@ signal uncertainty, and `--author NAME` to set the label (defaults to
 A line-targeted note attaches to the hunk showing those lines (or the nearest
 one). Notes on files outside the diff are counted in the Turn overview.
 
+## Guided tour
+
+For multi-file changes, the agent can define an ordered walkthrough with
+`--tour`, either one step at a time or all at once on stdin:
+
+```sh
+verdict note --tour --stdin <<'EOF'
+src/limiter.rs:30-33 | Proportional refill math | Start here to see the new refill calculation.
+src/handler.rs | Update the caller | Passes the elapsed duration to the limiter.
+EOF
+```
+
+`--tour --stdin` also accepts a JSON array of tour steps or a full notes JSON
+object with a `tour` array. When a review has tour steps, the file rail lists
+them under a **Guided tour** section above the file list, a pinned bar at the
+top of the diff keeps the current step's title and description visible while
+you review, and you can step through the tour with `)` and `(`.
+
 ## Notes in an open review
 
 Open reviews pick up new notes automatically within a second, without needing a

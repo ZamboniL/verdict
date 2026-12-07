@@ -141,6 +141,24 @@ impl App {
                 flag_rows(rows, None, flag);
             }
         }
+        let tour_total = self.r.notes.tour.len();
+        for step in self.r.notes.tour_on_file(fi) {
+            rows.note(
+                None,
+                2,
+                &format!("▸ Tour {}/{tour_total}: ", step.number),
+                &step.title,
+                pal::BLUE,
+            );
+            for l in step
+                .description
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .take(4)
+            {
+                rows.wrapped(None, 6, l, fg(pal::DIM));
+            }
+        }
         if let Some(s) = self.r.notes.summary_of(fi) {
             rows.note(None, 2, "✎ Agent: ", s, pal::TEAL);
         }
@@ -190,6 +208,23 @@ impl App {
                     &a.note,
                     pal::VIOLET,
                 );
+            }
+            for step in self.r.notes.tour_on_hunk(rows.fi, hi) {
+                rows.note(
+                    Some(hi),
+                    4,
+                    &format!("▸ Tour {}/{tour_total}: ", step.number),
+                    &step.title,
+                    pal::BLUE,
+                );
+                for l in step
+                    .description
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(4)
+                {
+                    rows.wrapped(Some(hi), 8, l, fg(pal::DIM));
+                }
             }
             for n in self.r.notes.on_hunk(rows.fi, hi) {
                 note_rows(rows, Some(hi), n, reply);
