@@ -11,6 +11,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Nobody attaches a debugger in CI: line tables keep backtraces readable and
+  # make the test binaries much quicker to build and link.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   check:

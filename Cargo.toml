@@ -67,6 +67,35 @@ lto = "thin"
 strip = true
 codegen-units = 4
 
+# The tests run the built binary hundreds of times, and unoptimized, each run
+# spends most of its time compiling the packs' regexes and decoding the grammars.
+# Optimizing just these crates makes `cargo test` several times faster; the
+# window's crates (egui, wgpu, winit) stay unoptimized so a clean build stays quick.
+[profile.dev.package]
+aho-corasick.opt-level = 2
+bit-set.opt-level = 2
+bit-vec.opt-level = 2
+bitcode.opt-level = 2
+bstr.opt-level = 2
+fancy-regex.opt-level = 2
+giallo.opt-level = 2
+globset.opt-level = 2
+hashbrown.opt-level = 2
+memchr.opt-level = 2
+regex.opt-level = 2
+regex-automata.opt-level = 2
+regex-syntax.opt-level = 2
+serde_core.opt-level = 2
+serde_json.opt-level = 2
+similar.opt-level = 2
+toml.opt-level = 2
+toml_edit.opt-level = 2
+toml_parser.opt-level = 2
+winnow.opt-level = 2
+zstd.opt-level = 2
+zstd-safe.opt-level = 2
+zstd-sys.opt-level = 2
+
 [dev-dependencies]
 libtest-mimic = "0.8.2"
 

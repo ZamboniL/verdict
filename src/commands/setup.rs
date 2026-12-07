@@ -777,7 +777,13 @@ pub fn describe(list: &[Stale]) -> String {
 /// `path` with the home directory `home` written as `~`, to keep the question short.
 fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
-        Ok(rest) if !home.as_os_str().is_empty() => Path::new("~").join(rest).display().to_string(),
+        // Joined component by component so every separator is the platform's own:
+        // `rest` keeps the text it had, `/` and all, even on Windows.
+        Ok(rest) if !home.as_os_str().is_empty() => rest
+            .components()
+            .fold(PathBuf::from("~"), |p, c| p.join(c))
+            .display()
+            .to_string(),
         _ => path.display().to_string(),
     }
 }
