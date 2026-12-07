@@ -387,6 +387,8 @@ pub struct Agent<'a> {
     pub w: &'a World,
     pub id: String,
     pub transcript: PathBuf,
+    /// The agent pack its hooks run with: `verdict hook --agent PACK`.
+    pub pack: Option<&'static str>,
 }
 
 impl<'a> Agent<'a> {
@@ -397,6 +399,24 @@ impl<'a> Agent<'a> {
             w,
             id: id.to_owned(),
             transcript,
+            pack: None,
+        }
+    }
+
+    /// An agent whose hooks run `verdict hook --agent PACK`, for a pack that reads
+    /// the same hook input as Claude Code's.
+    pub fn with_pack(w: &'a World, id: &str, pack: &'static str) -> Agent<'a> {
+        Agent {
+            pack: Some(pack),
+            ..Agent::new(w, id)
+        }
+    }
+
+    /// `verdict hook`, with this agent's pack.
+    fn hook_command(&self) -> Command {
+        match self.pack {
+            Some(p) => self.w.verdict(&["hook", "--agent", p]),
+            None => self.w.verdict(&["hook"]),
         }
     }
 
@@ -423,7 +443,7 @@ impl<'a> Agent<'a> {
 
     /// Fire a hook event that expects no UI (UserPromptSubmit, PreToolUse, PostToolUse, SessionEnd).
     pub fn fire_hook(&self, event: &str, extra: Value) -> String {
-        let mut c = self.w.verdict(&["hook"]);
+        let mut c = self.hook_command();
         c.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = c.spawn().unwrap();
         child
@@ -500,7 +520,7 @@ impl<'a> Agent<'a> {
     /// The agent finishes its turn: the Stop hook runs.
     pub fn stop(&self) -> Review {
         let input = self.hook_input("Stop", json!({}));
-        Review::start(self.w, self.w.verdict(&["hook"]), Some(input))
+        Review::start(self.w, self.hook_command(), Some(input))
     }
 
     /// The Stop hook's verdict on the turn: `Some(reason)` sends the agent back to

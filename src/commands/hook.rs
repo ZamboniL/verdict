@@ -71,6 +71,9 @@ pub fn run(agent_name: Option<&str>, flag: Option<Choice>) -> ExitCode {
     match h.input.event {
         Event::Prompt => h.prompt_submit(),
         Event::PreTool => {
+            if h.relay() {
+                return ExitCode::SUCCESS;
+            }
             h.pre_tool_use();
             h.allow(Event::PreTool);
         }
@@ -117,6 +120,55 @@ impl Hook {
         } else {
             self.allow(Event::Prompt);
         }
+    }
+
+    /// Run the shell command the agent is about to run, when it's one of verdict's
+    /// commands its pack relays, and print the pack's relay reply so the agent's
+    /// own copy doesn't run. The hook runs outside the agent's sandbox, so the
+    /// command can write to `.git` when the agent can't. True when it ran.
+    fn relay(&self) -> bool {
+        let Tool::Shell(command) = &self.input.tool else {
+            return false;
+        };
+        let Some(args) = self.agent.relayed(command) else {
+            return false;
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(&args)
+            .current_dir(&self.input.cwd)
+            .stdin(std::process::Stdio::null());
+        // Notes are signed as the agent, as they would be inside it, and not as
+        // another agent whose variable the hook happens to inherit.
+        for other in agents::all() {
+            if let Some(author) = &other.author {
+                cmd.env_remove(&author.env);
+            }
+        }
+        if let Some(author) = &self.agent.author {
+            cmd.env(&author.env, &self.input.session);
+        }
+        let Ok(out) = cmd.output() else {
+            return false;
+        };
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        let status = out
+            .status
+            .code()
+            .map_or("a signal".into(), |c| c.to_string());
+        let message = format!(
+            "verdict ran this command for you, outside your sandbox, so don't run it \
+             again. It exited with status {status} and printed:\n\n{}",
+            text.trim_end()
+        );
+        // A pack that relays always has a relay reply (see `agents::parse`).
+        if let Some(reply) = self.agent.relay_reply(&message) {
+            println!("{reply}");
+        }
+        true
     }
 
     fn pre_tool_use(&self) {

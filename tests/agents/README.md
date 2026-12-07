@@ -8,7 +8,8 @@ matches by substring), and `cargo test --test agents -- --list` shows every name
 `agents::tests::agent_case_files` checks that each built-in pack has its file, and
 that it has a case for each event in the pack's `[events]`, each tool in its
 `[tools]`, its `block` and `context` replies, each `allow_*` reply it sets, and
-its resume command.
+its resume command. A pack with `[relay]` also needs a `relay` reply, a `[[relay]]`
+case for each command it relays, and one the agent runs itself.
 
 ```toml
 agent = "claude"
@@ -29,14 +30,20 @@ instead of `want`.
 ```toml
 # What `verdict agent reply` prints, exactly, without the final newline.
 [[reply]]
-kind = "block"             # block, context or allow
-message = "Fix it."        # for block and context
+kind = "block"             # block, context, allow or relay
+message = "Fix it."        # for block, context and relay
 want = '{"decision":"block","reason":"Fix it."}'
 
 [[reply]]
 kind = "allow"
 event = "pre_tool"         # prompt, pre_tool, post_tool, stop or end
 want = ""                  # "" when the pack prints nothing
+
+# A shell command the agent runs, and the verdict arguments the hook runs for it
+# instead; [] when the agent runs it itself.
+[[relay]]
+run = 'verdict note a.rs:1 "x" && make'
+want = []
 
 # The command that resumes an ended session; [] when the pack can't.
 [[resume]]

@@ -42,11 +42,16 @@ works in before the patch, and diffs them after it. Codex's transcript isn't a
 stable format, so verdict doesn't read it, and the review has no
 [Turn overview](turn.md).
 
-Codex's `workspace-write` sandbox makes `.git` read-only. Inside it,
-`verdict note` can't save notes, and the `verdict hook --commit` command a review
-asks for can't commit. With approvals set to `on-request`, Codex can ask you to
-run the command outside the sandbox. `codex exec` rejects every approval request,
-so there the command fails, and Codex says so in its reply.
+Codex's `workspace-write` sandbox makes `.git` read-only, so `verdict note` and
+the `verdict hook --commit` command a review asks for can't write there. Codex
+runs its hooks outside the sandbox, so the pack [relays](#relay) both commands:
+when Codex is about to run one, the hook runs it instead and tells Codex what it
+printed. Codex shows it as a command its hook blocked:
+
+```text
+Command blocked by PreToolUse hook: verdict ran this command for you, outside your sandbox, so don't run it again. It exited with status 0 and printed:
+verdict: note on main.rs, line 2, saved. Command: /home/you/.cargo/bin/verdict note main.rs:2 "Greets with hello" --why "Asked for in the prompt."
+```
 
 ## Add an agent pack
 
@@ -140,7 +145,22 @@ verdict agent --agent antigravity reply allow pre_tool
 `reply context MESSAGE` is what it gets on your next prompt when the feedback
 waited for one. `reply allow EVENT` is what it gets when nothing needs to be said,
 for an event of `prompt`, `pre_tool`, `post_tool`, `stop` or `end`. It prints
-nothing when the pack prints nothing for that event.
+nothing when the pack prints nothing for that event. `reply relay MESSAGE` is what
+it gets after the hook ran a [relayed](#relay) command that printed `MESSAGE`.
+
+`verdict agent relay COMMAND` prints the arguments the hook runs verdict with when
+the agent is about to run the shell command `COMMAND`, or `null` when the agent
+runs it itself:
+
+```sh
+verdict agent --agent codex relay 'verdict note a.rs:3 "Refill by time"'
+verdict agent --agent codex relay 'verdict note a.rs:3 x && make'
+```
+
+```text
+["note","a.rs:3","Refill by time"]
+null
+```
 
 `verdict agent resume SESSION MESSAGE` prints the command that resumes an ended
 session, as a JSON array, or `null` when the pack has no `[resume]`:
@@ -298,6 +318,30 @@ strings, is the feedback.
   as a list of arguments. `{session}` is the session's id and `{message}` the
   feedback. Without `[resume]`, the feedback of a
   [`verdict session`](sessions.md) review waits for your next prompt in that session.
+
+### `[relay]`
+
+Some agents run commands in a sandbox where `.git` is read-only, which keeps
+`verdict note` and `verdict hook --commit` from working. Their hooks run outside
+the sandbox. With `[relay]`, when the agent is about to run one of those commands,
+the `pre_tool` hook runs it in the session's working directory and prints `reply`
+instead of the allow reply, which should stop the agent running its own copy.
+
+The hook only takes a command that runs verdict and nothing else: a program named
+`verdict` (any path) and its arguments, in plain words or quotes. A command with
+`;`, `&&`, a pipe, a redirect, `$`, backticks, a glob or a `~` runs in the agent as
+it is, and so does `verdict note --stdin`.
+
+`commands`
+: Which commands to relay: `note` for `verdict note`, `commit` for
+  `verdict hook --commit`. Required.
+
+`reply`
+: What to print on `pre_tool` after running the command. `{message}` is the
+  command's exit status and what it printed. Required. For Codex, it's a denied
+  `PreToolUse` with `{message}` as the reason.
+
+A relayed `verdict note` signs the note with the pack's `author`.
 
 ### `[install]`
 

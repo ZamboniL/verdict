@@ -67,6 +67,3 @@ other agents through [agent packs](agent-packs.md) you add in a plugin, as long 
 the agent has hooks that can block it from stopping. With an agent that has no
 hooks, you run verdict and pass the feedback on yourself. See [Other coding
 agents](other-tools.md#other-coding-agents).
-
-Under Codex, the sandbox keeps `verdict note` and the review's commit command from
-writing to `.git`. See [Codex](agent-packs.md#codex).

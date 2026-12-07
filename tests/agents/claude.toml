@@ -94,3 +94,13 @@ want = ""
 session = "abc"
 message = "Fix it."
 want = ["claude", "--resume", "abc", "Fix it."]
+
+# Claude Code runs verdict's commands itself.
+[[relay]]
+run = 'verdict note a.rs:1 x'
+want = []
+
+[[reply]]
+kind = "relay"
+message = "saved"
+want = ""

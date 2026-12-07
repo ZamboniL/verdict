@@ -594,12 +594,14 @@ verdict agent [--agent AGENT] read
 verdict agent [--agent AGENT] reply block MESSAGE
 verdict agent [--agent AGENT] reply context MESSAGE
 verdict agent [--agent AGENT] reply allow EVENT
+verdict agent [--agent AGENT] reply relay MESSAGE
+verdict agent [--agent AGENT] relay COMMAND
 verdict agent [--agent AGENT] resume SESSION MESSAGE
 ```
 
 Shows what an [agent pack](agent-packs.md) reads from a hook's JSON input on
-stdin, what it replies to the agent, and the command that resumes an ended
-session. It doesn't run a hook. What each one prints is in
+stdin, what it replies to the agent, which shell commands its hook runs for the
+agent, and the command that resumes an ended session. It doesn't run a hook. What each one prints is in
 [Try a pack](agent-packs.md#try-a-pack).
 
 `--agent AGENT`

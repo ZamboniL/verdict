@@ -26,6 +26,12 @@ pub enum AgentCommand {
     /// Print what verdict replies to the agent
     #[command(subcommand)]
     Reply(ReplyCommand),
+    /// Print the verdict arguments the hook would run for the agent instead of shell
+    /// COMMAND, as a JSON array (null: the agent runs it)
+    Relay {
+        /// The shell command, as the agent would run it
+        command: String,
+    },
     /// Print the command that resumes an ended session, as a JSON array (null: none)
     Resume {
         /// The session's id
@@ -41,6 +47,9 @@ pub enum ReplyCommand {
     Block { message: String },
     /// The reply that hands MESSAGE to the agent when the user sends a prompt
     Context { message: String },
+    /// The reply that stops the agent running a command verdict ran for it, which
+    /// printed MESSAGE; nothing when the pack relays nothing
+    Relay { message: String },
     /// The reply when EVENT (prompt, pre_tool, post_tool, stop, end) needs no
     /// feedback; nothing when the pack prints nothing
     Allow {
@@ -92,10 +101,18 @@ pub fn run(args: AgentArgs) -> ExitCode {
                 ReplyCommand::Block { message } => Some(agent.block_reply(&message)),
                 ReplyCommand::Context { message } => Some(agent.context_reply(&message)),
                 ReplyCommand::Allow { event } => agent.allow_reply(event),
+                ReplyCommand::Relay { message } => agent.relay_reply(&message),
             };
             if let Some(out) = out {
                 println!("{out}");
             }
+            ExitCode::SUCCESS
+        }
+        AgentCommand::Relay { command } => {
+            println!(
+                "{}",
+                serde_json::to_value(agent.relayed(&command)).unwrap_or_default()
+            );
             ExitCode::SUCCESS
         }
         AgentCommand::Resume { session, message } => {
