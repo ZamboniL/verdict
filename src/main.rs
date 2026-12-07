@@ -770,6 +770,28 @@ mod cli_tests {
                 cmd: commands::pack::PackCommand::Command { ref command }
             })) if command == &["pytest", "-q", "--watch"]
         ));
+        // Batches, for the pack tests: no words reads commands from stdin.
+        let c = Cli::try_parse_from(["verdict", "pack", "command"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Pack(commands::pack::PackArgs {
+                cmd: commands::pack::PackCommand::Command { ref command }
+            })) if command.is_empty()
+        ));
+        let c = Cli::try_parse_from(["verdict", "pack", "flags", "a", "b"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Pack(commands::pack::PackArgs {
+                cmd: commands::pack::PackCommand::Flags { ref paths }
+            })) if paths.len() == 2
+        ));
+        let c = Cli::try_parse_from(["verdict", "pack", "output", "-z"]).unwrap();
+        assert!(matches!(
+            c.command,
+            Some(Command::Pack(commands::pack::PackArgs {
+                cmd: commands::pack::PackCommand::Output { null: true }
+            }))
+        ));
 
         let c = Cli::try_parse_from([
             "verdict",

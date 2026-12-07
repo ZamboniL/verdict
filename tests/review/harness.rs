@@ -4,8 +4,9 @@
 
 pub use serde_json::{Value, json};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -37,8 +38,7 @@ impl World {
             home: root.join("home"),
             root,
         };
-        w.git(&["init", "-q", "-b", "main"]);
-        w.git(&["config", "core.autocrlf", "false"]);
+        copy_git_dir(&template().repo.join(".git"), &w.repo.join(".git"));
         w
     }
 
@@ -127,6 +127,46 @@ impl Drop for World {
     fn drop(&mut self) {
         if !std::thread::panicking() {
             let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+/// An empty repository on branch `main`, made once per test run and copied for
+/// every [`World`]: starting git is slow, on Windows above all, and every test
+/// would otherwise start two. In a static, so it's never dropped and removed.
+fn template() -> &'static World {
+    static TEMPLATE: OnceLock<World> = OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let root = std::env::temp_dir().join(format!("verdict-it-template-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let w = World {
+            repo: root.join("repo"),
+            home: root.join("home"),
+            root,
+        };
+        std::fs::create_dir_all(&w.repo).unwrap();
+        std::fs::create_dir_all(&w.home).unwrap();
+        w.git(&["init", "-q", "-b", "main"]);
+        // Git for Windows turns on line-ending conversion system-wide.
+        w.git(&["config", "core.autocrlf", "false"]);
+        w
+    })
+}
+
+/// Copy the `.git` directory `from` to `to`, without the sample hooks.
+fn copy_git_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            if e.file_name() != "hooks" {
+                copy_git_dir(&e.path(), &dest);
+            }
+        } else {
+            std::fs::copy(e.path(), &dest).unwrap_or_else(|err| {
+                panic!("copy {} to {}: {err}", e.path().display(), dest.display())
+            });
         }
     }
 }

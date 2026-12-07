@@ -4,7 +4,8 @@ One file per built-in pack in `src/packs/`, named after it. Each case is a chang
 to one file and exactly the flags it should raise. `tests/packs.rs` runs every
 case against the built binary, as its own test named after the pack and the case:
 it commits `old` to a new repository, writes `new` over it and asks
-`verdict pack flags` what a review would flag. One runs on its own with
+`verdict pack flags` what a review would flag. The cases run in batches, a few
+`verdict` runs for them all, before the tests report. One runs on its own with
 `cargo test --test packs -- --exact php/var_dump` (without `--exact`, a filter
 matches by substring), and `cargo test --test packs -- --list` shows every name.
 `risk::tests::pack_files` checks that each built-in pack has its file, with the

@@ -35,10 +35,14 @@ a [plugin](plugins.md). To contribute a built-in pack to verdict itself, follow
 command output without opening a review:
 
 ```sh
-verdict pack flags [PATH]          # list risk flags on unreviewed changes
+verdict pack flags [PATH...]       # list risk flags on unreviewed changes
 verdict pack command cargo test    # prints test, lint, build, or other
 cargo test 2>&1 | verdict pack output   # prints failed or passed
 ```
+
+To check many at once, `verdict pack command` with no command reads one per
+line from stdin, and `verdict pack output -z` reads outputs that each end with a
+NUL byte. Both print one result per line.
 
 ## Add a language pack
 

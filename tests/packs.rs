@@ -2,12 +2,18 @@
 //! The language pack cases of `tests/packs/`, run against the built binary through
 //! `verdict pack`, one test each: `cargo test --test packs php/var_dump` runs one.
 //!
-//! A `[[case]]` commits its `old` file to a new repository, writes `new` over it
-//! (or deletes it) and asks `verdict pack flags` what a review would flag. A
-//! `[[command]]` goes to `verdict pack command`, an `[[output]]` to
-//! `verdict pack output`. See tests/packs/README.md for the format.
+//! A `[[case]]` gets a repository of its own with its `old` file committed, has
+//! `new` written over it (or the file deleted) and asks `verdict pack flags` what a
+//! review would flag. A `[[command]]` goes to `verdict pack command`, an
+//! `[[output]]` to `verdict pack output`. See tests/packs/README.md for the format.
+//!
+//! Starting processes is most of what this costs, on Windows above all, so the
+//! cases run in batches before the tests report: one `git fast-import` commits
+//! every case to a shared repository, each case's repository is a clone of it, and
+//! each `verdict` run takes a whole batch. The tests then compare what came back.
 
-use libtest_mimic::{Arguments, Failed, Trial};
+use libtest_mimic::{Arguments, Trial};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -66,78 +72,250 @@ fn main() {
         .filter(|p| p.extension().is_some_and(|e| e == "toml"))
         .collect();
     files.sort();
-    let mut trials = Vec::new();
+    let mut cases = Vec::new();
+    let mut commands = Vec::new();
+    let mut outputs = Vec::new();
     for p in files {
         let shown = p.file_name().unwrap().to_string_lossy().into_owned();
         let set: PackCases = toml::from_str(&std::fs::read_to_string(&p).unwrap())
             .unwrap_or_else(|e| panic!("{shown}: {e}"));
         let pack = set.pack;
-        for (i, c) in set.cases.into_iter().enumerate() {
-            let scratch = format!("{pack}-{i}");
-            trials.push(Trial::test(format!("{pack}/{}", c.name), move || {
-                case(&scratch, &c)
-            }));
+        for c in set.cases {
+            cases.push((format!("{pack}/{}", c.name), c));
         }
         for c in set.commands {
-            trials.push(Trial::test(
-                format!("{pack}/command {}", c.run),
-                move || {
-                    let got = verdict(&["pack", "command", &c.run], None, None)?;
-                    check(&c.kind, got.trim())
-                },
-            ));
+            commands.push((format!("{pack}/command {}", c.run), c));
         }
         for (i, o) in set.outputs.into_iter().enumerate() {
-            trials.push(Trial::test(format!("{pack}/output {}", i + 1), move || {
-                let got = verdict(&["pack", "output"], None, Some(&o.text))?;
-                let want = if o.failed { "failed" } else { "passed" };
-                check(want, got.trim())
-            }));
+            outputs.push((format!("{pack}/output {}", i + 1), o));
         }
+    }
+
+    // Every case is a test, so --list and the filters see them all, but only the
+    // ones the filters select run (none for --list).
+    let picked = |name: &str| !args.list && !args.is_filtered_out(&Trial::test(name, || Ok(())));
+    let threads = args
+        .test_threads
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let mut trials = Vec::new();
+
+    let run: Vec<&Case> = cases
+        .iter()
+        .filter(|(n, _)| picked(n))
+        .map(|(_, c)| c)
+        .collect();
+    let mut got = all_flags(&run, threads).into_iter();
+    for (name, c) in &cases {
+        let want = sorted(c.flags.iter().map(String::as_str));
+        let got = if picked(name) {
+            got.next().unwrap()
+        } else {
+            Err(String::new())
+        };
+        trials.push(compare(name.clone(), want, got));
+    }
+
+    let run: Vec<&str> = commands
+        .iter()
+        .filter(|(n, _)| picked(n))
+        .map(|(_, c)| c.run.as_str())
+        .collect();
+    let mut got = batch(&["pack", "command"], &run.join("\n"), '\n', run.len()).into_iter();
+    for (name, c) in commands {
+        let got = if picked(&name) {
+            got.next().unwrap()
+        } else {
+            Err(String::new())
+        };
+        trials.push(compare(name, c.kind, got));
+    }
+
+    let run: Vec<&OutputCase> = outputs
+        .iter()
+        .filter(|(n, _)| picked(n))
+        .map(|(_, o)| o)
+        .collect();
+    let texts: String = run.iter().map(|o| format!("{}\0", o.text)).collect();
+    let mut got = batch(&["pack", "output", "-z"], &texts, '\n', run.len()).into_iter();
+    for (name, o) in outputs {
+        let want = if o.failed { "failed" } else { "passed" };
+        let got = if picked(&name) {
+            got.next().unwrap()
+        } else {
+            Err(String::new())
+        };
+        trials.push(compare(name, want.to_string(), got));
     }
     libtest_mimic::run(&args, trials).exit();
 }
 
-/// Make the change of `c` in a new repository and compare the flags on it.
-fn case(scratch: &str, c: &Case) -> Result<(), Failed> {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("packs")
-        .join(scratch);
-    let _ = std::fs::remove_dir_all(&root);
-    let repo = root.join("repo");
-    let file = repo.join(&c.path);
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    // No user or system git config, and no verdict config, so only the pack decides.
-    std::fs::write(root.join("gitconfig"), "").unwrap();
-    git(&root, &repo, &["init", "-q"])?;
-    std::fs::write(&file, &c.old).unwrap();
-    git(&root, &repo, &["add", "-A"])?;
-    git(&root, &repo, &["commit", "-q", "-m", "old"])?;
-    if c.deleted {
-        std::fs::remove_file(&file).unwrap();
-    } else {
-        std::fs::write(&file, &c.new).unwrap();
-    }
-    let out = verdict(&["pack", "flags"], Some((&root, &repo)), None)?;
-    let mut got: Vec<&str> = out
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .filter(|(path, _)| *path == c.path)
-        .map(|(_, flag)| flag)
-        .collect();
-    got.sort();
-    got.dedup();
-    let mut want: Vec<&str> = c.flags.iter().map(String::as_str).collect();
-    want.sort();
-    want.dedup();
-    check(&format!("{want:?}"), &format!("{got:?}"))
+/// A test that passes when `got` is `want`.
+fn compare(name: String, want: String, got: Result<String, String>) -> Trial {
+    Trial::test(name, move || {
+        let got = got?;
+        if want == got {
+            Ok(())
+        } else {
+            Err(format!("want {want}, got {got}").into())
+        }
+    })
 }
 
-fn check(want: &str, got: &str) -> Result<(), Failed> {
-    if want == got {
+fn sorted<'a>(flags: impl Iterator<Item = &'a str>) -> String {
+    let mut v: Vec<&str> = flags.collect();
+    v.sort();
+    v.dedup();
+    format!("{v:?}")
+}
+
+/// The flags each of `cases` raises on its own file, in order: each case gets a
+/// repository holding its `old` file, committed, with its change on top.
+fn all_flags(cases: &[&Case], threads: usize) -> Vec<Result<String, String>> {
+    if cases.is_empty() {
+        return Vec::new();
+    }
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("packs");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    // No user or system git config, and no verdict config, so only the pack decides.
+    std::fs::write(root.join("gitconfig"), "[core]\n\tautocrlf = false\n").unwrap();
+
+    // Every case's commit, each on a branch of its own, in one shared repository.
+    git(&root, &["init", "-q", "--bare", "cases.git"], None).unwrap();
+    let mut stream = Vec::new();
+    for (i, c) in cases.iter().enumerate() {
+        stream.extend(
+            format!(
+                "commit refs/heads/c{i}\ncommitter t <t@t> 0 +0000\ndata 3\nold\nM 100644 inline {}\ndata {}\n",
+                quote(&c.path),
+                c.old.len()
+            )
+            .bytes(),
+        );
+        stream.extend(c.old.bytes());
+        stream.push(b'\n');
+    }
+    git(
+        &root.join("cases.git"),
+        &["fast-import", "--quiet"],
+        Some(&stream),
+    )
+    .unwrap();
+
+    // A clone per case, with the change made.
+    let ids: Vec<usize> = (0..cases.len()).collect();
+    let made: Vec<Result<(), String>> = in_parallel(&ids, threads, |chunk| {
+        for &i in chunk {
+            let repo = format!("c{i}");
+            git(
+                &root,
+                &["clone", "-q", "-b", &repo, "cases.git", &repo],
+                None,
+            )?;
+            let c = cases[i];
+            let file = root.join(&repo).join(&c.path);
+            if c.deleted {
+                std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+            } else {
+                std::fs::write(&file, &c.new).map_err(|e| e.to_string())?;
+            }
+        }
         Ok(())
-    } else {
-        Err(format!("want {want}, got {got}").into())
+    });
+    if let Some(Err(e)) = made.into_iter().find(Result::is_err) {
+        return cases.iter().map(|_| Err(e.clone())).collect();
+    }
+
+    // One `verdict pack flags` per batch: its lines are `repo<TAB>file<TAB>flag`.
+    let printed = in_parallel(&ids, threads, |chunk| {
+        let mut args = vec!["pack".to_string(), "flags".to_string()];
+        // Two at least, so every line names its repository.
+        args.extend(chunk.iter().map(|i| format!("c{i}")));
+        if chunk.len() == 1 {
+            args.push(format!("c{}", chunk[0]));
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        verdict(&args, Some(&root), "")
+    });
+    let mut flags: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+    let mut failed = None;
+    for out in &printed {
+        match out {
+            Ok(text) => {
+                for l in text.lines() {
+                    let mut parts = l.splitn(3, '\t');
+                    if let (Some(repo), Some(file), Some(flag)) =
+                        (parts.next(), parts.next(), parts.next())
+                    {
+                        flags.entry(repo).or_default().push((file, flag));
+                    }
+                }
+            }
+            Err(e) => failed = Some(e.clone()),
+        }
+    }
+    if let Some(e) = failed {
+        return cases.iter().map(|_| Err(e.clone())).collect();
+    }
+    cases
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let raised = flags.get(format!("c{i}").as_str());
+            Ok(sorted(
+                raised
+                    .into_iter()
+                    .flatten()
+                    .filter(|(file, _)| *file == c.path)
+                    .map(|(_, flag)| *flag),
+            ))
+        })
+        .collect()
+}
+
+/// `f` on `items` split into up to `threads` chunks, one thread each; the results
+/// in chunk order.
+fn in_parallel<T: Sync, R: Send>(
+    items: &[T],
+    threads: usize,
+    f: impl Fn(&[T]) -> R + Sync,
+) -> Vec<R> {
+    let size = items.len().div_ceil(threads.max(1)).max(1);
+    std::thread::scope(|s| {
+        let running: Vec<_> = items.chunks(size).map(|c| s.spawn(|| f(c))).collect();
+        running.into_iter().map(|h| h.join().unwrap()).collect()
+    })
+}
+
+/// `path` quoted for `git fast-import`.
+fn quote(path: &str) -> String {
+    let escaped = path
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    format!("\"{escaped}\"")
+}
+
+/// Run `verdict ARGS` once over `n` inputs in `stdin`, and split what it printed
+/// into one result per input.
+fn batch(args: &[&str], stdin: &str, sep: char, n: usize) -> Vec<Result<String, String>> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let got = verdict(args, None, stdin).and_then(|out| {
+        let each: Vec<String> = out.split_terminator(sep).map(str::to_string).collect();
+        if each.len() == n {
+            Ok(each)
+        } else {
+            Err(format!(
+                "verdict {args:?}: {n} inputs, {} results:\n{out}",
+                each.len()
+            ))
+        }
+    });
+    match got {
+        Ok(each) => each.into_iter().map(Ok).collect(),
+        Err(e) => (0..n).map(|_| Err(e.clone())).collect(),
     }
 }
 
@@ -150,50 +328,58 @@ fn isolate(cmd: &mut Command, root: &Path) {
         .env("GIT_CONFIG_NOSYSTEM", "1");
 }
 
-fn git(root: &Path, repo: &Path, args: &[&str]) -> Result<(), Failed> {
+/// Run git in `dir`, isolated by the config in the packs' scratch directory.
+fn git(dir: &Path, args: &[&str], stdin: Option<&[u8]>) -> Result<(), String> {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("packs");
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo).args([
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@t",
-        "-c",
-        "core.autocrlf=false",
-    ]);
-    isolate(&mut cmd, root);
-    let out = cmd.args(args).output()?;
+    cmd.arg("-C").arg(dir).args(args);
+    isolate(&mut cmd, &root);
+    let out = run(cmd, stdin.unwrap_or_default())?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into())
+        Err(format!(
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ))
     }
 }
 
-/// Run the built verdict, in `repo` when given, with `stdin` piped in. Returns
+/// Run the built verdict, in `root` when given, with `stdin` piped in. Returns
 /// what it printed.
-fn verdict(
-    args: &[&str],
-    repo: Option<(&Path, &Path)>,
-    stdin: Option<&str>,
-) -> Result<String, Failed> {
+fn verdict(args: &[&str], root: Option<&Path>, stdin: &str) -> Result<String, String> {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_verdict"));
-    cmd.args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some((root, repo)) = repo {
-        cmd.current_dir(repo);
+    cmd.args(args);
+    if let Some(root) = root {
+        cmd.current_dir(root);
         isolate(&mut cmd, root);
     }
-    let mut child = cmd.spawn()?;
-    {
-        use std::io::Write;
-        let mut pipe = child.stdin.take().unwrap();
-        pipe.write_all(stdin.unwrap_or("").as_bytes())?;
-    }
-    let out = child.wait_with_output()?;
+    let out = run(cmd, stdin.as_bytes())?;
     if !out.status.success() {
-        return Err(format!("verdict {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
+        return Err(format!(
+            "verdict {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Run `cmd` with `stdin` written to it, from a thread of its own so a full
+/// stdout pipe can't stall the write.
+fn run(mut cmd: Command, stdin: &[u8]) -> Result<std::process::Output, String> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut pipe = child.stdin.take().unwrap();
+    let input = stdin.to_vec();
+    let writer = std::thread::spawn(move || {
+        use std::io::Write;
+        pipe.write_all(&input)
+    });
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    writer.join().unwrap().map_err(|e| e.to_string())?;
+    Ok(out)
 }

@@ -19,17 +19,18 @@ pub struct PackArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PackCommand {
-    /// Print risk flags raised on unreviewed changes (file<TAB>flag)
+    /// Print risk flags raised on unreviewed changes (file<TAB>flag; with several
+    /// repositories, path<TAB>file<TAB>flag)
     Flags {
-        /// Repository path (default: .)
+        /// Repository paths (default: .)
         #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
-        path: Option<PathBuf>,
+        paths: Vec<PathBuf>,
     },
-    /// Classify a shell command as test, lint, build, or other
+    /// Classify a shell command as test, lint, build, or other (without one, each
+    /// line of stdin, one result per line)
     Command {
         /// Shell command words
         #[arg(
-            required = true,
             trailing_var_arg = true,
             allow_hyphen_values = true,
             value_hint = ValueHint::CommandWithArguments
@@ -37,42 +38,88 @@ pub enum PackCommand {
         command: Vec<String>,
     },
     /// Classify a check's output on stdin as failed or passed
-    Output,
+    Output {
+        /// Stdin holds several outputs, each ended by a NUL byte; prints one result
+        /// per output
+        #[arg(short = 'z', long = "null")]
+        null: bool,
+    },
 }
 
 /// `verdict pack ARGS...`.
 pub fn run(args: PackArgs) -> ExitCode {
     match args.cmd {
-        PackCommand::Flags { path } => {
-            let path = path.as_deref().unwrap_or(Path::new("."));
-            match flags(path) {
-                Ok(lines) => {
-                    for l in lines {
-                        println!("{l}");
+        PackCommand::Flags { paths } => {
+            let several = paths.len() > 1;
+            let paths = if paths.is_empty() {
+                vec![PathBuf::from(".")]
+            } else {
+                paths
+            };
+            // One repository failing doesn't stop the others; the exit code says so.
+            let mut code = ExitCode::SUCCESS;
+            for path in &paths {
+                match flags(path) {
+                    Ok(lines) if several => {
+                        for l in lines {
+                            println!("{}\t{l}", path.display());
+                        }
                     }
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("verdict: {e}");
-                    ExitCode::FAILURE
+                    Ok(lines) => {
+                        for l in lines {
+                            println!("{l}");
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("verdict: {e}");
+                        code = ExitCode::FAILURE;
+                    }
                 }
             }
+            code
         }
+        PackCommand::Command { command } if command.is_empty() => match stdin() {
+            Ok(text) => {
+                for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                    println!("{}", name(turn::classify(line)));
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("verdict: {e}");
+                ExitCode::FAILURE
+            }
+        },
         PackCommand::Command { command } => {
             println!("{}", name(turn::classify(&command.join(" "))));
             ExitCode::SUCCESS
         }
-        PackCommand::Output => {
-            let mut text = String::new();
-            if let Err(e) = std::io::stdin().read_to_string(&mut text) {
-                eprintln!("verdict: {e}");
-                return ExitCode::FAILURE;
+        PackCommand::Output { null } => {
+            let text = match stdin() {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("verdict: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let outputs: Vec<&str> = if null {
+                text.split_terminator('\0').collect()
+            } else {
+                vec![&text]
+            };
+            for out in outputs {
+                let failed = packs::shows_failure(out);
+                println!("{}", if failed { "failed" } else { "passed" });
             }
-            let failed = packs::shows_failure(&text);
-            println!("{}", if failed { "failed" } else { "passed" });
             ExitCode::SUCCESS
         }
     }
+}
+
+fn stdin() -> std::io::Result<String> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// `path<TAB>flag` for each flag on the unreviewed changes of the repo holding `path`,

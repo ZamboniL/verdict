@@ -333,13 +333,18 @@ warnings for plugins that failed to load.
 ### `verdict pack`
 
 ```text
-verdict pack flags [PATH]
-verdict pack command COMMAND...
-verdict pack output
+verdict pack flags [PATH...]
+verdict pack command [COMMAND...]
+verdict pack output [-z]
 ```
 
 Tests how [language packs](language-packs.md) classify unreviewed changes, a
 shell command, or command output on stdin.
+
+Each also takes a batch. `flags` with several repositories starts each line with
+the repository's path. `command` with no command classifies each line of stdin.
+`output -z` reads outputs that each end with a NUL byte. Both print one result
+per line.
 
 ### `verdict agent`
 
