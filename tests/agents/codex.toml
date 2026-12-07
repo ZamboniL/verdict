@@ -1,0 +1,138 @@
+agent = "codex"
+
+[[input]]
+name = "prompt"
+json = '{"hook_event_name":"UserPromptSubmit","session_id":"019b-s1","turn_id":"t1","cwd":"/repo","transcript_path":"/r/rollout.jsonl","model":"gpt-5","permission_mode":"default","prompt":"add a test"}'
+want = { event = "prompt", session = "019b-s1", cwd = "/repo", transcript = "/r/rollout.jsonl", prompt = "add a test", tool = "other" }
+
+[[input]]
+name = "no transcript"
+json = '{"hook_event_name":"UserPromptSubmit","session_id":"019b-s1","cwd":"/repo","transcript_path":null,"prompt":"hi"}'
+want = { transcript = "" }
+
+[[input]]
+name = "bash before"
+json = '{"hook_event_name":"PreToolUse","session_id":"019b-s1","turn_id":"t1","cwd":"/repo","tool_name":"Bash","tool_use_id":"call_1","tool_input":{"command":"cargo test"}}'
+want = { event = "pre_tool", tool = "shell", command = "cargo test", file = "" }
+
+[[input]]
+name = "bash after"
+json = '{"hook_event_name":"PostToolUse","session_id":"019b-s1","turn_id":"t1","cwd":"/repo","tool_name":"Bash","tool_use_id":"call_1","tool_input":{"command":"git commit -m x"},"tool_response":"ok"}'
+want = { event = "post_tool", tool = "shell", command = "git commit -m x" }
+
+[[input]]
+name = "apply_patch before"
+json = '{"hook_event_name":"PreToolUse","session_id":"019b-s1","turn_id":"t1","cwd":"/repo","tool_name":"apply_patch","tool_use_id":"call_2","tool_input":{"command":"*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** End Patch\n"}}'
+want = { event = "pre_tool", tool = "shell", command = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** End Patch\n" }
+
+[[input]]
+name = "apply_patch after"
+json = '{"hook_event_name":"PostToolUse","session_id":"019b-s1","turn_id":"t1","cwd":"/repo","tool_name":"apply_patch","tool_use_id":"call_2","tool_input":{"command":"*** Begin Patch\n*** Add File: b.rs\n+x\n*** End Patch\n"},"tool_response":"Success"}'
+want = { event = "post_tool", tool = "shell" }
+
+[[input]]
+name = "other tool"
+json = '{"hook_event_name":"PreToolUse","session_id":"019b-s1","cwd":"/repo","tool_name":"update_plan","tool_input":{"plan":[]}}'
+want = { event = "pre_tool", tool = "other", command = "" }
+
+[[input]]
+name = "stop"
+json = '{"hook_event_name":"Stop","session_id":"019b-s1","turn_id":"t1","cwd":"/repo","stop_hook_active":false,"last_assistant_message":"Done."}'
+want = { event = "stop", last_message = "Done." }
+
+[[input]]
+name = "stop without a last message"
+json = '{"hook_event_name":"Stop","session_id":"019b-s1","cwd":"/repo","stop_hook_active":true,"last_assistant_message":null}'
+want = { event = "stop", last_message = "" }
+
+[[input]]
+name = "session end"
+json = '{"hook_event_name":"SessionEnd","session_id":"019b-s1","cwd":"/repo","reason":"other"}'
+want = { event = "end", session = "019b-s1" }
+
+[[input]]
+name = "subagent stop is ignored"
+json = '{"hook_event_name":"SubagentStop","session_id":"019b-s1","cwd":"/repo","agent_id":"a1","last_assistant_message":"done"}'
+ignored = true
+
+[[input]]
+name = "no session"
+json = '{"hook_event_name":"Stop","cwd":"/repo"}'
+ignored = true
+
+[[reply]]
+kind = "block"
+message = 'Fix "a.rs".'
+want = '{"decision":"block","reason":"Fix \"a.rs\"."}'
+
+[[reply]]
+kind = "context"
+message = "Feedback from the review."
+want = "Feedback from the review."
+
+[[reply]]
+kind = "allow"
+event = "stop"
+want = "{}"
+
+[[reply]]
+kind = "allow"
+event = "pre_tool"
+want = ""
+
+[[reply]]
+kind = "allow"
+event = "prompt"
+want = ""
+
+[[resume]]
+session = "019b-s1"
+message = "Fix it."
+want = ["codex", "resume", "019b-s1", "Fix it."]
+
+[[reply]]
+kind = "relay"
+message = "verdict: note on a.rs, line 3, saved"
+want = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"verdict: note on a.rs, line 3, saved"}}'
+
+# verdict runs these for Codex, outside its sandbox.
+[[relay]]
+run = '''verdict note src/a.rs:3-5 "Refill by elapsed time" --why 'A burst used to refill it all.' '''
+want = ["note", "src/a.rs:3-5", "Refill by elapsed time", "--why", "A burst used to refill it all."]
+
+[[relay]]
+run = '/home/me/.cargo/bin/verdict note --summary "It\"s done"'
+want = ["note", "--summary", 'It"s done']
+
+[[relay]]
+run = '/home/me/.cargo/bin/verdict hook --commit --session 019b-s1 -m "Print hello"'
+want = ["hook", "--commit", "--session", "019b-s1", "-m", "Print hello"]
+
+# Codex runs these itself.
+[[relay]]
+run = 'verdict note a.rs:1 x && rm -rf build'
+want = []
+
+[[relay]]
+run = 'verdict note a.rs:1 "costs $HOME"'
+want = []
+
+[[relay]]
+run = 'verdict note --stdin'
+want = []
+
+[[relay]]
+run = 'verdict notes --clear'
+want = []
+
+[[relay]]
+run = 'verdict hook --agent codex'
+want = []
+
+[[relay]]
+run = 'myverdict note a.rs:1 x'
+want = []
+
+[[relay]]
+run = 'VERDICT_X=1 verdict note a.rs:1 x'
+want = []

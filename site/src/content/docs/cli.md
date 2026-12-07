@@ -192,8 +192,8 @@ Saves a note for the reviewer (live reviews pick it up within a second). See
 : Extra reasoning shown under the headline.
 
 `--author NAME`
-: Label for the note (defaults to `$VERDICT_AUTHOR`, then `Claude` inside
-  Claude Code, otherwise `Agent`).
+: Label for the note (defaults to `$VERDICT_AUTHOR`, then the connected agent's
+  name, otherwise `Agent`).
 
 `--old`
 : Treat the line range as lines in the old version (removed code).
@@ -228,7 +228,7 @@ verdict notes --reviewer [--json]
 Lists pending agent notes, clears them (all or for specific paths), or prints
 the reviewer's unsubmitted decisions (`--reviewer`).
 
-## Agent integration
+## Coding agents
 
 ### `verdict setup`
 
@@ -239,21 +239,24 @@ verdict setup --remove [--agent AGENT] [--project]
 ```
 
 Interactive setup wizard that configures common options in `config.toml` and
-connects verdict to Claude Code (adding hooks, the commit permission, and the
-verdict skill). Existing config comments and settings are preserved, and
-`settings.json` is backed up to `settings.json.bak-verdict`. See
-[Set up Claude Code](claude-code.md).
+connects verdict to one or more coding agents (`claude`, `antigravity`,
+`codex`, plus any plugin agent packs). By default it preselects every installed
+agent it finds, adds each agent's hooks and verdict skill, preserves existing
+config comments, and backs up modified settings files with `.bak-verdict`. See
+[Set up Claude Code](claude-code.md) and
+[The built-in packs](agent-packs.md#the-built-in-packs).
 
 `--agent AGENT`
 : Choose which [agent pack](agent-packs.md) to set up (default `claude`;
-  built-in: `claude`, `antigravity`, plus any plugin packs). Implies `--hooks`.
+  built-in: `claude`, `antigravity`, `codex`, plus any plugin packs). Implies
+  `--hooks`.
 
 `--hooks`
 : Skip the preference questions and only install or update hooks and the skill.
 
 `--project`
-: Install into this repository's agent folder (`.claude/`, etc.) instead of
-  your user folder.
+: Install into this repository's agent folder (`.claude/`, `.codex/`, etc.)
+  instead of your user folder.
 
 `--dry-run`
 : Print what would be written without modifying any files.
@@ -342,13 +345,14 @@ shell command, or command output on stdin.
 
 ```text
 verdict agent [--agent AGENT] read
-verdict agent [--agent AGENT] reply block|context MESSAGE
+verdict agent [--agent AGENT] reply block|context|relay MESSAGE
 verdict agent [--agent AGENT] reply allow EVENT
+verdict agent [--agent AGENT] relay COMMAND
 verdict agent [--agent AGENT] resume SESSION MESSAGE
 ```
 
 Tests how an [agent pack](agent-packs.md) parses hook input, formats replies,
-and builds resume commands without running a live hook.
+relays commands, and builds resume commands without running a live hook.
 
 ### `verdict reset`
 

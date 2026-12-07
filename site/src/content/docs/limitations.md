@@ -51,3 +51,10 @@ highlighting starts fresh at each hunk.
 
 When used as git's pager, verdict only sees what git outputs, so untracked
 files aren't included.
+
+## Agents
+
+Hook integration works with Claude Code, Antigravity, Codex, and any other
+agent that provides blocking hooks through an [agent pack](agent-packs.md). For
+agents without hooks, run `verdict` manually and paste the feedback back. See
+[Other coding agents](other-tools.md#other-coding-agents).

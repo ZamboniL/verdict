@@ -22,6 +22,17 @@ struct AgentCases {
     replies: Vec<ReplyCase>,
     #[serde(default)]
     resume: Vec<ResumeCase>,
+    #[serde(default)]
+    relay: Vec<RelayCase>,
+}
+
+/// A shell command the agent runs, and the verdict arguments the hook runs for it
+/// instead; `[]` when the agent runs it itself.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelayCase {
+    run: String,
+    want: Vec<String>,
 }
 
 /// A hook's JSON input, and what verdict should read from it.
@@ -42,9 +53,9 @@ struct InputCase {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplyCase {
-    /// `block`, `context` or `allow`.
+    /// `block`, `context`, `allow` or `relay`.
     kind: String,
-    /// The feedback, for `block` and `context`.
+    /// The feedback for `block` and `context`, the command's output for `relay`.
     #[serde(default)]
     message: String,
     /// The event, for `allow`.
@@ -112,6 +123,17 @@ fn main() {
                 });
                 let got = verdict(&a, &args, "")?;
                 check(&c.want, got.strip_suffix('\n').unwrap_or(&got))
+            }));
+        }
+        for c in set.relay {
+            let a = agent.clone();
+            trials.push(Trial::test(format!("{agent}/relay {}", c.run), move || {
+                let got = verdict(&a, &["relay", &c.run], "")?;
+                let got: Option<Vec<String>> = serde_json::from_str(&got)?;
+                check(
+                    &format!("{:?}", c.want),
+                    &format!("{:?}", got.unwrap_or_default()),
+                )
             }));
         }
         for c in set.resume {

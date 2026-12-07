@@ -20,10 +20,31 @@ add new ones or replace built-in ones through [plugins](plugins.md).
 |---|---|
 | `claude` | Claude Code (default when `--agent` isn't specified) |
 | `antigravity` | Google Antigravity |
+| `codex` | OpenAI Codex CLI |
 
 Connect an agent through its pack with `verdict setup --hooks --agent NAME`.
 The installed hooks run `verdict hook --agent NAME`. See
 [`verdict setup`](cli.md#verdict-setup).
+
+### Codex
+
+`verdict setup --hooks --agent codex` installs the hooks in
+`~/.codex/hooks.json` and the skill in `~/.agents/skills/verdict/SKILL.md` (or
+`.codex/hooks.json` and `.agents/skills/` with `--project`). After setup, open
+Codex, run `/hooks`, and trust verdict's hooks so Codex allows them to run. If
+you use a custom `CODEX_HOME`, copy `hooks.json` there yourself.
+
+Because Codex edits files with `apply_patch` (which can touch several files at
+once), verdict snapshots your repositories around each patch the same way as a shell
+command. Codex doesn't have a stable transcript format yet, so Codex reviews
+don't include a [Turn overview](turn.md).
+
+Codex's `workspace-write` sandbox mounts `.git` read-only, which prevents
+`verdict note` and `verdict hook --commit` from writing there directly. Because
+Codex runs hooks outside the sandbox, the pack [relays](#relay) both commands:
+the `PreToolUse` hook runs the command on Codex's behalf and returns its output
+in the hook reply (Codex displays this as a command blocked by the hook with
+verdict's output attached).
 
 ## Add an agent pack
 
@@ -66,17 +87,21 @@ removing a custom plugin later, run `verdict setup --remove --agent mine`.
 
 ## Try a pack
 
-`verdict agent` lets you test how a pack parses hook inputs and formats replies
-without running a live hook (`--agent` selects the pack, defaulting to
-`claude`):
+`verdict agent` lets you test how a pack parses hook inputs, formats replies,
+and relays commands without running a live hook (`--agent` selects the pack,
+defaulting to `claude`):
 
 ```sh
 # Parse a hook JSON payload from stdin
 echo '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"Bash","tool_input":{"command":"cargo test"}}' | verdict agent read
 
-# Inspect replies for block, context, or allow events
+# Inspect replies for block, context, allow, or relay events
 verdict agent --agent antigravity reply block "Fix the test."
 verdict agent --agent antigravity reply allow pre_tool
+verdict agent --agent codex reply relay "verdict: note saved"
+
+# Check whether a shell command would be relayed (prints JSON args or null)
+verdict agent --agent codex relay 'verdict note a.rs:3 "Refill by time"'
 
 # Print the session resume command as a JSON array
 verdict agent resume abc "Fix the test."
@@ -202,12 +227,29 @@ Optional `command` array used to resume an ended session (with `{session}` and
 `{message}` placeholders). Without it, late feedback waits for your next
 prompt.
 
+### `[relay]`
+
+For agents whose sandbox blocks writes to `.git` while their hooks run outside
+the sandbox. When the agent tries to run a matching `verdict` command, the
+`pre_tool` hook executes it in the session directory and returns `reply` so the
+agent doesn't run it a second time.
+
+Only standalone `verdict` commands with plain or quoted arguments are relayed
+(commands with shell chaining, pipes, redirects, variable expansion, globs, or
+`verdict note --stdin` run normally in the agent). Relayed notes are signed
+with the pack's `author`.
+
+- `commands` (required): list containing `note` (for `verdict note`) and/or
+  `commit` (for `verdict hook --commit`).
+- `reply` (required): reply template printed on `pre_tool` with `{message}`
+  holding the command's exit status and output.
+
 ### `[install]`
 
 Tells `verdict setup` where to write hooks, skills, and permissions:
 
-- `layout` (required): `matcher_groups` (Claude Code's format) or `named_hook`
-  (Antigravity's format).
+- `layout` (required): `matcher_groups` (Claude Code and Codex) or `named_hook`
+  (Antigravity).
 - `user_dir`, `project_dir`, `settings` (required): user config folder,
   per-repo folder, and settings file name.
 - `other_settings`: optional list of other settings files to check for

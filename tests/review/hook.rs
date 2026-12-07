@@ -608,6 +608,7 @@ fn hook_session_id_cannot_escape_verdicts_directory() {
         w: &w,
         id: "../../../escaped".into(),
         transcript,
+        pack: None,
     };
     agent.prompt("edit a");
     agent.edit("a.txt", "a2\n");
@@ -1011,4 +1012,82 @@ fn a_new_prompt_keeps_the_commit_and_a_later_review_takes_it_back() {
     assert_eq!(r.submit(), None);
     r.finish();
     assert!(!hook_commit(&w, "msg").status.success());
+}
+
+/// What a pack's relay reply says the command printed, or `None` when the hook
+/// let the agent run the command itself.
+fn relayed(out: &str) -> Option<String> {
+    let out = out.trim();
+    if out.is_empty() {
+        return None;
+    }
+    let v: Value = serde_json::from_str(out).unwrap();
+    let h = &v["hookSpecificOutput"];
+    assert_eq!(h["permissionDecision"], "deny", "{out}");
+    Some(h["permissionDecisionReason"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn hook_relays_notes_for_an_agent_whose_pack_says_so() {
+    let w = World::with("hook-relay-note", &[("a.txt", "a\n")]);
+    let agent = Agent::with_pack(&w, "s1", "codex");
+    agent.prompt("change a");
+    let note = |command: &str| {
+        agent.fire_hook(
+            "PreToolUse",
+            json!({ "tool_name": "Bash", "tool_input": { "command": command } }),
+        )
+    };
+    let out = note(r#"verdict note a.txt:1 "Why a changed" --why 'It had to.'"#);
+    let said = relayed(&out).expect("the hook ran the note");
+    assert!(
+        said.contains("status 0") && said.contains("saved"),
+        "{said}"
+    );
+    let notes = w.read(".git/verdict/notes.json");
+    assert!(
+        notes.contains("Why a changed") && notes.contains("It had to."),
+        "{notes}"
+    );
+    assert!(notes.contains(r#""author": "Codex""#), "{notes}");
+    // A failing note is relayed too, with its error, so the agent can fix it.
+    let said = relayed(&note("verdict note")).unwrap();
+    assert!(!said.contains("status 0"), "{said}");
+    // Anything more than one verdict command runs in the agent, as it is.
+    assert_eq!(relayed(&note("verdict note a.txt:1 x && echo hi")), None);
+    // Claude Code's pack doesn't relay.
+    let claude = Agent::new(&w, "s2");
+    claude.prompt("hi");
+    let out = claude.fire_hook(
+        "PreToolUse",
+        json!({ "tool_name": "Bash", "tool_input": { "command": "verdict note a.txt:1 x" } }),
+    );
+    assert_eq!(relayed(&out), None);
+}
+
+#[test]
+fn hook_relays_the_commit_a_review_asked_for() {
+    let w = World::with("hook-relay-commit", &[("a.txt", "a\n")]);
+    let agent = Agent::with_pack(&w, "s1", "codex");
+    agent.prompt("change a");
+    agent.bash("apply_patch", || w.write("a.txt", "a2\n"));
+    let mut r = agent.stop();
+    r.open().unwrap();
+    r.approve_all();
+    r.send(json!({ "do": "commit" }));
+    let msg = r.submit().expect("a commit request");
+    r.finish();
+    let line = msg
+        .lines()
+        .find(|l| l.contains(" hook --commit --session s1 -m "))
+        .unwrap_or_else(|| panic!("{msg}"));
+    let command = line.replace("\"MESSAGE\"", "\"Change a\"");
+    let out = agent.fire_hook(
+        "PreToolUse",
+        json!({ "tool_name": "Bash", "tool_input": { "command": command } }),
+    );
+    let said = relayed(&out).expect("the hook ran the commit");
+    assert!(said.contains("status 0"), "{said}");
+    assert_eq!(w.git(&["log", "-1", "--format=%s"]).trim(), "Change a");
+    assert_eq!(w.git(&["status", "--porcelain"]).trim(), "");
 }

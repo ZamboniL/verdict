@@ -283,7 +283,7 @@ impl Palette {
         use crate::brief::Tone;
         match t {
             Tone::Text => self.text,
-            Tone::Dim | Tone::Code => self.muted,
+            Tone::Dim => self.muted,
             Tone::Good => self.green,
             Tone::Warn => self.amber,
             Tone::Bad => self.red,
@@ -296,7 +296,7 @@ impl Palette {
             Tone::Good => (self.green, self.green_bg, self.green_bd),
             Tone::Warn => (self.amber, self.amber_bg, self.amber_bd),
             Tone::Bad => (self.red, self.red_bg, self.red_bd),
-            Tone::Text | Tone::Dim | Tone::Code => (self.muted, self.subtle, self.border),
+            Tone::Text | Tone::Dim => (self.muted, self.subtle, self.border),
         }
     }
 }

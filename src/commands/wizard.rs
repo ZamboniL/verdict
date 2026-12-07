@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The questions `verdict setup` asks in a terminal: the reviewer's preferences,
-//! written to config.toml, then where to add the Claude Code hooks.
+//! written to config.toml, then which agent to connect and where to add its hooks.
 //!
 //! It edits the config in place: keys it doesn't ask about, comments and layout
 //! stay as they are, and a key is written only when its answer differs from what
@@ -224,8 +224,8 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
                 p.tmux = self.choose(
                     "Inside tmux, where should the hook open the terminal interface?",
                     &[
-                        ("popup", "over Claude Code's pane (tmux 3.2 or newer)"),
-                        ("split", "a pane next to Claude Code's"),
+                        ("popup", "over the agent's pane (tmux 3.2 or newer)"),
+                        ("split", "a pane next to the agent's"),
                         ("window", "a new tmux window"),
                     ],
                     &p.tmux,
@@ -395,36 +395,160 @@ pub fn run(dry: bool) -> Result<(), String> {
         .ok()
         .and_then(|d| crate::git::toplevel(&d))
         .is_some();
-    let agent = crate::agents::default();
-    let user_label = format!(
-        "for every project ({}/{})",
-        agent.install.user_dir, agent.install.settings
-    );
-    let project_label = format!(
-        "for this repository only ({}/{})",
-        agent.install.project_dir, agent.install.settings
-    );
-    let mut where_ = vec![("user", user_label.as_str()), ("no", "not now")];
-    if in_repo {
-        where_.insert(1, ("project", project_label.as_str()));
+    let agents = crate::agents::all();
+    let mut used: Vec<&str> = agents
+        .iter()
+        .filter(|a| super::setup::agent_dir(a, false).is_ok_and(|d| d.is_dir()))
+        .map(|a| a.name.as_str())
+        .collect();
+    if used.is_empty() {
+        used.push(&crate::agents::default().name);
     }
-    let question = format!(
-        "Connect verdict to {}, so a review opens when the agent finishes a turn?",
-        agent.display
-    );
-    let Ok(hooks) = p.choose(&question, &where_, "user") else {
+    let Ok(Some((chosen, project))) = p.connect(agents, &used, in_repo) else {
         return Ok(());
     };
-    let project = match hooks.as_str() {
-        "no" => {
-            p.say("Run `verdict setup --hooks` when you want them.");
-            return Ok(());
-        }
-        h => h == "project",
-    };
-    p.say("");
     drop(p);
-    super::setup::run_setup(agent, project, dry, false, false)
+    // Set up every agent picked, even when one fails, and report the first error.
+    let mut first_err = None;
+    for agent in chosen {
+        println!();
+        if let Err(e) = super::setup::run_setup(agent, project, dry, false, false) {
+            eprintln!("verdict setup: {}: {e}", agent.name);
+            first_err.get_or_insert(e);
+        }
+    }
+    first_err.map_or(Ok(()), Err)
+}
+
+impl<R: BufRead, W: Write> Prompt<R, W> {
+    /// Pick any number of `options` (value, explanation) by number or by value,
+    /// separated by commas or spaces. Enter keeps `cur`.
+    fn choose_many(
+        &mut self,
+        question: &str,
+        options: &[(&str, &str)],
+        cur: &[&str],
+    ) -> Answer<Vec<String>> {
+        self.say(&format!("\n{question}"));
+        for (i, (v, what)) in options.iter().enumerate() {
+            self.say(&format!("  {}) {v:<8} {what}", i + 1));
+        }
+        'ask: loop {
+            let a = self.line(&format!("> [{}] ", cur.join(", ")))?;
+            if a.is_empty() {
+                return Ok(cur.iter().map(|s| s.to_string()).collect());
+            }
+            let mut picked: Vec<String> = Vec::new();
+            for word in a
+                .to_ascii_lowercase()
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|w| !w.is_empty())
+            {
+                let Some((v, _)) = word
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|i| options.get(i))
+                    .or_else(|| options.iter().find(|(v, _)| *v == word))
+                else {
+                    self.say(&format!(
+                        "  Type numbers from 1 to {}, separated by commas.",
+                        options.len()
+                    ));
+                    continue 'ask;
+                };
+                if !picked.iter().any(|p| p == v) {
+                    picked.push((*v).to_owned());
+                }
+            }
+            if picked.is_empty() {
+                self.say("  Pick at least one.");
+                continue;
+            }
+            return Ok(picked);
+        }
+    }
+
+    /// Which of `agents` to connect (`used` are the defaults) and where to add
+    /// their hooks: `Some((agents, project))`, or `None` for not now.
+    fn connect<'a>(
+        &mut self,
+        agents: &'a [crate::agents::Agent],
+        used: &[&str],
+        in_repo: bool,
+    ) -> Answer<Option<(Vec<&'a crate::agents::Agent>, bool)>> {
+        let chosen: Vec<&crate::agents::Agent> = if agents.len() > 1 {
+            let options: Vec<(&str, &str)> = agents
+                .iter()
+                .map(|a| (a.name.as_str(), a.display.as_str()))
+                .collect();
+            let names = self.choose_many(
+                "Which coding agents do you use? Pick one or more, like 1,3.",
+                &options,
+                used,
+            )?;
+            // In the order the options list them.
+            agents.iter().filter(|a| names.contains(&a.name)).collect()
+        } else {
+            agents.iter().collect()
+        };
+        let files = |dir: fn(&crate::agents::Install) -> &str| {
+            chosen
+                .iter()
+                .map(|a| format!("{}/{}", dir(&a.install), a.install.settings))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let user_label = format!("for every project ({})", files(|i| &i.user_dir));
+        let project_label = format!("for this repository only ({})", files(|i| &i.project_dir));
+        let mut where_ = vec![("user", user_label.as_str()), ("no", "not now")];
+        if in_repo {
+            where_.insert(1, ("project", project_label.as_str()));
+        }
+        let question = format!(
+            "Connect verdict to {}, so a review opens when the agent finishes a turn?",
+            and_list(
+                &chosen
+                    .iter()
+                    .map(|a| a.display.as_str())
+                    .collect::<Vec<_>>()
+            )
+        );
+        match self.choose(&question, &where_, "user")?.as_str() {
+            "no" => {
+                let flag = |a: &crate::agents::Agent| {
+                    if a.name == crate::agents::default().name {
+                        String::new()
+                    } else {
+                        format!(" --agent {}", a.name)
+                    }
+                };
+                let cmds: Vec<String> = chosen
+                    .iter()
+                    .map(|a| format!("`verdict setup --hooks{}`", flag(a)))
+                    .collect();
+                self.say(&format!("Run {} when you want them.", and_list(&cmds)));
+                Ok(None)
+            }
+            h => Ok(Some((chosen, h == "project"))),
+        }
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list<S: AsRef<str>>(items: &[S]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.as_ref().to_owned(),
+        [rest @ .., last] => format!(
+            "{} and {}",
+            rest.iter()
+                .map(|s| s.as_ref())
+                .collect::<Vec<_>>()
+                .join(", "),
+            last.as_ref()
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -447,6 +571,78 @@ mod tests {
         };
         let a = p.ask(&current(text, "dark-plus"), ctx).ok();
         (a, String::from_utf8(out).unwrap())
+    }
+
+    /// What the agent questions make of `input`: the agents' names and whether
+    /// they go in the project, and what they printed.
+    fn connect(input: &str, used: &[&str], in_repo: bool) -> (Option<(Vec<String>, bool)>, String) {
+        let mut out = Vec::new();
+        let mut p = Prompt {
+            input: input.as_bytes(),
+            output: &mut out,
+        };
+        let got = p
+            .connect(crate::agents::all(), used, in_repo)
+            .ok()
+            .flatten()
+            .map(|(a, project)| (a.iter().map(|a| a.name.clone()).collect(), project));
+        (got, String::from_utf8(out).unwrap())
+    }
+
+    fn names(n: &[&str]) -> Vec<String> {
+        n.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn asks_which_agents_and_where_their_hooks_go() {
+        // Enter twice: the agents in use, for every project.
+        let (got, out) = connect("\n\n", &["claude", "codex"], true);
+        assert_eq!(got, Some((names(&["claude", "codex"]), false)));
+        assert!(out.contains("Which coding agents do you use?"), "{out}");
+        assert!(out.contains("> [claude, codex]"), "{out}");
+        assert!(
+            out.contains("Connect verdict to Claude Code and Codex"),
+            "{out}"
+        );
+        assert!(
+            out.contains("(~/.claude/settings.json, ~/.codex/hooks.json)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("(.claude/settings.json, .codex/hooks.json)"),
+            "{out}"
+        );
+        // Numbers and names, in any order and with repeats: listed in option order.
+        let (got, out) = connect("codex 2, 3\n2\n", &["claude"], true);
+        assert_eq!(got, Some((names(&["antigravity", "codex"]), true)));
+        assert!(
+            out.contains("(~/.gemini/config/hooks.json, ~/.codex/hooks.json)"),
+            "{out}"
+        );
+        // A bad pick, or none, asks again.
+        let (got, out) = connect("9\n,\nclaude\n\n", &["codex"], true);
+        assert_eq!(got, Some((names(&["claude"]), false)));
+        assert!(out.contains("Type numbers from 1 to 3"), "{out}");
+        assert!(out.contains("Pick at least one."), "{out}");
+        // Outside a repository there's no project choice, so 2 is "no".
+        let (got, out) = connect("claude\n2\n", &["claude"], false);
+        assert_eq!(got, None);
+        assert!(!out.contains("this repository"), "{out}");
+        assert!(out.contains("Run `verdict setup --hooks` when"), "{out}");
+        let (_, out) = connect("1,3\nno\n", &["claude"], true);
+        assert!(
+            out.contains(
+                "Run `verdict setup --hooks` and `verdict setup --hooks --agent codex` when"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn lists_with_and() {
+        assert_eq!(and_list(&["a"]), "a");
+        assert_eq!(and_list(&["a", "b"]), "a and b");
+        assert_eq!(and_list(&["a", "b", "c"]), "a, b and c");
     }
 
     #[test]

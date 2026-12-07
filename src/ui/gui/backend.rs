@@ -5,13 +5,33 @@
 /// a single backend, and winit doesn't build its X11 module for them.
 pub(super) fn event_loop_hook() -> Option<eframe::EventLoopBuilderHook> {
     #[cfg(target_os = "linux")]
-    if prefer_x11() {
+    if x11() {
         return Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             b.with_x11();
         }));
     }
     None
+}
+
+/// Whether the window opens through X11 under WSLg, whose maximized windows need
+/// [`super::chrome`]'s help to show where they are.
+pub(super) fn wslg_x11() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::path::Path::new("/mnt/wslg").exists() && x11()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// [`prefer_x11`], worked out once.
+#[cfg(target_os = "linux")]
+fn x11() -> bool {
+    static X11: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *X11.get_or_init(prefer_x11)
 }
 
 /// Whether to open the window through X11 instead of Wayland: if only one of the two

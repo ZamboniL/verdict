@@ -5,8 +5,9 @@ slug: docs/agent-notes
 
 An agent can explain its changes while it works by leaving notes with
 `verdict note`. Each note appears above the hunk it describes, alongside any
-risk flags and earlier feedback. The [verdict skill](claude-code.md#the-skill)
-teaches Claude Code to do this automatically.
+risk flags and earlier feedback. The [verdict skill](claude-code.md#the-skill),
+installed by `verdict setup` for whichever agents you connect, teaches the agent
+to do this automatically.
 
 ![Agent notes over their hunks](images/agent-notes.png)
 
@@ -34,7 +35,7 @@ verdict: note on src/limiter.rs, lines 30-33, saved
 
 You can also add `--why TEXT` for reasoning, `--confidence low|medium|high` to
 signal uncertainty, and `--author NAME` to set the label (defaults to
-`$VERDICT_AUTHOR`, then `Claude` inside Claude Code, otherwise `Agent`). See
+`$VERDICT_AUTHOR`, then the connected agent's name, otherwise `Agent`). See
 [`verdict note`](cli.md#verdict-note) for every option, or
 `verdict note --stdin` to add many notes at once in the
 [notes file format](notes-format.md).

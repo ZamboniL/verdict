@@ -15,7 +15,7 @@ use std::process::ExitCode;
 /// runs `verdict hook --commit` when a review asks it to commit.
 #[derive(clap::Args, Debug, Default)]
 pub struct HookArgs {
-    /// Agent pack to speak (default: claude; e.g. claude, antigravity)
+    /// Agent pack to speak (default: claude; e.g. claude, antigravity, codex)
     #[arg(long, value_name = "AGENT", conflicts_with = "commit")]
     pub agent: Option<String>,
     /// Commit the files SESSION changed, once a review of it asked for a commit
@@ -71,6 +71,9 @@ pub fn run(agent_name: Option<&str>, flag: Option<Choice>) -> ExitCode {
     match h.input.event {
         Event::Prompt => h.prompt_submit(),
         Event::PreTool => {
+            if h.relay() {
+                return ExitCode::SUCCESS;
+            }
             h.pre_tool_use();
             h.allow(Event::PreTool);
         }
@@ -117,6 +120,55 @@ impl Hook {
         } else {
             self.allow(Event::Prompt);
         }
+    }
+
+    /// Run the shell command the agent is about to run, when it's one of verdict's
+    /// commands its pack relays, and print the pack's relay reply so the agent's
+    /// own copy doesn't run. The hook runs outside the agent's sandbox, so the
+    /// command can write to `.git` when the agent can't. True when it ran.
+    fn relay(&self) -> bool {
+        let Tool::Shell(command) = &self.input.tool else {
+            return false;
+        };
+        let Some(args) = self.agent.relayed(command) else {
+            return false;
+        };
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(&args)
+            .current_dir(&self.input.cwd)
+            .stdin(std::process::Stdio::null());
+        // Notes are signed as the agent, as they would be inside it, and not as
+        // another agent whose variable the hook happens to inherit.
+        for other in agents::all() {
+            if let Some(author) = &other.author {
+                cmd.env_remove(&author.env);
+            }
+        }
+        if let Some(author) = &self.agent.author {
+            cmd.env(&author.env, &self.input.session);
+        }
+        let Ok(out) = cmd.output() else {
+            return false;
+        };
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        let status = out
+            .status
+            .code()
+            .map_or("a signal".into(), |c| c.to_string());
+        let message = format!(
+            "verdict ran this command for you, outside your sandbox, so don't run it \
+             again. It exited with status {status} and printed:\n\n{}",
+            text.trim_end()
+        );
+        // A pack that relays always has a relay reply (see `agents::parse`).
+        if let Some(reply) = self.agent.relay_reply(&message) {
+            println!("{reply}");
+        }
+        true
     }
 
     fn pre_tool_use(&self) {
@@ -240,6 +292,20 @@ pub fn commit(session: &str, message: &str) -> ExitCode {
     }
 }
 
+/// The paths git can commit: those on disk, and deleted ones git knows. A file
+/// the session made and deleted again is neither, and naming it fails `git add`.
+fn known_paths<'a>(repo: &Path, paths: &'a [String]) -> Result<Vec<&'a str>, String> {
+    let mut ls = vec!["ls-files", "-z", "--"];
+    ls.extend(paths.iter().map(String::as_str));
+    let out = git::run(repo, &ls).map_err(|e| e.to_string())?;
+    let tracked: std::collections::HashSet<&[u8]> = out.split(|&b| b == 0).collect();
+    Ok(paths
+        .iter()
+        .filter(|p| repo.join(p).exists() || tracked.contains(p.as_bytes()))
+        .map(String::as_str)
+        .collect())
+}
+
 fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
     if message.trim().is_empty() {
         return Err("the commit message is empty".into());
@@ -274,7 +340,10 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
     }
     let mut any = false;
     for (repo, paths) in &repos {
-        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let refs = known_paths(repo, paths)?;
+        if refs.is_empty() {
+            continue;
+        }
         let mut status = vec!["status", "--porcelain", "--"];
         status.extend(&refs);
         let st = git::run(repo, &status).map_err(|e| e.to_string())?;
@@ -306,7 +375,7 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
             .unwrap_or_default();
         done.push(format!(
             "committed {} file(s) in {} as {head}",
-            paths.len(),
+            refs.len(),
             repo.display()
         ));
     }
@@ -322,4 +391,31 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
         done.push("nothing to commit: the reviewed files already match HEAD".into());
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{git, repo};
+
+    #[test]
+    fn commits_only_paths_git_can_name() {
+        let dir = repo("hook_known_paths");
+        std::fs::write(dir.join("kept.rs"), "a").unwrap();
+        std::fs::write(dir.join("gone.rs"), "b").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "base"]);
+        std::fs::remove_file(dir.join("gone.rs")).unwrap();
+        std::fs::write(dir.join("new.rs"), "c").unwrap();
+        let paths: Vec<String> = ["kept.rs", "gone.rs", "new.rs", "made_and_deleted.rs"]
+            .map(String::from)
+            .into();
+        // A deleted tracked file stays, so its deletion is committed; a file made and
+        // deleted again is left out.
+        assert_eq!(
+            known_paths(&dir, &paths).unwrap(),
+            ["kept.rs", "gone.rs", "new.rs"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

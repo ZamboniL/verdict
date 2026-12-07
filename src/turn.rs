@@ -52,6 +52,22 @@ pub struct Cmd {
     pub by: Option<String>,
 }
 
+impl Cmd {
+    /// The command on one line, cut to `max` characters.
+    pub fn short(&self, max: usize) -> String {
+        let one = self
+            .command
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if one.chars().count() > max {
+            one.chars().take(max.saturating_sub(1)).collect::<String>() + "…"
+        } else {
+            one
+        }
+    }
+}
+
 /// Whether the agent checked its own work, judged from the commands it ran.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verify {
@@ -88,25 +104,42 @@ impl Verify {
                                 this turn."
                 .into(),
             Verify::Failing(c) => {
-                format!("The last {} it ran failed: `{}`", c.kind.label(), c.command)
+                format!(
+                    "The last {} it ran failed: `{}`",
+                    c.kind.label(),
+                    c.short(80)
+                )
             }
             Verify::Stale(c) => format!(
                 "Files were edited after the last passing {}: `{}`. What you're reviewing \
                  hasn't been checked.",
                 c.kind.label(),
-                c.command
+                c.short(80)
             ),
             Verify::Passed { cmd, tests: true } => {
-                format!("Tests passed after the last edit: `{}`", cmd.command)
+                format!("Tests passed after the last edit: `{}`", cmd.short(80))
             }
             Verify::Passed { cmd, .. } => format!(
                 "A {} passed after the last edit (`{}`), but no tests were run.",
                 cmd.kind.label(),
-                cmd.command
+                cmd.short(80)
             ),
             Verify::NoEdits => "No files were edited through the agent's tools.".into(),
         }
     }
+}
+
+/// One file edit the agent made.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    /// Its place among the turn's tool calls, to compare with commands.
+    pub seq: usize,
+    /// The file, relative to the repository; `None` when it's outside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The sub-agent that made it, if not the main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// What the turn's transcript says.
@@ -118,9 +151,9 @@ pub struct TurnInfo {
     /// Shell commands, in order.
     #[serde(default)]
     pub commands: Vec<Cmd>,
-    /// Place of each file edit among the tool calls.
+    /// Each file edit, in order.
     #[serde(default)]
-    pub edits: Vec<usize>,
+    pub edits: Vec<Edit>,
     /// Repo-relative path -> who edited it (sub-agent descriptions, or [`MAIN`]).
     #[serde(default)]
     pub authors: BTreeMap<String, BTreeSet<String>>,
@@ -154,7 +187,7 @@ impl TurnInfo {
         if last.ok == Some(false) {
             return Verify::Failing(last);
         }
-        let last_edit = self.edits.iter().copied().max().unwrap_or(0);
+        let last_edit = self.edits.iter().map(|e| e.seq).max().unwrap_or(0);
         if last_edit > last.seq {
             return Verify::Stale(last);
         }
@@ -162,6 +195,31 @@ impl TurnInfo {
             tests: kind == CmdKind::Test,
             cmd: last,
         }
+    }
+
+    /// The place of the last passing test, build or lint, which covers every edit
+    /// made before it. `None` when none passed.
+    pub fn checked_through(&self) -> Option<usize> {
+        self.commands
+            .iter()
+            .filter(|c| c.kind != CmdKind::Other && c.ok == Some(true))
+            .map(|c| c.seq)
+            .max()
+    }
+
+    /// The repository files edited after the last passing check (all of them when
+    /// none passed), in the order first edited.
+    pub fn unchecked(&self) -> Vec<&str> {
+        let through = self.checked_through().unwrap_or(0);
+        let mut out: Vec<&str> = Vec::new();
+        for e in self.edits.iter().filter(|e| e.seq > through) {
+            if let Some(p) = e.path.as_deref()
+                && !out.contains(&p)
+            {
+                out.push(p);
+            }
+        }
+        out
     }
 
     /// Who edited `path`, when a sub-agent had a hand in it.
@@ -398,17 +456,22 @@ impl Reader<'_> {
                 by: by.map(String::from),
             });
         } else if EDIT_TOOLS.contains(&name) {
-            self.info.edits.push(seq);
             let p = input["file_path"]
                 .as_str()
                 .or(input["notebook_path"].as_str());
-            if let Some(rel) = p.and_then(|p| repo_path(self.repo, Path::new(p))) {
+            let path = p.and_then(|p| repo_path(self.repo, Path::new(p)));
+            if let Some(rel) = &path {
                 self.info
                     .authors
-                    .entry(rel)
+                    .entry(rel.clone())
                     .or_default()
                     .insert(by.unwrap_or(MAIN).to_owned());
             }
+            self.info.edits.push(Edit {
+                seq,
+                path,
+                by: by.map(String::from),
+            });
         } else if AGENT_TOOLS.contains(&name) && by.is_none() {
             let desc = input["description"]
                 .as_str()
@@ -911,7 +974,7 @@ mod tests {
         // The sub-agent edited, then the main agent tested after it came back:
         // the edit comes before that test, so the test covers it.
         let main_test = t.commands.iter().find(|c| c.by.is_none()).unwrap();
-        assert!(t.edits[0] < main_test.seq, "{t:?}");
+        assert!(t.edits[0].seq < main_test.seq, "{t:?}");
         assert!(
             matches!(t.verify(), Verify::Passed { .. }),
             "{:?}",

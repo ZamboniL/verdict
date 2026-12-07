@@ -39,37 +39,76 @@ failure counts as failed even if it exited 0 (for example, `cargo test | tail`).
 ## The turn overview
 
 Press `t` (or click **Turn** in the top bar) to open the Turn overview, and
-press `t` or `Esc` to return to the diff. Sections appear only when they have
-content:
+press `t` or `Esc` to return to the diff.
 
 ![The Turn overview tab, showing the prompt, agent summary, test run status, and final reply](images/turn.png)
+
+A summary strip at the top lists the state of the turn, worst issue first:
+whether checks cover the current diff, how your own checks did, any unaddressed
+items from your last review, and how many hunks you've decided. Below that,
+sections appear only when they have content:
 
 What you asked
 : The prompt that started the turn. Follow-up turns answering your review still
   show the original prompt.
 
 What the agent says it did
-: The summary left with `verdict note --summary`, plus a count of the
-  [notes](agent-notes.md) the agent added.
-
-Did the agent check its work?
-: Every test, build, and lint run by the agent or its sub-agents, whether each
-  passed, and the tail of the last failure's output.
-
-Sub-agents
-: Any sub-agents that edited files during the turn (those files are also
-  labeled in the diff).
-
-Your checks
-: Your own [`checks`](configuration.md#checks), run in the background while you
-  review. Failures are included in your feedback if you send any.
+: The summary left with `verdict note --summary`, followed by each
+  [note](agent-notes.md) the agent added on a hunk or file.
 
 Your last review
 : Earlier rejections, comments, and questions on files the agent hasn't touched
   since, plus your previous general message.
 
+Files
+: Every file in the review with its line counts, how many hunks you've decided,
+  any sub-agent that edited it, and whether it was modified after the last
+  passing check.
+
+Did the agent check its work?
+: A timeline of the files edited and commands run during the turn (including
+  sub-agents), with pass/fail status on each test, build, or lint. Runs of
+  three or more routine commands are folded together, and edits after the last
+  passing check are marked "not checked after". In the window, the recent
+  checks, failing check, and unchecked edits show first, with **Show
+  everything** to expand the full list.
+
+Your checks
+: Your own [`checks`](configuration.md#checks), run in the background while you
+  review. Failures are included in your feedback if you send any.
+
+Sub-agents
+: Any sub-agents that edited files during the turn.
+
 What the agent said
 : The agent's final message for the turn.
+
+In the window, lines with an arrow (`→`) jump straight to that file or hunk in
+the Review tab, and commands expand inline to show their output (with a **Copy
+output** link; failures start expanded). Prompts and agent replies render as
+Markdown, and wide windows place Files, checks, and sub-agents in a right-hand
+column.
+
+In the terminal, the turn panel shows the full timeline as plain text with the
+last 12 lines of each failing command's output:
+
+```text
+1 file(s) edited after the last test · 0/1 hunks decided
+
+What you asked
+Make the limiter refill in proportion to elapsed time
+
+Files
+src/limiter.rs  +6 −2 · 0/1 decided · edited after the last check
+
+Did the agent check its work?
+Files were edited after the last passing test: `cargo test`. What you're reviewing hasn't been checked.
+passed test: cargo test
+edited src/limiter.rs  not checked after
+
+What the agent said
+The limiter now refills in proportion to the time since the last refill.
+```
 
 ## Follow-ups
 

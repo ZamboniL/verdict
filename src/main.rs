@@ -300,7 +300,7 @@ enum Command {
     /// Claude Code hook entry point (UserPromptSubmit, PreToolUse, PostToolUse, Stop,
     /// SessionEnd), or commit what a hook review asked to have committed
     Hook(commands::hook::HookArgs),
-    /// Print the Claude Code skill or its install path
+    /// Print the skill that teaches an agent to work with verdict, or its install path
     Skill(commands::setup::SkillArgs),
     /// Explain a change to the reviewer, next to the hunk it's about
     Note(commands::notes::NoteArgs),

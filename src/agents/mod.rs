@@ -12,6 +12,8 @@
 //! - what verdict prints back to the agent (`[reply]`), as text or a JSON value,
 //!   with `{message}` standing for the feedback;
 //! - how to resume an ended session with the feedback (`[resume]`);
+//! - which of verdict's own commands the hook runs for the agent, outside a
+//!   sandbox that keeps the agent from writing to `.git` (`[relay]`);
 //! - where `verdict setup` installs the hooks, the skill and the commit
 //!   permission (`[install]`);
 //! - how to read the agent's transcript (`transcript`), and which environment
@@ -34,6 +36,7 @@ const VERSION: u32 = 1;
 const BUILTIN: &[(&str, &str)] = &[
     ("claude", include_str!("claude.toml")),
     ("antigravity", include_str!("antigravity.toml")),
+    ("codex", include_str!("codex.toml")),
 ];
 
 /// The agent verdict talks to when nothing says otherwise.
@@ -175,6 +178,25 @@ struct ReplyFile {
     allow_end: Option<Template>,
 }
 
+/// One of verdict's own commands the hook can run for the agent.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Relayed {
+    /// `verdict note ...`, which writes `.git/verdict/notes.json`.
+    Note,
+    /// `verdict hook --commit ...`, which commits.
+    Commit,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelayFile {
+    commands: Vec<Relayed>,
+    /// Printed on `pre_tool` instead of the allow reply, so the agent doesn't run
+    /// the command itself. `{message}` is what the command printed.
+    reply: Template,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResumeFile {
@@ -301,6 +323,8 @@ struct AgentFile {
     reply: ReplyFile,
     #[serde(default)]
     resume: Option<ResumeFile>,
+    #[serde(default)]
+    relay: Option<RelayFile>,
     install: Install,
 }
 
@@ -325,6 +349,8 @@ pub struct Agent {
     allow_stop: Option<Template>,
     allow_end: Option<Template>,
     resume: Vec<String>,
+    relay: Vec<Relayed>,
+    relay_reply: Option<Template>,
     pub install: Install,
 }
 
@@ -369,6 +395,10 @@ pub fn parse(origin: &str, text: &str) -> Result<Agent, String> {
         return Err(format!("{origin}: input.session is missing"));
     }
     let resume = f.resume.map(|r| r.command).unwrap_or_default();
+    let (relay, relay_reply) = match f.relay {
+        Some(r) => (r.commands, Some(r.reply)),
+        None => (Vec::new(), None),
+    };
     Ok(Agent {
         name: f.name,
         display: f.display,
@@ -386,6 +416,8 @@ pub fn parse(origin: &str, text: &str) -> Result<Agent, String> {
         allow_stop: f.reply.allow_stop,
         allow_end: f.reply.allow_end,
         resume,
+        relay,
+        relay_reply,
         install: f.install,
     })
 }
@@ -464,6 +496,32 @@ impl Agent {
             .copied()
     }
 
+    /// The arguments to run verdict with for the agent, when shell `command` is one
+    /// of the commands the pack relays: a single verdict command, with nothing
+    /// chained, piped, redirected or expanded. `None` lets the agent run it.
+    pub fn relayed(&self, command: &str) -> Option<Vec<String>> {
+        let mut words = split_plain(command)?.into_iter();
+        let bin = words.next()?;
+        let name = Path::new(&bin).file_name()?.to_str()?;
+        if name != "verdict" && name != "verdict.exe" {
+            return None;
+        }
+        let args: Vec<String> = words.collect();
+        let kind = match args.first()?.as_str() {
+            // `--stdin` reads notes from a pipe, which a relayed command doesn't have.
+            "note" if !args.iter().any(|a| a == "--stdin") => Relayed::Note,
+            "hook" if args.iter().any(|a| a == "--commit") => Relayed::Commit,
+            _ => return None,
+        };
+        self.relay.contains(&kind).then_some(args)
+    }
+
+    /// What to print on [`Event::PreTool`] after running a relayed command that
+    /// printed `message`.
+    pub fn relay_reply(&self, message: &str) -> Option<String> {
+        Some(self.relay_reply.as_ref()?.render(message))
+    }
+
     /// The command that resumes ended session `session` with `message` as its
     /// next prompt; `None` when the agent can't be resumed from outside.
     pub fn resume_command(&self, session: &str, message: &str) -> Option<Vec<String>> {
@@ -499,6 +557,68 @@ fn fill(template: &str, vars: &[(&str, &str)]) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The words of a shell command that only runs one program: quotes and backslashes
+/// are undone, and anything else the shell would act on (`;`, `&`, `|`, `<`, `>`,
+/// `$`, backticks, parentheses, globs, a newline, a `~`) gives `None`.
+fn split_plain(command: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = command.trim().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '\'' => break,
+                        c => word.push(c),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next()? {
+                        '"' => break,
+                        '$' | '`' => return None,
+                        '\\' => match chars.next()? {
+                            c @ ('"' | '\\' | '$' | '`') => word.push(c),
+                            '\n' => {}
+                            c => {
+                                word.push('\\');
+                                word.push(c);
+                            }
+                        },
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                word.push(chars.next()?);
+            }
+            ';' | '&' | '|' | '<' | '>' | '$' | '`' | '(' | ')' | '*' | '?' | '[' | '\n' | '#'
+            | '{' | '}' => return None,
+            '~' if !in_word => return None,
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    Some(words)
 }
 
 /// [`fill`] on every string in `v`.
@@ -676,6 +796,22 @@ mod tests {
     }
 
     #[test]
+    fn splits_only_plain_commands() {
+        assert_eq!(
+            split_plain(r#"verdict note 'a b' "c \"d\" \$e" f\ g """#).unwrap(),
+            ["verdict", "note", "a b", r#"c "d" $e"#, "f g", ""]
+        );
+        for bad in [
+            "a; b", "a && b", "a | b", "a > f", "a $(b)", "a `b`", "a \"$X\"", "a *", "a ~/x",
+            "a\nb", "'open", "\"open", "a # c", "(a)",
+        ] {
+            assert_eq!(split_plain(bad), None, "{bad}");
+        }
+        // A `~` inside a word isn't expanded.
+        assert_eq!(split_plain("a b~c").unwrap(), ["a", "b~c"]);
+    }
+
+    #[test]
     fn fills_only_known_names_in_one_pass() {
         let vars = [("a", "{b}"), ("b", "B")];
         assert_eq!(fill("x{a}y{b}{c}{", &vars), "x{b}yB{c}{");
@@ -735,6 +871,13 @@ mod tests {
         reply: Vec<ReplyCase>,
         #[serde(default)]
         resume: Vec<toml::Value>,
+        #[serde(default)]
+        relay: Vec<RelayCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct RelayCase {
+        want: Vec<String>,
     }
 
     #[derive(Deserialize)]
@@ -823,6 +966,27 @@ mod tests {
             if set.resume.is_empty() {
                 problems.push(format!("{shown} has no [[resume]]"));
             }
+            if !a.relay.is_empty() {
+                if !set.reply.iter().any(|r| r.kind == "relay") {
+                    problems.push(format!("{shown} has no [[reply]] with kind = \"relay\""));
+                }
+                for kind in &a.relay {
+                    let first = match kind {
+                        Relayed::Note => "note",
+                        Relayed::Commit => "hook",
+                    };
+                    if !set
+                        .relay
+                        .iter()
+                        .any(|c| c.want.first().is_some_and(|w| w == first))
+                    {
+                        problems.push(format!("{shown} has no [[relay]] for {kind:?}"));
+                    }
+                }
+                if !set.relay.iter().any(|c| c.want.is_empty()) {
+                    problems.push(format!("{shown} has no [[relay]] the agent runs itself"));
+                }
+            }
         }
         assert!(problems.is_empty(), "\n{}", problems.join("\n"));
     }
@@ -844,14 +1008,16 @@ mod tests {
             .iter()
             .map(|a| (a.name.as_str(), a.display.as_str()))
             .collect();
+        // The plugins' first, then the built-in ones they don't replace.
         assert_eq!(
-            names,
+            names[..3],
             [
                 ("claude", "Mine"),
                 ("extra", "Claude Code"),
                 ("antigravity", "Antigravity")
             ]
         );
+        assert_eq!(names.len(), BUILTIN.len() + 1);
     }
 
     #[test]

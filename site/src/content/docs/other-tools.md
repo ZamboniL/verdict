@@ -5,11 +5,11 @@ slug: docs/other-tools
 
 ## Other coding agents
 
-verdict ships with built-in hook integrations for [Claude Code](claude-code.md)
-and Google Antigravity, and you can connect other hook-capable agents with an
-[agent pack](agent-packs.md).
+`verdict setup` connects [Claude Code](claude-code.md), Google Antigravity, and
+OpenAI Codex through their hooks, and you can connect other hook-capable agents
+with an [agent pack](agent-packs.md) in a [plugin](plugins.md).
 
-With any other agent (such as Cursor, Codex, or Aider), run `verdict` in your
+With any other agent (such as Cursor or Aider), run `verdict` in your
 repository once the agent finishes. Your review prints as Markdown and is saved
 to `.git/verdict-feedback.md`, ready to paste back into the agent's chat. If
 the agent can run shell commands, it can also leave [notes](agent-notes.md)

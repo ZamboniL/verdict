@@ -78,13 +78,13 @@ Press `s` during a review to toggle between unified and split view.
 
 ### `tmux`
 
-Where the Claude Code hook opens the terminal interface when you're inside
+Where an agent's hook opens the terminal interface when the agent runs inside
 tmux. Default `"popup"`.
 
 | Value | Where |
 |---|---|
-| `"popup"` | a popup over Claude Code's pane (requires tmux 3.2+) |
-| `"split"` | a side pane next to Claude Code |
+| `"popup"` | a popup over the agent's pane (requires tmux 3.2+) |
+| `"split"` | a side pane next to the agent |
 | `"window"` | a new tmux window |
 
 See [Use the terminal interface from the

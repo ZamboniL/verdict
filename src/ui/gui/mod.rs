@@ -8,6 +8,7 @@ mod code;
 mod diff;
 mod hunk;
 mod icons;
+mod markdown;
 mod overlays;
 mod panels;
 mod settings;
@@ -370,6 +371,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 notice,
                 setup_offer,
                 frame,
+                wslg: backend::wslg_x11(),
                 split_ratio,
                 split_ratio_dirty: false,
                 wrap: false,
@@ -430,6 +432,8 @@ struct App {
     setup_offer: Vec<crate::commands::setup::Stale>,
     /// Who draws the window's frame.
     frame: chrome::Frame,
+    /// Running on WSLg through X11, where maximizing needs [`chrome::wslg_maximize`].
+    wslg: bool,
     /// Fraction of the code surface width given to the left pane in split view.
     split_ratio: f32,
     /// Pending `split_ratio` change to persist once pointer drag ends.
@@ -1168,6 +1172,9 @@ impl eframe::App for App {
 
         if self.frame == chrome::Frame::Own {
             chrome::edges(&ctx, &pal);
+            if self.wslg {
+                chrome::wslg_maximize(&ctx);
+            }
         }
         if widgets::take_text_edited(&ctx) {
             self.r.dirty = true;
@@ -1242,6 +1249,7 @@ mod tests {
             notice: None,
             setup_offer: Vec::new(),
             frame: chrome::Frame::System,
+            wslg: false,
             split_ratio: code::SPLIT_RATIO_DEFAULT,
             split_ratio_dirty: false,
             wrap: false,
