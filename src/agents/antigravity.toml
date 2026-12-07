@@ -3,7 +3,6 @@
 version = 1
 name = "antigravity"
 display = "Antigravity"
-transcript = "none"
 
 # Antigravity sends camelCase JSON (protojson) on stdin.
 [input]
@@ -72,3 +71,23 @@ timeout = 30
 [[install.hooks]]
 event = "Stop"
 timeout = 86400
+
+# Antigravity writes one JSON object per step to `transcript_full.jsonl`:
+# `USER_INPUT` prompts (wrapped in `<USER_REQUEST>`), `PLANNER_RESPONSE` replies
+# and tool calls, followed by one `GENERIC` tool result per tool call in order.
+[transcript]
+kind = "/type"
+prompt_kind = "USER_INPUT"
+prompt = "/content"
+prompt_tag = "USER_REQUEST"
+assistant_kind = "PLANNER_RESPONSE"
+reply = "/content"
+tool_calls = "/tool_calls"
+tool_name = "/name"
+tool_file = ["/args/Path", "/args/TargetFile", "/args/AbsolutePath"]
+tool_command = "/args/CommandLine"
+subagent_tools = ["invoke_subagent"]
+subagent_name = ["/args/Role", "/args/TypeName"]
+result_kind = "GENERIC"
+result_output = "/content"
+result_exit_code = 'Command exited with code (\d+)'

@@ -253,45 +253,129 @@ pub struct Install {
     pub hooks: Vec<InstallHook>,
 }
 
-/// How to read the agent's transcript.
+/// Built-in transcript preset name.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
+enum TranscriptPreset {
+    #[default]
+    None,
+    ClaudeJsonl,
+}
+
+/// Declarative `[transcript]` table in an agent pack TOML.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct JsonlTranscriptFile {
+    kind: Option<OneOrMany>,
+    #[serde(default)]
+    prompt_kind: Option<OneOrMany>,
+    #[serde(default)]
+    prompt: Option<OneOrMany>,
+    #[serde(default)]
+    prompt_tag: Option<String>,
+    #[serde(default)]
+    assistant_kind: Option<OneOrMany>,
+    #[serde(default)]
+    reply: Option<OneOrMany>,
+    #[serde(default)]
+    tool_calls: Option<OneOrMany>,
+    #[serde(default)]
+    tool_name: Option<OneOrMany>,
+    #[serde(default)]
+    tool_id: Option<OneOrMany>,
+    #[serde(default)]
+    tool_file: Option<OneOrMany>,
+    #[serde(default)]
+    tool_command: Option<OneOrMany>,
+    #[serde(default)]
+    subagent_tools: Vec<String>,
+    #[serde(default)]
+    subagent_name: Option<OneOrMany>,
+    #[serde(default)]
+    result_kind: Option<OneOrMany>,
+    #[serde(default)]
+    result_id: Option<OneOrMany>,
+    #[serde(default)]
+    result_output: Option<OneOrMany>,
+    #[serde(default)]
+    result_error: Option<OneOrMany>,
+    #[serde(default)]
+    result_exit_code: Option<String>,
+}
+
+/// `transcript` in an agent pack: either a preset name (`"none"`, `"claude-jsonl"`)
+/// or a declarative `[transcript]` table for a JSONL format.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TranscriptFile {
+    Preset(TranscriptPreset),
+    Spec(Box<JsonlTranscriptFile>),
+}
+
+impl Default for TranscriptFile {
+    fn default() -> Self {
+        TranscriptFile::Preset(TranscriptPreset::None)
+    }
+}
+
+/// How to read the agent's transcript.
+#[derive(Debug, Default)]
 pub enum Transcript {
     /// Not read: no turn panel, and the last reply only from the hook input.
     #[default]
     None,
     /// Claude Code's JSONL transcript ([`crate::turn`], [`crate::session`]).
     ClaudeJsonl,
+    /// Declarative JSONL transcript described by `[transcript]` in the pack.
+    Jsonl(Box<crate::turn::JsonlSpec>),
 }
 
-impl Transcript {
-    /// The agent's last reply, up to byte `to` of the transcript.
-    pub fn last_reply(self, path: &Path, to: Option<u64>) -> Option<String> {
-        match self {
-            Transcript::None => None,
-            Transcript::ClaudeJsonl => crate::session::last_reply(path, to),
-        }
-    }
-
-    /// The session's first prompt.
-    pub fn first_prompt(self, path: &Path) -> Option<String> {
-        match self {
-            Transcript::None => None,
-            Transcript::ClaudeJsonl => crate::session::first_prompt(path),
-        }
-    }
-
-    /// What the turn between bytes `from` and `to` did, for the turn panel.
-    pub fn turn(
-        self,
-        path: &Path,
-        repo: &Path,
-        from: Option<u64>,
-        to: Option<u64>,
-    ) -> Option<TurnInfo> {
-        match self {
-            Transcript::None => None,
-            Transcript::ClaudeJsonl => crate::turn::read(path, repo, from, to),
+fn parse_transcript(origin: &str, t: TranscriptFile) -> Result<Transcript, String> {
+    match t {
+        TranscriptFile::Preset(TranscriptPreset::None) => Ok(Transcript::None),
+        TranscriptFile::Preset(TranscriptPreset::ClaudeJsonl) => Ok(Transcript::ClaudeJsonl),
+        TranscriptFile::Spec(s) => {
+            let ptr = |v, what: &str| {
+                Pointers::from(v, &format!("transcript.{what}"), origin).map(|p| p.0)
+            };
+            let kind = ptr(s.kind, "kind")?;
+            if kind.is_empty() {
+                return Err(format!("{origin}: transcript.kind is missing"));
+            }
+            let result_exit_code = match s.result_exit_code {
+                Some(pat) => {
+                    let re = regex::Regex::new(&pat)
+                        .map_err(|e| format!("{origin}: transcript.result_exit_code: {e}"))?;
+                    if re.captures_len() < 2 {
+                        return Err(format!(
+                            "{origin}: transcript.result_exit_code must have a capture group for the exit code"
+                        ));
+                    }
+                    Some(re)
+                }
+                None => None,
+            };
+            let list = |v: Option<OneOrMany>| v.map(OneOrMany::into_vec).unwrap_or_default();
+            Ok(Transcript::Jsonl(Box::new(crate::turn::JsonlSpec {
+                kind,
+                prompt_kind: list(s.prompt_kind),
+                prompt: ptr(s.prompt, "prompt")?,
+                prompt_tag: s.prompt_tag,
+                assistant_kind: list(s.assistant_kind),
+                reply: ptr(s.reply, "reply")?,
+                tool_calls: ptr(s.tool_calls, "tool_calls")?,
+                tool_name: ptr(s.tool_name, "tool_name")?,
+                tool_id: ptr(s.tool_id, "tool_id")?,
+                tool_file: ptr(s.tool_file, "tool_file")?,
+                tool_command: ptr(s.tool_command, "tool_command")?,
+                subagent_tools: s.subagent_tools,
+                subagent_name: ptr(s.subagent_name, "subagent_name")?,
+                result_kind: list(s.result_kind),
+                result_id: ptr(s.result_id, "result_id")?,
+                result_output: ptr(s.result_output, "result_output")?,
+                result_error: ptr(s.result_error, "result_error")?,
+                result_exit_code,
+            })))
         }
     }
 }
@@ -314,7 +398,7 @@ struct AgentFile {
     #[serde(default)]
     author: Option<Author>,
     #[serde(default)]
-    transcript: Transcript,
+    transcript: TranscriptFile,
     #[serde(default)]
     input: InputFile,
     events: HashMap<String, Event>,
@@ -394,6 +478,7 @@ pub fn parse(origin: &str, text: &str) -> Result<Agent, String> {
     if input.session.0.is_empty() {
         return Err(format!("{origin}: input.session is missing"));
     }
+    let transcript = parse_transcript(origin, f.transcript)?;
     let resume = f.resume.map(|r| r.command).unwrap_or_default();
     let (relay, relay_reply) = match f.relay {
         Some(r) => (r.commands, Some(r.reply)),
@@ -403,7 +488,7 @@ pub fn parse(origin: &str, text: &str) -> Result<Agent, String> {
         name: f.name,
         display: f.display,
         author: f.author,
-        transcript: f.transcript,
+        transcript,
         input,
         events: f.events,
         edit_tools: f.tools.edit,
@@ -530,6 +615,47 @@ impl Agent {
         }
         let vars = [("session", session), ("message", message)];
         Some(self.resume.iter().map(|a| fill(a, &vars)).collect())
+    }
+
+    /// The agent's last reply, up to byte `to` of the transcript.
+    pub fn last_reply(&self, path: &Path, to: Option<u64>) -> Option<String> {
+        match &self.transcript {
+            Transcript::None => None,
+            Transcript::ClaudeJsonl => crate::session::last_reply(path, to),
+            Transcript::Jsonl(spec) => crate::turn::last_reply_jsonl(spec, path, to),
+        }
+    }
+
+    /// The session's first prompt, from its transcript.
+    pub fn first_prompt(&self, path: &Path) -> Option<String> {
+        match &self.transcript {
+            Transcript::None => None,
+            Transcript::ClaudeJsonl => crate::session::first_prompt(path),
+            Transcript::Jsonl(spec) => crate::turn::first_prompt_jsonl(spec, path),
+        }
+    }
+
+    /// What the turn between bytes `from` and `to` did, for the turn panel.
+    pub fn turn(
+        &self,
+        path: &Path,
+        repo: &Path,
+        from: Option<u64>,
+        to: Option<u64>,
+    ) -> Option<TurnInfo> {
+        match &self.transcript {
+            Transcript::None => None,
+            Transcript::ClaudeJsonl => crate::turn::read(path, repo, from, to),
+            Transcript::Jsonl(spec) => crate::turn::read_jsonl(
+                spec,
+                &self.edit_tools,
+                &self.shell_tools,
+                path,
+                repo,
+                from,
+                to,
+            ),
+        }
     }
 }
 
@@ -1038,5 +1164,87 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("nope"), "{e}");
+
+        let base = ok.replace("transcript = \"claude-jsonl\"", "");
+        let e = parse("t", &format!("{base}\n[transcript]\nprompt = \"/p\"\n")).unwrap_err();
+        assert!(e.contains("transcript.kind"), "{e}");
+        let e = parse("t", &format!("{base}\n[transcript]\nkind = \"type\"\n")).unwrap_err();
+        assert!(e.contains("JSON pointer"), "{e}");
+        let e = parse(
+            "t",
+            &format!(
+                "{base}\n[transcript]\nkind = \"/type\"\nresult_exit_code = \"code \\\\d+\"\n"
+            ),
+        )
+        .unwrap_err();
+        assert!(e.contains("capture group"), "{e}");
+    }
+
+    #[test]
+    fn antigravity_reads_declarative_jsonl_transcript() {
+        let a = get("antigravity").unwrap();
+        let dir = crate::testutil::temp_dir("ag-transcript");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+        let edited = repo.join("src").join("lib.rs");
+        let edited_json = edited.display().to_string().replace('\\', "\\\\");
+        let f = repo.join("transcript_full.jsonl");
+        let lines = [
+            r#"{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>\nFix the limiter\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"}"#.to_owned(),
+            format!(
+                r#"{{"step_index":1,"type":"PLANNER_RESPONSE","content":"Editing now.","tool_calls":[{{"name":"edit_file","args":{{"Path":"{edited_json}"}}}},{{"name":"run_command","args":{{"CommandLine":"cargo test"}}}},{{"name":"invoke_subagent","args":{{"Role":"Test Helper"}}}}]}}"#
+            ),
+            r#"{"step_index":2,"type":"GENERIC","content":"Made 1 replacement."}"#.to_owned(),
+            r#"{"step_index":3,"type":"GENERIC","content":"Created At: t\nCommand exited with code 0.\n\nCommand output:\ntest result: ok. 5 passed; 0 failed"}"#.to_owned(),
+            r#"{"step_index":4,"type":"GENERIC","content":"Launched subagent."}"#.to_owned(),
+            r#"{"step_index":5,"type":"PLANNER_RESPONSE","content":"Fixed the limiter and tests pass."}"#.to_owned(),
+        ];
+        std::fs::write(&f, lines.join("\n") + "\n").unwrap();
+
+        assert_eq!(a.first_prompt(&f).as_deref(), Some("Fix the limiter"));
+        assert_eq!(
+            a.last_reply(&f, None).as_deref(),
+            Some("Fixed the limiter and tests pass.")
+        );
+        let t = a.turn(&f, &repo, None, None).unwrap();
+        assert_eq!(t.prompt.as_deref(), Some("Fix the limiter"));
+        assert_eq!(t.edits.len(), 1);
+        assert_eq!(t.edits[0].path.as_deref(), Some("src/lib.rs"));
+        assert_eq!(t.commands.len(), 1);
+        assert_eq!(t.commands[0].command, "cargo test");
+        assert_eq!(t.commands[0].kind, crate::turn::CmdKind::Test);
+        assert_eq!(t.commands[0].ok, Some(true));
+        assert_eq!(t.subagents, ["Test Helper"]);
+        assert!(matches!(
+            t.verify(),
+            crate::turn::Verify::Passed { tests: true, .. }
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_jsonl_transcript_supports_id_matching_and_error_flag() {
+        let toml = format!(
+            "{}\n[transcript]\nkind = \"/kind\"\nprompt_kind = \"user\"\nprompt = \"/text\"\nassistant_kind = \"model\"\nreply = \"/text\"\ntool_calls = \"/calls\"\ntool_name = \"/tool\"\ntool_id = \"/id\"\ntool_file = \"/args/path\"\ntool_command = \"/args/cmd\"\nresult_kind = \"result\"\nresult_id = \"/call_id\"\nresult_output = \"/out\"\nresult_error = \"/failed\"\n",
+            include_str!("claude.toml").replace("transcript = \"claude-jsonl\"", "")
+        );
+        let a = parse("custom", &toml).unwrap();
+        let dir = crate::testutil::temp_dir("custom-transcript");
+        let repo = std::fs::canonicalize(&dir).unwrap();
+        let f = repo.join("t.jsonl");
+        let lines = [
+            r#"{"kind":"user","text":"Run tests"}"#,
+            r#"{"kind":"model","calls":[{"id":"c1","tool":"Bash","args":{"cmd":"cargo test"}}]}"#,
+            r#"{"kind":"result","call_id":"c1","out":"boom","failed":true}"#,
+            r#"{"kind":"model","text":"Tests failed."}"#,
+        ];
+        std::fs::write(&f, lines.join("\n") + "\n").unwrap();
+
+        let t = a.turn(&f, &repo, None, None).unwrap();
+        assert_eq!(t.prompt.as_deref(), Some("Run tests"));
+        assert_eq!(t.commands.len(), 1);
+        assert_eq!(t.commands[0].ok, Some(false));
+        assert_eq!(t.commands[0].output, "boom");
+        assert_eq!(a.last_reply(&f, None).as_deref(), Some("Tests failed."));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -123,7 +123,7 @@ impl SessionState {
         if let Some(p) = self
             .transcript
             .as_deref()
-            .and_then(|t| self.agent().transcript.first_prompt(Path::new(t)))
+            .and_then(|t| self.agent().first_prompt(Path::new(t)))
         {
             return p;
         }
@@ -158,13 +158,12 @@ impl SessionState {
     /// The agent's last reply in the turn that made the changes.
     pub fn last_reply(&self) -> Option<String> {
         self.agent()
-            .transcript
             .last_reply(Path::new(self.transcript.as_deref()?), self.turn_to)
     }
 
     /// What the turn that made the changes did, read from the transcript.
     pub fn turn(&self, repo: &Path) -> Option<crate::turn::TurnInfo> {
-        self.agent().transcript.turn(
+        self.agent().turn(
             Path::new(self.transcript.as_deref()?),
             repo,
             self.turn_from,

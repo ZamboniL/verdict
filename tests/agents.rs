@@ -179,6 +179,49 @@ fn plugin() -> Result<(), Failed> {
     if !listed.contains("agent mine (Claude Code)") {
         return Err(format!("verdict plugins doesn't list the agent:\n{listed}").into());
     }
+    // A plugin pack can also declare its own `[transcript]` format without touching verdict's source.
+    let custom_pack = format!(
+        "{}\n[transcript]\nkind = \"/k\"\nprompt_kind = \"in\"\nprompt = \"/msg\"\nassistant_kind = \"out\"\nreply = \"/msg\"\ntool_calls = \"/tools\"\ntool_name = \"/name\"\ntool_command = \"/cmd\"\nresult_kind = \"res\"\nresult_output = \"/text\"\nresult_error = \"/err\"\n",
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agents/claude.toml"),
+        )?
+        .replace("name = \"claude\"", "name = \"mine\"")
+        .replace("transcript = \"claude-jsonl\"", "")
+    );
+    std::fs::write(dir.join("agents/mine.toml"), custom_pack)?;
+    let tf = home.join("sample.jsonl");
+    std::fs::write(
+        &tf,
+        [
+            r#"{"k":"in","msg":"Check build"}"#,
+            r#"{"k":"out","tools":[{"name":"Bash","cmd":"cargo test"}]}"#,
+            r#"{"k":"res","text":"ok","err":false}"#,
+            r#"{"k":"out","msg":"All green."}"#,
+        ]
+        .join("\n"),
+    )?;
+    let out = run(
+        &home,
+        &[
+            "agent",
+            "--agent",
+            "mine",
+            "transcript",
+            tf.to_str().unwrap(),
+            "--repo",
+            home.to_str().unwrap(),
+        ],
+        "",
+    )?;
+    let parsed: serde_json::Value = serde_json::from_str(&out)?;
+    check("Check build", parsed["first_prompt"].as_str().unwrap_or(""))?;
+    check("All green.", parsed["last_reply"].as_str().unwrap_or(""))?;
+    check(
+        "cargo test",
+        parsed["turn"]["commands"][0]["command"]
+            .as_str()
+            .unwrap_or(""),
+    )?;
     Ok(())
 }
 

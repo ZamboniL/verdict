@@ -4,10 +4,11 @@ slug: docs/turn
 ---
 
 A diff shows what changed, not whether it matches what you asked for or whether
-anyone ran the tests. For a Claude Code turn, verdict also reads the session
-transcript to show your prompt, the commands the agent ran, and its final
-reply. This works both in hook reviews and when reviewing later with
-[`verdict session`](sessions.md#reviewing-after-the-turn-is-over).
+anyone ran the tests. When the [agent pack](agent-packs.md#transcript) reads
+session transcripts (as the built-in Claude Code and Antigravity packs do),
+verdict also reads the transcript to show your prompt, the commands the agent
+ran, and its final reply. This works both in hook reviews and when reviewing
+later with [`verdict session`](sessions.md#reviewing-after-the-turn-is-over).
 
 ## Status at a glance
 

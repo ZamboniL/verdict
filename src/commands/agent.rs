@@ -6,6 +6,7 @@
 use crate::agents::{self, Agent, Event, Tool};
 use clap::{Args, Subcommand};
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// Options for `verdict agent`.
@@ -38,6 +39,20 @@ pub enum AgentCommand {
         session: String,
         /// The feedback the session resumes with
         message: String,
+    },
+    /// Print what the pack reads from transcript FILE (first prompt, last reply, turn), as JSON
+    Transcript {
+        /// Path to a JSONL transcript file
+        file: PathBuf,
+        /// Repository root for resolving edited file paths (default: .)
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
+        /// Start byte offset in the transcript
+        #[arg(long, value_name = "BYTES")]
+        from: Option<u64>,
+        /// End byte offset in the transcript
+        #[arg(long, value_name = "BYTES")]
+        to: Option<u64>,
     },
 }
 
@@ -120,6 +135,23 @@ pub fn run(args: AgentArgs) -> ExitCode {
                 "{}",
                 serde_json::to_value(agent.resume_command(&session, &message)).unwrap_or_default()
             );
+            ExitCode::SUCCESS
+        }
+        AgentCommand::Transcript {
+            file,
+            repo,
+            from,
+            to,
+        } => {
+            let repo = repo
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let out = serde_json::json!({
+                "first_prompt": agent.first_prompt(&file),
+                "last_reply": agent.last_reply(&file, to),
+                "turn": agent.turn(&file, &repo, from, to),
+            });
+            println!("{out}");
             ExitCode::SUCCESS
         }
     }

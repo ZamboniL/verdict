@@ -349,10 +349,12 @@ verdict agent [--agent AGENT] reply block|context|relay MESSAGE
 verdict agent [--agent AGENT] reply allow EVENT
 verdict agent [--agent AGENT] relay COMMAND
 verdict agent [--agent AGENT] resume SESSION MESSAGE
+verdict agent [--agent AGENT] transcript FILE [--repo DIR] [--from BYTES] [--to BYTES]
 ```
 
 Tests how an [agent pack](agent-packs.md) parses hook input, formats replies,
-relays commands, and builds resume commands without running a live hook.
+relays commands, builds resume commands, and reads transcripts without running
+a live hook.
 
 ### `verdict reset`
 

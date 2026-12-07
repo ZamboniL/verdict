@@ -7,7 +7,7 @@
 use crate::packs::Commands;
 use crate::session::{self, repo_path};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 /// Who made an edit when it wasn't the main agent.
@@ -693,6 +693,280 @@ pub fn read(
     // In the order they ran, sub-agents' among the main agent's.
     r.info.commands.sort_by_key(|c| c.seq);
     Some(r.info)
+}
+
+// ---------------------------------------------------------------- declarative JSONL reader
+
+/// Declarative description of a JSONL transcript format, from an agent pack's
+/// `[transcript]` table.
+#[derive(Debug)]
+pub struct JsonlSpec {
+    pub kind: Vec<String>,
+    pub prompt_kind: Vec<String>,
+    pub prompt: Vec<String>,
+    pub prompt_tag: Option<String>,
+    pub assistant_kind: Vec<String>,
+    pub reply: Vec<String>,
+    pub tool_calls: Vec<String>,
+    pub tool_name: Vec<String>,
+    pub tool_id: Vec<String>,
+    pub tool_file: Vec<String>,
+    pub tool_command: Vec<String>,
+    pub subagent_tools: Vec<String>,
+    pub subagent_name: Vec<String>,
+    pub result_kind: Vec<String>,
+    pub result_id: Vec<String>,
+    pub result_output: Vec<String>,
+    pub result_error: Vec<String>,
+    pub result_exit_code: Option<regex::Regex>,
+}
+
+fn ptr_str<'a>(ptrs: &[String], v: &'a serde_json::Value) -> Option<&'a str> {
+    ptrs.iter().find_map(|p| v.pointer(p)?.as_str())
+}
+
+fn ptr_text(ptrs: &[String], v: &serde_json::Value) -> Option<String> {
+    for p in ptrs {
+        let Some(val) = v.pointer(p) else {
+            continue;
+        };
+        if let Some(s) = val.as_str() {
+            return Some(s.to_owned());
+        }
+        if let Some(arr) = val.as_array() {
+            let joined: Vec<&str> = arr.iter().filter_map(|b| b["text"].as_str()).collect();
+            if !joined.is_empty() {
+                return Some(joined.join("\n"));
+            }
+        }
+    }
+    None
+}
+
+fn ptr_bool(ptrs: &[String], v: &serde_json::Value) -> Option<bool> {
+    ptrs.iter().find_map(|p| v.pointer(p)?.as_bool())
+}
+
+fn ptr_array<'a>(ptrs: &[String], v: &'a serde_json::Value) -> Option<&'a [serde_json::Value]> {
+    ptrs.iter()
+        .find_map(|p| v.pointer(p)?.as_array().map(Vec::as_slice))
+}
+
+fn extract_prompt(spec: &JsonlSpec, v: &serde_json::Value) -> Option<String> {
+    let raw = ptr_text(&spec.prompt, v)?;
+    let text = match spec.prompt_tag.as_deref() {
+        Some(tag) => {
+            let open = format!("<{tag}>");
+            let close = format!("</{tag}>");
+            if let Some((_, rest)) = raw.split_once(&open)
+                && let Some((inner, _)) = rest.split_once(&close)
+            {
+                inner.trim().to_owned()
+            } else {
+                raw.trim().to_owned()
+            }
+        }
+        None => raw.trim().to_owned(),
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+fn kind_in(spec: &JsonlSpec, v: &serde_json::Value, kinds: &[String]) -> bool {
+    ptr_str(&spec.kind, v).is_some_and(|k| kinds.iter().any(|want| want == k))
+}
+
+/// First user prompt in a JSONL transcript described by `spec`, truncated to one
+/// 60-character line for session summaries.
+pub fn first_prompt_jsonl(spec: &JsonlSpec, transcript: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(transcript).ok()?;
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if !kind_in(spec, &v, &spec.prompt_kind) {
+            continue;
+        }
+        let Some(p) = extract_prompt(spec, &v) else {
+            continue;
+        };
+        if is_review_text(&p) {
+            continue;
+        }
+        let one: String = p.split_whitespace().collect::<Vec<_>>().join(" ");
+        if one.is_empty() {
+            continue;
+        }
+        return Some(if one.chars().count() > 60 {
+            one.chars().take(59).collect::<String>() + "…"
+        } else {
+            one
+        });
+    }
+    None
+}
+
+/// Last assistant reply in a JSONL transcript described by `spec`, up to byte
+/// `to` (or the end). Only text after the last tool call counts.
+pub fn last_reply_jsonl(spec: &JsonlSpec, transcript: &Path, to: Option<u64>) -> Option<String> {
+    let text = std::fs::read_to_string(transcript).ok()?;
+    let end = match to.and_then(|n| usize::try_from(n).ok()) {
+        Some(n) if n <= text.len() && text.is_char_boundary(n) => n,
+        _ => text.len(),
+    };
+    let mut reply: Vec<String> = Vec::new();
+    for line in text[..end].lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if kind_in(spec, &v, &spec.prompt_kind) {
+            reply.clear();
+        } else if kind_in(spec, &v, &spec.assistant_kind) {
+            let has_tools = ptr_array(&spec.tool_calls, &v).is_some_and(|a| !a.is_empty());
+            if has_tools {
+                reply.clear();
+            } else if let Some(t) = ptr_text(&spec.reply, &v) {
+                let t = t.trim();
+                if !t.is_empty() {
+                    reply.push(t.to_owned());
+                }
+            }
+        }
+    }
+    (!reply.is_empty()).then(|| reply.join("\n\n"))
+}
+
+/// Read the turn from byte `from` (or the last user prompt) to byte `to` (or the
+/// end) of a JSONL transcript described by `spec`.
+pub fn read_jsonl(
+    spec: &JsonlSpec,
+    edit_tools: &[String],
+    shell_tools: &[String],
+    transcript: &Path,
+    repo: &Path,
+    from: Option<u64>,
+    to: Option<u64>,
+) -> Option<TurnInfo> {
+    let text = std::fs::read_to_string(transcript).ok()?;
+    let end = match to.and_then(|n| usize::try_from(n).ok()) {
+        Some(n) if n <= text.len() && text.is_char_boundary(n) => n,
+        _ => text.len(),
+    };
+    let repo = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let mut lines = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if at + line.trim_end().len() > end {
+            break;
+        }
+        if let Ok(j) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+            lines.push((at, j));
+        }
+        at += line.len();
+    }
+    let typed = |v: &serde_json::Value| {
+        kind_in(spec, v, &spec.prompt_kind)
+            && extract_prompt(spec, v).is_some_and(|p| !is_review_text(&p))
+    };
+    let start = match from.and_then(|n| usize::try_from(n).ok()) {
+        Some(n) if n <= end => n,
+        _ => lines
+            .iter()
+            .rev()
+            .find(|(_, v)| typed(v))
+            .map_or(0, |(at, _)| *at),
+    };
+    let prompt = lines
+        .iter()
+        .find(|(at, v)| *at >= start && typed(v))
+        .or_else(|| lines.iter().rev().find(|(at, v)| *at < start && typed(v)))
+        .and_then(|(_, v)| extract_prompt(spec, v));
+
+    let mut info = TurnInfo {
+        prompt,
+        ..TurnInfo::default()
+    };
+    let mut seq = 0usize;
+    let mut pending_by_id: HashMap<String, usize> = HashMap::new();
+    let mut pending_fifo: VecDeque<Option<usize>> = VecDeque::new();
+
+    for (_, v) in lines.iter().filter(|(at, _)| *at >= start) {
+        if kind_in(spec, v, &spec.prompt_kind) {
+            pending_fifo.clear();
+        } else if kind_in(spec, v, &spec.assistant_kind) {
+            let calls = ptr_array(&spec.tool_calls, v).unwrap_or(&[]);
+            for call in calls {
+                seq += STEP;
+                let name = ptr_str(&spec.tool_name, call).unwrap_or("");
+                if shell_tools.iter().any(|s| s == name) {
+                    let command = ptr_str(&spec.tool_command, call).unwrap_or("").to_owned();
+                    if command.trim().is_empty() {
+                        pending_fifo.push_back(None);
+                        continue;
+                    }
+                    let idx = info.commands.len();
+                    if let Some(id) = ptr_str(&spec.tool_id, call) {
+                        pending_by_id.insert(id.to_owned(), idx);
+                    }
+                    pending_fifo.push_back(Some(idx));
+                    info.commands.push(Cmd {
+                        kind: classify(&command),
+                        command,
+                        ok: None,
+                        output: String::new(),
+                        seq,
+                        by: None,
+                    });
+                } else if edit_tools.iter().any(|e| e == name) {
+                    let path =
+                        ptr_str(&spec.tool_file, call).and_then(|p| repo_path(&repo, Path::new(p)));
+                    if let Some(rel) = &path {
+                        info.authors
+                            .entry(rel.clone())
+                            .or_default()
+                            .insert(MAIN.to_owned());
+                    }
+                    info.edits.push(Edit {
+                        seq,
+                        path,
+                        by: None,
+                    });
+                    pending_fifo.push_back(None);
+                } else if spec.subagent_tools.iter().any(|s| s == name) {
+                    let desc = ptr_str(&spec.subagent_name, call)
+                        .unwrap_or("sub-agent")
+                        .to_owned();
+                    info.subagents.push(desc);
+                    pending_fifo.push_back(None);
+                } else {
+                    pending_fifo.push_back(None);
+                }
+            }
+        } else if kind_in(spec, v, &spec.result_kind) {
+            let idx = match ptr_str(&spec.result_id, v) {
+                Some(id) => pending_by_id.get(id).copied(),
+                None => pending_fifo.pop_front().flatten(),
+            };
+            let Some(i) = idx else {
+                continue;
+            };
+            let c = &mut info.commands[i];
+            let text = ptr_text(&spec.result_output, v).unwrap_or_default();
+            let base_ok = if let Some(err) = ptr_bool(&spec.result_error, v) {
+                Some(!err)
+            } else if let Some(re) = &spec.result_exit_code {
+                re.captures(&text)
+                    .and_then(|cap| cap.get(1)?.as_str().parse::<i32>().ok())
+                    .map(|code| code == 0)
+            } else {
+                Some(true)
+            };
+            let hidden = c.kind != CmdKind::Other && shows_failure(&text);
+            c.ok = base_ok.map(|ok| ok && !hidden);
+            c.output = tail(&text, 20, 2000);
+        }
+    }
+
+    Some(info)
 }
 
 #[cfg(test)]

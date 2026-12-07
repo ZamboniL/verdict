@@ -220,17 +220,16 @@ impl Hook {
         let source = git::Source::Session {
             id: sess.to_owned(),
         };
-        let transcript = self.agent.transcript;
         let mut review = review::Review::new(files, cfg.split, source);
         review.auto_split = cfg.auto_split;
         review.agent_message = self
             .input
             .last_message
             .clone()
-            .or_else(|| transcript.last_reply(self.transcript_path()?, None));
+            .or_else(|| self.agent.last_reply(self.transcript_path()?, None));
         review.turn = self
             .transcript_path()
-            .and_then(|t| transcript.turn(t, &review_root, state.turn_from, turn_to));
+            .and_then(|t| self.agent.turn(t, &review_root, state.turn_from, turn_to));
         review.prior = state.asked;
         review.cfg = config::load();
         // Ctrl+R reads this session's files again, e.g. after you fixed one by hand.

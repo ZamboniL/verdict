@@ -105,6 +105,9 @@ verdict agent --agent codex relay 'verdict note a.rs:3 "Refill by time"'
 
 # Print the session resume command as a JSON array
 verdict agent resume abc "Fix the test."
+
+# Inspect what the pack reads from a session transcript
+verdict agent --agent antigravity transcript /path/to/transcript_full.jsonl --repo .
 ```
 
 ## The pack format
@@ -178,9 +181,9 @@ Unknown keys or syntax errors cause the plugin to be skipped; run
   environment, `verdict note` defaults its author label to `name`.
 
 `transcript`
-: How to parse session transcripts. `claude-jsonl` reads Claude Code
-  transcripts for the [Turn overview](turn.md); `none` (default) skips
-  transcripts and uses `last_message` instead.
+: How to parse session transcripts for the [Turn overview](turn.md). Accepts
+  `"claude-jsonl"`, `"none"` (default), or a [`[transcript]`](#transcript)
+  table describing a JSONL format.
 
 ### `[input]`
 
@@ -243,6 +246,51 @@ with the pack's `author`.
   `commit` (for `verdict hook --commit`).
 - `reply` (required): reply template printed on `pre_tool` with `{message}`
   holding the command's exit status and output.
+
+### `[transcript]`
+
+Instead of a built-in preset name (`"claude-jsonl"` or `"none"`), any pack
+(built-in or in a plugin) can declare a `[transcript]` table describing a
+JSONL transcript with JSON pointers. Built-in Antigravity uses this table:
+
+```toml
+[transcript]
+kind = "/type"
+prompt_kind = "USER_INPUT"
+prompt = "/content"
+prompt_tag = "USER_REQUEST"
+assistant_kind = "PLANNER_RESPONSE"
+reply = "/content"
+tool_calls = "/tool_calls"
+tool_name = "/name"
+tool_file = ["/args/Path", "/args/TargetFile", "/args/AbsolutePath"]
+tool_command = "/args/CommandLine"
+subagent_tools = ["invoke_subagent"]
+subagent_name = ["/args/Role", "/args/TypeName"]
+result_kind = "GENERIC"
+result_output = "/content"
+result_exit_code = 'Command exited with code (\d+)'
+```
+
+Each pointer key accepts a single JSON pointer or a list (first match wins),
+and each `*_kind` key accepts a single string or a list:
+
+| Key | Meaning |
+|---|---|
+| `kind` | JSON pointer to the entry type (required) |
+| `prompt_kind`, `prompt` | entry kind(s) and pointer to the user's prompt text |
+| `prompt_tag` | optional XML tag wrapping the prompt (for example, `USER_REQUEST`) |
+| `assistant_kind`, `reply` | entry kind(s) and pointer to the agent's reply text |
+| `tool_calls` | pointer to the array of tool call objects in an assistant entry |
+| `tool_name`, `tool_id` | pointers inside a tool call to its name (matched against `[tools]`) and optional ID |
+| `tool_file`, `tool_command` | pointers inside a tool call to the edited file path or shell command |
+| `subagent_tools`, `subagent_name` | tool names that launch sub-agents and pointer to their label |
+| `result_kind`, `result_id` | tool result entry kind(s) and optional pointer matching `tool_id` |
+| `result_output` | pointer to the tool result text |
+| `result_error`, `result_exit_code` | pointer to a boolean error flag, or a regex whose first capture group is the exit code |
+
+When `result_id` is unset or absent on a result entry, verdict pairs tool
+results with the turn's tool calls in order.
 
 ### `[install]`
 
