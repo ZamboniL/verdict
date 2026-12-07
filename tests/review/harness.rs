@@ -169,8 +169,12 @@ fn template() -> &'static World {
         std::fs::create_dir_all(&w.repo).unwrap();
         std::fs::create_dir_all(&w.home).unwrap();
         w.git(&["init", "-q", "-b", "main"]);
-        // Git for Windows turns on line-ending conversion system-wide.
+        // Git for Windows turns on line-ending conversion system-wide, and git
+        // 2.40+ spawns background `git maintenance` after commits, which races
+        // with copying cached template `.git` directories.
         w.git(&["config", "core.autocrlf", "false"]);
+        w.git(&["config", "gc.auto", "0"]);
+        w.git(&["config", "maintenance.auto", "false"]);
         w
     })
 }
@@ -237,17 +241,19 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// Copy the `.git` directory `from` to `to`, without the sample hooks.
+/// Copy the `.git` directory `from` to `to`, without the sample hooks or
+/// transient lock files.
 fn copy_git_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
         let e = e.unwrap();
-        let dest = to.join(e.file_name());
+        let name = e.file_name();
+        let dest = to.join(&name);
         if e.file_type().unwrap().is_dir() {
-            if e.file_name() != "hooks" {
+            if name != "hooks" {
                 copy_git_dir(&e.path(), &dest);
             }
-        } else {
+        } else if Path::new(&name).extension().is_none_or(|ext| ext != "lock") {
             std::fs::copy(e.path(), &dest).unwrap_or_else(|err| {
                 panic!("copy {} to {}: {err}", e.path().display(), dest.display())
             });

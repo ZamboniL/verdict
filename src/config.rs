@@ -43,7 +43,44 @@ const KNOWN_REVIEW_KEYS: &[&str] = &[
     "rules_file",
     "order",
     "commit_when_approved",
+    "gate",
+    "gate_max_bounces",
 ];
+
+/// Minimum risk-flag severity that triggers the pre-stop gate in hook reviews.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GateLevel {
+    /// Disabled: open the review immediately without bouncing the agent.
+    #[default]
+    Off,
+    /// Bounce on unexplained high-severity flags (secrets, removed/skipped tests,
+    /// weakened assertions, swallowed errors, CI config).
+    High,
+    /// Bounce on unexplained medium- or high-severity flags.
+    Medium,
+}
+
+fn parse_gate(v: Option<&toml::Value>) -> Option<GateLevel> {
+    match v? {
+        toml::Value::Boolean(true) => Some(GateLevel::High),
+        toml::Value::Boolean(false) => Some(GateLevel::Off),
+        toml::Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "false" | "none" | "" => Some(GateLevel::Off),
+            "high" | "true" => Some(GateLevel::High),
+            "medium" => Some(GateLevel::Medium),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn parse_gate_max_bounces(v: Option<&toml::Value>) -> Option<u8> {
+    let n = v?.as_integer()?;
+    if n < 0 {
+        return None;
+    }
+    Some(n.min(i64::from(u8::MAX)) as u8)
+}
 
 /// Shown as quick picks for a reason or comment when the config has none.
 pub const DEFAULT_REASONS: &[&str] = &[
@@ -74,6 +111,11 @@ pub struct ReviewConfig {
     /// Ask the agent to commit when every hunk is approved and there's no other
     /// feedback.
     pub commit_when_approved: bool,
+    /// Minimum flag severity that bounces the agent back before opening a hook
+    /// review when the flagged change has no `verdict note`.
+    pub gate: GateLevel,
+    /// Maximum automatic bounces per turn before opening the review anyway.
+    pub gate_max_bounces: u8,
     /// Checks found in `.verdict.toml` that were skipped because the repository
     /// isn't trusted yet (or its checks changed since it was trusted).
     pub untrusted_repo_checks: Vec<String>,
@@ -89,6 +131,8 @@ impl Default for ReviewConfig {
             rules_file: "CLAUDE.md".into(),
             risk_order: true,
             commit_when_approved: false,
+            gate: GateLevel::Off,
+            gate_max_bounces: 1,
             untrusted_repo_checks: Vec::new(),
         }
     }
@@ -262,6 +306,12 @@ pub fn parse(text: &str) -> ReviewConfig {
     if let Some(b) = t.get("commit_when_approved").and_then(toml::Value::as_bool) {
         c.commit_when_approved = b;
     }
+    if let Some(g) = parse_gate(t.get("gate")) {
+        c.gate = g;
+    }
+    if let Some(n) = parse_gate_max_bounces(t.get("gate_max_bounces")) {
+        c.gate_max_bounces = n;
+    }
     c
 }
 
@@ -312,6 +362,12 @@ pub fn overlay_repo(base: &ReviewConfig, text: &str, checks_trusted: bool) -> Re
     }
     if let Some(b) = t.get("commit_when_approved").and_then(toml::Value::as_bool) {
         c.commit_when_approved = b;
+    }
+    if let Some(g) = parse_gate(t.get("gate")) {
+        c.gate = g;
+    }
+    if let Some(n) = parse_gate_max_bounces(t.get("gate_max_bounces")) {
+        c.gate_max_bounces = n;
     }
     c
 }

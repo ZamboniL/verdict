@@ -28,8 +28,10 @@ pub fn repo(name: &str) -> PathBuf {
         let dir = temp_dir("template");
         git(&dir, &["init", "-q", "-b", "main"]);
         // Git for Windows turns on line-ending conversion system-wide; tests that
-        // want it set it themselves.
+        // want it set it themselves. Disable background maintenance too.
         git(&dir, &["config", "core.autocrlf", "false"]);
+        git(&dir, &["config", "gc.auto", "0"]);
+        git(&dir, &["config", "maintenance.auto", "false"]);
         dir
     });
     let dir = temp_dir(name);
