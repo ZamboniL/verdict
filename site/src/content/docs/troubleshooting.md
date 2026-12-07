@@ -5,119 +5,105 @@ slug: docs/troubleshooting
 
 ## verdict doesn't open when the agent stops
 
-Go through these in order:
+Check these in order:
 
-1. Check that the hooks are installed. `verdict setup --hooks --dry-run` prints the
-   settings file it would write. If running `verdict setup --hooks` says the file already
-   has verdict's hooks, they're in place. Hooks installed with `--project` only
-   apply in that repository.
-2. Check that Claude Code can run verdict. If the hook command is `verdict hook`,
-   `verdict` has to be on the `PATH` Claude Code sees. Run `which verdict` in the
-   shell you start Claude Code from.
-3. Check that `VERDICT_DISABLE` isn't set in Claude Code's environment. Any value
-   turns the hooks off, including `0`.
-4. Check that the session changed files during the turn. A turn spent answering a
-   question has nothing to review.
-5. Check that the session works inside a git repository. Outside one, the hooks do
-   nothing.
-6. If you installed the hooks in the middle of a turn, that turn has no snapshot
-   to compare with. The next prompt starts a turn verdict can review.
+1. Confirm hooks are installed. Run `verdict setup --hooks --dry-run` to see
+   what should be in your settings. Hooks installed with `--project` only apply
+   to that repository.
+2. Confirm Claude Code can find `verdict`. If the hook runs `verdict hook`,
+   `verdict` must be on the `PATH` Claude Code sees (`which verdict`).
+3. Make sure `VERDICT_DISABLE` isn't set in Claude Code's environment (any
+   value, including `0`, disables the hooks).
+4. Make sure the turn actually modified files inside a git repository.
+5. If you installed the hooks mid-turn, verdict won't open for that turn; the
+   next prompt starts a tracked turn.
 
 ## The review is empty, or a change is missing
 
-- A plain `verdict` only shows changes you haven't reviewed. A change you
-  approved stays out until it changes again, and committed changes aren't
-  shown, since the review compares with `HEAD`. `verdict --staged` reviews everything staged, and `verdict HEAD~3..` reviews
-  recent commits. See [Reviews and the base](how-it-works.md).
-- After a Claude Code session, `verdict` only shows the files that session
-  changed. `verdict --no-session` shows every change.
-- `-- PATH...` only shows files under those paths, relative to the current
-  directory.
-- Submodules aren't reviewed.
+- Plain `verdict` hides hunks you've already approved and committed changes.
+  Run `verdict reset` to clear saved approvals, `verdict --staged` for staged
+  changes, or `verdict HEAD~3..` for recent commits.
+- To review a hook session's changes (including changes the agent already
+  committed), run `verdict session` instead of bare `verdict`.
+- Check whether you passed a `-- PATH...` filter.
+- Submodules are skipped.
 
 ## The window doesn't open
 
-- On Linux, verdict only tries the window when `DISPLAY` or `WAYLAND_DISPLAY` is
-  set. Otherwise it uses the terminal. With `--gui`, it tries anyway and prints an
-  error if it can't open one.
-- A build made with `--no-default-features --features tui` has no window.
-- If verdict warns that it's using Wayland because `libxkbcommon-x11` isn't
-  installed, install it: `sudo apt install libxkbcommon-x11-0 libxcb-xkb1` on
-  Debian and Ubuntu. On WSL2 this matters, because resizing a Wayland window can
-  crash the WSLg compositor.
-- `VERDICT_GUI_BACKEND=x11` or `VERDICT_GUI_BACKEND=wayland` forces a backend.
-- If the title bar misbehaves under your window manager,
-  `VERDICT_TITLE_BAR=system` uses the system's.
+- On Linux, verdict needs `DISPLAY` or `WAYLAND_DISPLAY` to open a window;
+  otherwise it falls back to the terminal.
+- A binary built with `--no-default-features --features tui` only includes the
+  terminal interface.
+- If verdict warns about missing X11 libraries on Debian/Ubuntu (important on
+  WSL2 to avoid Wayland resize crashes), install `libxkbcommon-x11-0` and
+  `libxcb-xkb1`.
+- Set `VERDICT_GUI_BACKEND=x11` or `wayland` to force a backend, or
+  `VERDICT_TITLE_BAR=system` if the custom title bar misbehaves under your
+  window manager.
 
-## Chinese, Japanese or Korean text shows as boxes in the window
+## CJK characters show as boxes in the window
 
-The window uses a font you have installed for these scripts. It looks for one of
-these when it opens:
+The desktop window looks for an installed system CJK font at startup:
 
-| System | Fonts |
+| System | Fonts checked |
 |---|---|
-| Linux | Noto Sans CJK (`fonts-noto-cjk` on Debian and Ubuntu), WenQuanYi Micro Hei or Zen Hei, Droid Sans Fallback, under `/usr/share/fonts` |
-| macOS | PingFang, Hiragino Sans, Apple SD Gothic Neo for Korean |
-| Windows | Microsoft YaHei (`msyh.ttc`), Yu Gothic (`YuGothM.ttc`), Malgun Gothic (`malgun.ttf`) for Korean |
+| Linux | Noto Sans CJK (`fonts-noto-cjk`), WenQuanYi Micro Hei / Zen Hei, Droid Sans Fallback |
+| macOS | PingFang, Hiragino Sans, Apple SD Gothic Neo |
+| Windows | Microsoft YaHei, Yu Gothic, Malgun Gothic |
 
-If none of them is there, install one and open verdict again. The terminal
-interface draws whatever your terminal's font can draw.
+Install one of these fonts and reopen verdict. The terminal interface uses
+your terminal's own font.
 
 ## The terminal interface doesn't open from the hook
 
-Claude Code is using its terminal while the hook runs, so verdict needs somewhere
-else to draw. Run Claude Code inside tmux (3.2 or newer for the popup), or set
-`terminal` in [`[ui]`](configuration.md#terminal) to a command that opens a
-terminal emulator. With neither, verdict opens the window if there's a display.
-See [Use the terminal interface from the
+Claude Code occupies its own terminal while the hook runs, so verdict needs
+somewhere else to open. Either run Claude Code inside tmux (3.2+ for popups) or
+set `terminal` under [`[ui]`](configuration.md#terminal) in `config.toml`. See
+[Use the terminal interface from the
 hook](claude-code.md#use-the-terminal-interface-from-the-hook).
 
-## The feedback didn't reach the agent
+## Feedback didn't reach the agent
 
-- You approved everything and wrote nothing. Then there's no feedback, and the
-  agent finishes its turn.
-- You reviewed after the turn was over, and the session may still be open. The
-  feedback waits in `.git/verdict/pending/` and goes with the next prompt you send
-  in that session.
-- The session had ended, and `claude` isn't on your `PATH`. verdict queues the
-  feedback instead. Set `VERDICT_CLAUDE` to the command to run.
-- The review was feedback only (`--staged`, a range, a commit, a pull request, a
-  patch). Those print the feedback and save it in `.git/verdict-feedback.md`.
-  Paste it to the agent yourself.
+- If you approved everything with no notes or commit request, verdict sends no
+  feedback and lets the agent finish.
+- If you reviewed with `verdict session` while the session is still open,
+  feedback is queued and attached to your next prompt in that session.
+- If the session ended and `claude` isn't on your `PATH`, set `VERDICT_CLAUDE`
+  to the right command.
+- Feedback-only reviews (`--staged`, ranges, commits, PRs, patches) print the
+  feedback and save it to `.git/verdict-feedback.md` for you to paste manually.
 
 ## I closed the review by accident
 
-Run the same review again. Your decisions come back for every file whose content
-hasn't changed since. See [Unsubmitted reviews](how-it-works.md#unsubmitted-reviews).
+Run the same review again. Your decisions are restored for every file whose
+contents haven't changed. See
+[Unsubmitted reviews](how-it-works.md#unsubmitted-reviews).
 
-## A file isn't highlighted, or has the wrong language
+## Wrong or missing syntax highlighting
 
-- `verdict lang FILE` shows which language a file gets.
-- `verdict langs` prints warnings at the end for grammars that failed to load and
-  for `[languages]` entries that match nothing.
-- Map the file to a language yourself in [`[languages]`](configuration.md#languages).
-- `verdict themes` warns about a theme that doesn't exist. verdict uses
-  `dark-plus` instead.
+- Run `verdict lang FILE` to see which language verdict picked.
+- Run `verdict langs` to check for grammar or `[languages]` warnings at the
+  bottom.
+- Add a custom mapping under [`[languages]`](configuration.md#languages).
+- Run `verdict themes` to verify your theme name (unknown themes fall back to
+  `dark-plus`).
 
 ## `verdict pr` fails
 
-- `could not fetch pull request`: verdict fetches with plain `git fetch`, from
-  the remote whose URL names the repository, or from `origin` for a bare number. A
-  private repository needs git credentials for that remote.
-- `base branch ... not found` or a `merge-base` error: verdict couldn't find the
-  base branch, or the pull request shares no history with it. Pass the right base
-  with `--base BRANCH`.
-- `--post` fails: posting needs the GitHub CLI (`gh`), signed in. verdict saves
-  the review in `.git/verdict-review-N.json` and prints the `gh api` command that
-  posts it.
+- `could not fetch pull request`: private repositories need working git
+  credentials for the remote.
+- `base branch ... not found` or `merge-base` error: pass the base branch
+  explicitly with `--base BRANCH`.
+- `--post` fails: make sure the GitHub CLI (`gh`) is installed and signed in.
+  verdict saves the failed review to `.git/verdict-review-N.json` and prints a
+  retry command.
 
 ## verdict as git's pager shows plain text
 
-git only uses a pager when its output goes to a terminal. Output that isn't a
-diff (`git log` without `-p`, `git branch`) goes to `$VERDICT_TEXT_PAGER`, then
-`$PAGER`, then `less -R`. A diff larger than 16 MB goes there too.
+git only invokes a pager when writing to a terminal. Non-diff output and diffs
+larger than 16 MB are passed through to your regular pager.
 
 ## Reporting a bug
 
 See [CONTRIBUTING.md](https://github.com/ZamboniL/verdict/blob/main/CONTRIBUTING.md#reporting-a-bug)
-for what to include.
+for what to include in an issue.

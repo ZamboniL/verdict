@@ -3,65 +3,51 @@ title: "Limitations"
 slug: docs/limitations
 ---
 
-These are the rough edges we know about. Most of them are also mentioned on the
-page of the feature they affect.
+These are the known rough edges in verdict.
 
-## Sessions that run shell commands
+## Concurrent sessions running shell commands
 
-When two Claude Code sessions work in the same repository at the same time, and
-one of them runs shell commands, verdict can't tell which session changed a file:
-a shell command could have touched anything. The same goes for sub-agents, MCP
-tools and any other tool verdict doesn't know to be read-only. The review of that
-session's turn then shows every file that changed during the turn, including the
-other session's edits. Sessions that only use file-editing tools don't have this problem. See
-[Which files a turn changed](sessions.md#which-files-a-turn-changed).
+When two agent sessions work in the same repository at the same time and one
+runs shell commands, verdict can't always tell which session modified a file.
+The review for that turn may include edits from the other session. Sessions
+that only use file-editing tools don't have this issue.
 
-## Risk flags are patterns
+## Risk flags are pattern-based
 
-[Risk flags](risk-flags.md), including the scope check, come from patterns. They
-miss things, and they flag some code that's fine. The callers check searches for a
-function's name in files without uncommitted changes, so it misses calls made
-another way, and skips a function entirely when another function has the same
-name.
+[Risk flags](risk-flags.md) rely on patterns rather than a full compiler or
+type checker, so they can miss real issues or flag harmless code. The callers
+check looks up function names in unmodified files and skips functions that
+share a name with another definition.
 
 ## Partial rejections
 
-Rejecting part of a change can leave code that doesn't build. For example, you
-might reject the hunk that removes a field and approve the hunks that stop using
-it. The agent gets the rejection and can fix it, but verdict doesn't check that
-the result builds.
+Rejecting one hunk while approving related hunks can leave the code in a state
+that doesn't compile. The agent gets your rejection and can fix it, but verdict
+doesn't verify that the result builds.
 
-## What you can comment on
+## Commenting limits
 
-Line comments can only point at lines inside a hunk, not at the unchanged lines
-the full-file view shows between hunks. Binary files can be approved or rejected
-as a whole, but not commented on line by line. Submodules aren't reviewed
-at all.
+Line comments only attach to lines inside a diff hunk, not unchanged context
+lines shown by full-file view. Binary files can be approved or rejected as a
+whole, not commented on line by line. Submodules aren't reviewed.
 
-## File names that aren't UTF-8
+## Non-UTF-8 file names
 
-verdict skips a file whose name isn't valid UTF-8, which Linux allows. It prints
-`verdict: skipping <name>: file name isn't valid UTF-8` and reviews the other
-files. The skipped file stays as it is and never appears in a review.
+On Linux, files whose names aren't valid UTF-8 are skipped with a warning and
+left out of the review.
 
 ## Pull requests
 
-`verdict pr` fetches the head once, when it starts. Run it again to see new
-commits. `--post` only works for GitHub and needs the GitHub CLI.
+`verdict pr` snapshots the pull request when you run it; run it again to fetch
+newer commits. `--post` only supports GitHub and requires the GitHub CLI (`gh`).
 
-## Diffs without the old files
+## Diffs without repository history
 
-A patch reviewed outside a repository, or in one that doesn't have the patch's old
-blobs, has no whole files. The full-file view shows blank lines between hunks, and
+When reviewing a patch outside a repository (or without its original commits),
+full-file view can't fill in unchanged lines between hunks, and syntax
 highlighting starts fresh at each hunk.
 
 ## git's pager
 
-As git's pager, verdict only sees what git prints, so untracked files aren't in
-the review.
-
-## Agents
-
-The Claude Code hooks are verdict's only agent integration. With other agents, you
-run verdict and pass the feedback on yourself. See [Other coding
-agents](other-tools.md#other-coding-agents).
+When used as git's pager, verdict only sees what git outputs, so untracked
+files aren't included.

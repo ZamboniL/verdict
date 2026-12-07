@@ -116,9 +116,9 @@ const commands = [
 					</div>
 					<div class="index-body">
 						<p>
-							The Turn overview reads the session transcript—including sub-agents—to list every test,
+							The Turn overview reads the session transcript, including sub-agents, to list every test,
 							build, and lint command the agent ran. It warns when files were edited after the last
-							green run, catches failures masked by pipes like <code>cargo test | tail</code>, and can
+							passing run, catches failures hidden by pipes like <code>cargo test | tail</code>, and can
 							run your own configured <code>checks</code> in the background while you read.
 						</p>
 						<div class="status-list">
@@ -137,9 +137,9 @@ const commands = [
 					</div>
 					<div class="index-body">
 						<p>
-							Per-language packs scan every hunk locally and sort risky files to the top of the file list,
-							with lockfiles and generated files folded at the bottom. Flags point your eyes at weak
-							spots first and are never leaked into the prompt sent back to the agent.
+							Built-in language packs scan every hunk locally and put risky files at the top of the list,
+							with lockfiles and generated files folded at the bottom. Flags point out weak spots for
+							you and are never included in the feedback sent back to the agent.
 						</p>
 						<ul class="flags">
 							{flags.map((f) => <li class={`flag flag-${f.sev}`}>{f.name}</li>)}
@@ -213,7 +213,7 @@ const commands = [
 					<h3>Works with any agent</h3>
 					<p>
 						Not using Claude Code? Run <code>verdict</code> in any repository with Cursor, Codex,
-						Aider, or hand-written code. Your review prints as clean Markdown to stdout, ready to
+						Aider, or hand-written code. Your review prints as Markdown to stdout, ready to
 						paste or pipe.
 					</p>
 				</div>

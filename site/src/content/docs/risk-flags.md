@@ -3,15 +3,15 @@ title: "Risk flags"
 slug: docs/risk-flags
 ---
 
-A risk flag marks a hunk or a file that's worth a closer look: a deleted test, a
-swallowed error, a possible secret. verdict finds them with patterns, so they point
-you at code to read. They don't prove anything is wrong, and they miss things. They
-never go to the agent.
+Risk flags highlight hunks and files that deserve a closer look: a deleted
+test, a swallowed error, or a possible secret. Because verdict finds them with
+pattern matching, treat them as pointers rather than proof: they can miss
+issues or flag harmless code. Risk flags are only for you and are never sent to
+the agent.
 
-Flags show in the file's heading and rail row, colored by severity, and hunk-level
-flags appear in the hunk's context strip above the code. Files with flags come first
-in the review. `verdict pack flags` prints the flags for your unreviewed changes
-without opening a review:
+Flags appear in the file heading, the file rail, and above the flagged hunk,
+colored by severity. Flagged files sort to the top of the review. To list flags
+for your unreviewed changes without opening a review, run:
 
 ```sh
 verdict pack flags
@@ -25,50 +25,47 @@ Cargo.toml	dependency
 
 | Name | Shown as | Severity | Raised when |
 |---|---|---|---|
-| `secret` | possible secret | high | an added line looks like a key or token: AWS and GitHub tokens, `sk-` and Slack tokens, private key headers, or a long quoted value assigned to a name like `api_key`, `secret`, `password` or `auth_token` |
-| `test_removed` | test removed | high | a test definition is removed, or a file that holds tests is deleted ([Deleted files](#deleted-files)) |
-| `test_skipped` | test skipped | high | a test is marked as skipped (`#[ignore]`, `.skip(`, and the like) |
+| `secret` | possible secret | high | an added line looks like an API key, token, private key header, or a hardcoded secret value |
+| `test_removed` | test removed | high | a test definition is removed, or a test file is deleted ([Deleted files](#deleted-files)) |
+| `test_skipped` | test skipped | high | a test is marked as skipped (`#[ignore]`, `.skip(`, etc.) |
 | `assert_weakened` | assertions removed | high | a hunk removes more assertions than it adds, or adds an assertion that can't fail |
-| `error_swallowed` | error swallowed | high | an error handler that does nothing is added (`except: pass`, an empty `catch`) |
-| `ci_config` | CI or tooling config | high | a CI file, or the config of a linter, formatter or type checker, changes |
-| `dependency` | dependencies changed | medium | a line is added in the dependency section of a manifest (`Cargo.toml`, `package.json`, `requirements.txt`, ...) |
-| `callers` | callers not updated | medium | a function's signature changes, and files without uncommitted changes still call it |
-| `escape_hatch` | escape hatch | medium | an added line uses a way around the type checker or error handling (`unwrap()`, `any`, `@ts-ignore`, `#[allow(...)]`) |
+| `error_swallowed` | error swallowed | high | an empty error handler is added (`except: pass`, empty `catch`) |
+| `ci_config` | CI or tooling config | high | a CI workflow or linter, formatter, or type-checker config changes |
+| `dependency` | dependencies changed | medium | a line is added inside the dependency section of a manifest (`Cargo.toml`, `package.json`, `requirements.txt`, etc.) |
+| `callers` | callers not updated | medium | a function's parameters change while untouched files still call it |
+| `escape_hatch` | escape hatch | medium | an added line bypasses type checks or error handling (`unwrap()`, `any`, `@ts-ignore`, `#[allow(...)]`) |
 | `large_deletion` | large deletion | medium | a hunk removes at least 30 lines and adds fewer than a third as many |
-| `todo` | TODO left | low | an added comment has a `TODO`, `FIXME`, `XXX` or `HACK` marker |
-| `debug` | debug output | low | an added line prints debug output (`dbg!`, `console.log`, `var_dump`, ...) |
-| `commented_out` | commented-out code | low | an added comment reads as code |
+| `todo` | TODO left | low | an added comment contains `TODO`, `FIXME`, `XXX`, or `HACK` |
+| `debug` | debug output | low | an added line prints debug output (`dbg!`, `console.log`, `var_dump`, etc.) |
+| `commented_out` | commented-out code | low | an added comment looks like commented-out code |
 
-Debug output and escape hatches in test files don't raise flags.
+Debug output and escape hatches inside test files don't raise flags.
 
 ## Which files get which flags
 
-`secret`, `todo`, `large_deletion`, deleted test files, CI files and
-dependency manifests are checked in every file. The other flags depend on what one
-language's code looks like, so they come from verdict's [language
-packs](language-packs.md), and a pack's patterns only run on its own language's
-files. JavaScript's `.skip(` never flags a Rust iterator, for example.
+General checks (`secret`, `todo`, `large_deletion`, deleted test files, CI
+configs, and dependency manifests) run on every file. Language-specific flags
+come from verdict's [language packs](language-packs.md) and only run on
+matching files, so JavaScript's `.skip(` won't flag a Rust iterator.
 
-verdict has packs for Rust, JavaScript and TypeScript, Python, Go, Java and Kotlin,
-PHP, Ruby, shell and CSS. Files in other languages only get the flags that every
-file gets.
+verdict includes packs for Rust, JavaScript/TypeScript, Python, Go,
+Java/Kotlin, PHP, Ruby, shell, and CSS. Files in other languages still get the
+general flags.
 
-Patterns about code only look at code. verdict uses the file's syntax highlighting
-grammar to tell code from strings and comments, so `unwrap()` inside a string
-doesn't count, and a `TODO` only counts in a comment.
+Code patterns use the file's syntax grammar to tell code apart from strings and
+comments, so `unwrap()` inside a string won't trigger a flag, and `TODO` only
+triggers inside a comment.
 
 ## The callers check
 
-When a hunk changes the parameters of a function, verdict searches the files that
-have no uncommitted changes for calls to it by name. Those calls weren't updated
-along with the signature. The search skips names that are too common to search
-for (`new`, `default`, `__construct`), and skips a function when another function
-has the same name, because their calls can't be told apart. It doesn't flag a
-signature that a formatter only spread over more lines.
+When a hunk changes a function's parameters, verdict searches unmodified files
+for calls to that function by name. It skips very common names (`new`,
+`default`, `__construct`), skips functions whose name appears in multiple
+definitions, and ignores signatures that were only reformatted across lines.
 
 ## Deleted files
 
-A file deleted as a whole gets no flags for what it removes. Deleting a file
-removes its tests, its assertions and all of its lines, and its diff already shows
-that the whole file is gone. The one exception is a deleted test file, which gets
-`test_removed`. Fixtures and other data in a test directory don't count.
+Deleting a whole file doesn't trigger per-line flags like `assert_weakened` or
+`large_deletion`, since the diff already shows the entire file is gone. The one
+exception is a deleted test file, which raises `test_removed` (test fixtures
+and data files don't count).

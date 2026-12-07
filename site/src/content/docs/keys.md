@@ -3,14 +3,13 @@ title: "Keys"
 slug: docs/keys
 ---
 
-The window and the terminal share their keys. Keys that only work in one of them
-say so in the last column. Every action in the window also has a button, and `?`
-shows the key list in both interfaces (as a drawer above the footer in the window).
-On macOS, `Cmd` works in place of `Ctrl`.
+The desktop window and terminal interface share the same keybindings. Keys that
+only apply to one interface are noted in the last column. Press `?` at any time
+to see the key list. On macOS, `Cmd` works in place of `Ctrl`.
 
 ## Moving
 
-| Key | Does | Where |
+| Key | Action | Where |
 |---|---|---|
 | `j` / `k`, `↓` / `↑` | next / previous hunk | |
 | `]` / `[`, `Tab` / `Shift+Tab` | next / previous file | |
@@ -18,81 +17,81 @@ On macOS, `Cmd` works in place of `Ctrl`.
 | `n` | next undecided hunk | |
 | `}` / `{` | next / previous hunk with an agent note | |
 | `h` / `l`, `←` / `→` | scroll sideways | |
-| `0` | scroll back to the start of the lines | |
+| `0` | scroll back to the left edge | |
 | `Ctrl+D` / `Ctrl+U`, `PageDown` / `PageUp` | scroll half a page | terminal |
 
 ## Deciding
 
-| Key | Does | Where |
+| Key | Action | Where |
 |---|---|---|
 | `a` | approve the hunk | |
-| `r` | reject the hunk and give a reason | |
+| `r` | reject the hunk with a reason | |
 | `c` | comment on the hunk | |
-| `w` | ask about the hunk: the agent answers, and the code stays | |
+| `w` | ask a question about the hunk | |
 | `x` | clear the hunk's decision | |
 | `A` / `R` / `C` | approve / reject / comment on the whole file | |
-| `z` | approve the undecided hunks of lockfiles and generated files | |
-| `Ctrl+A` | approve every undecided hunk | |
-| `!` | turn the hunk's reason, comment or question into a project rule | |
-| `Enter`, `i` | write or change the reason, comment or question on the hunk or file | terminal |
-| `m` | write the general message to the agent (opens the feedback drawer in the window) | |
-| `o` | ask the agent to commit the work when you submit | |
+| `z` | approve all undecided hunks in noise files | |
+| `Ctrl+A` | approve all remaining undecided hunks | |
+| `!` | promote the hunk's note into a project rule | |
+| `Enter`, `i` | edit the note on the current hunk or file | terminal |
+| `m` | write a general message (opens the feedback drawer in the window) | |
+| `o` | toggle asking the agent to commit on submit | |
 
-Pressing the key of a hunk's current decision clears it.
+Pressing a hunk's current decision key a second time clears it.
 
 ## Commenting on lines
 
-| Key | Does | Where |
+| Key | Action | Where |
 |---|---|---|
-| `v` | start or leave line mode | |
+| `v` | enter or leave line mode | |
 | click a line number | start line mode on that line | |
-| Shift+click a line number | pick a range of lines | |
-| `j` / `k`, `↓` / `↑` | move to the next / previous line, across hunks | in line mode |
-| `J` / `K` | extend the picked lines down / up | in line mode |
-| `h` / `l`, `←` / `→` | switch old / new side in split view | in line mode |
-| `c`, `i`, `Enter` | comment on the picked lines | in line mode |
-| `Esc` | leave line mode | in line mode |
+| Shift+click a line number | select a range of lines | |
+| `j` / `k`, `↓` / `↑` | move line by line (across hunks) | line mode |
+| `J` / `K` | extend selection down / up | line mode |
+| `h` / `l`, `←` / `→` | switch old / new side in split view | line mode |
+| `c`, `i`, `Enter` | comment on selected lines | line mode |
+| `Esc` | leave line mode | line mode |
 
-## Views
+## Views and navigation
 
-| Key | Does | Where |
+| Key | Action | Where |
 |---|---|---|
-| `f` | show the whole file, including unchanged lines between hunks | |
-| `s` | switch between the unified and split views | |
-| `W` | wrap long lines instead of scrolling | window |
-| `b` | ignore whitespace-only changes | |
-| `<` / `>` | resize split view panes | |
-| `Ctrl+F` | find text in the diff | window |
-| `Ctrl+P` | quick-open a changed file, or type `@` and a name to go to the line where the diff defines that symbol, with the symbol highlighted | |
-| `d` | peek at the highlighted identifier's definitions and references, or pick one from the hunk when nothing is highlighted (`Ctrl+Click` or right-click an identifier in the window). `Enter` goes to the hit's line and highlights the symbol when the hit is in the diff, and opens your editor when it isn't. `e` always opens your editor | |
-| `e`, `Ctrl+O` | open the selected file and line in your external editor | |
-| click an identifier | highlight it everywhere it appears in the file. Clicking code that isn't an identifier stops highlighting | |
-| select an identifier | highlight it everywhere it appears in the file | window |
-| `Esc` | stop highlighting | |
-| `Space` | fold or unfold the file | |
-| `t` | switch to the Turn overview tab (or open the turn panel in the terminal) | |
+| `f` | toggle full-file view (shows unchanged lines between hunks) | |
+| `s` | toggle unified / split view | |
+| `W` | toggle line wrapping | window |
+| `b` | toggle ignoring whitespace-only changes | |
+| `<` / `>` | resize split-view panes | |
+| `Ctrl+F` | search text in the diff | window |
+| `Ctrl+P` | quick-open a changed file, or type `@name` to jump to a symbol defined in the diff | |
+| `d` | peek definitions and references for the highlighted identifier (or pick one from the hunk); `Enter` jumps or opens your editor, `e` opens your editor | |
+| `e`, `Ctrl+O` | open the current file and line in your external editor | |
+| click or select an identifier | highlight all occurrences in the file (`Esc` clears) | |
+| `Space` | fold or unfold the selected file | |
+| `t` | toggle the Turn overview | |
 | `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks | |
-| `Ctrl+,`, `,` | open the settings modal | window |
-| `?` | show the keys | |
+| `Ctrl+,`, `,` | open Settings | window |
+| `?` | show keybindings | |
+
+In the window, `Ctrl+Click` or right-clicking an identifier also opens Peek.
 
 ## Submitting and leaving
 
-| Key | Does | Where |
+| Key | Action | Where |
 |---|---|---|
-| `Ctrl+Enter`, `Ctrl+S` | submit | |
-| `S` | submit, after a confirmation | terminal |
-| `q`, `Ctrl+C` | leave without applying anything (asks first if you've decided anything) | terminal |
+| `Ctrl+Enter`, `Ctrl+S` | submit the review | |
+| `S` | submit after confirmation | terminal |
+| `q`, `Ctrl+C` | quit without submitting (asks first if you made decisions) | terminal |
 
 ## In a text box
 
-| Key | Does | Where |
+| Key | Action | Where |
 |---|---|---|
-| `Esc` | leave a text box, close a footer drawer, or return from the Turn tab | window |
-| `Enter` | save the text | terminal |
+| `Esc` | leave the text box, close a drawer, or leave the Turn tab | window |
+| `Enter` | save | terminal |
 | `Esc` | cancel | terminal |
-| `Alt+Enter`, `Shift+Enter`, `Ctrl+J` | start a new line | terminal |
-| `Ctrl+R` | put the next saved reason in the box | terminal |
-| `Ctrl+O` | move the text to your editor | terminal |
-| `Ctrl+A` / `Ctrl+E` | go to the start / end | terminal |
-| `Ctrl+U` / `Ctrl+K` | delete to the start / end | terminal |
-| `Ctrl+W` | delete the word before the cursor | terminal |
+| `Alt+Enter`, `Shift+Enter`, `Ctrl+J` | insert a new line | terminal |
+| `Ctrl+R` | cycle through saved reasons | terminal |
+| `Ctrl+O` | edit the note in your external editor | terminal |
+| `Ctrl+A` / `Ctrl+E` | jump to start / end of line | terminal |
+| `Ctrl+U` / `Ctrl+K` | delete to start / end of line | terminal |
+| `Ctrl+W` | delete the previous word | terminal |

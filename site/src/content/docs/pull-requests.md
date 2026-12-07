@@ -3,8 +3,8 @@ title: "Pull requests"
 slug: docs/pull-requests
 ---
 
-`verdict pr` reviews a GitHub pull request or a GitLab merge request in your local
-repository:
+`verdict pr` fetches a GitHub pull request or GitLab merge request into your
+local repository and opens it for review:
 
 ```sh
 verdict pr 123
@@ -13,38 +13,30 @@ verdict pr https://github.com/owner/repo/pull/123
 verdict pr https://gitlab.com/group/project/-/merge_requests/45
 ```
 
-verdict fetches the pull request's head with plain `git fetch`
-(`refs/pull/N/head` on GitHub, `refs/merge-requests/N/head` on GitLab), so a
-public repository needs no token and no extra tool. It then diffs the head from
-the point where it left its base branch, which is what GitHub's "Files changed"
-tab shows.
+verdict fetches the request using plain `git fetch`, so public repositories
+need no token or extra CLI. It diffs the branch from where it left its base
+branch, matching GitHub's "Files changed" view.
 
-Because the commits are now in your repository, the review has whole files to work
-with: the full-file view, highlighting from the first line, and the
-[callers check](risk-flags.md#the-callers-check) all work. Like other reviews of
-commits, it's feedback only. The feedback is printed when you submit.
-
-The review is a snapshot of the head when verdict started. Run it again to see
-newer commits.
+Because the commits are fetched locally, full-file view, syntax highlighting,
+and the [callers check](risk-flags.md#the-callers-check) all work normally. The
+review is feedback only and snapshots the pull request when you run the
+command; run it again to pick up newer commits.
 
 ## Which remote
 
-For `owner/repo#N` and URLs, verdict fetches from the remote whose URL names that
-repository. If none does, it fetches from `https://<host>/owner/repo.git`
-(`github.com` for `owner/repo#N`). For a bare number, it uses `origin`, or your
-first remote if there's no `origin`. A private repository needs git credentials
-for that remote.
+For `owner/repo#N` and URLs, verdict uses the matching remote if you have one,
+or fetches from `https://<host>/owner/repo.git`. For a bare number, it uses
+`origin` (or your first remote). Private repositories use your normal git
+credentials.
 
 ## Which base branch
 
 verdict picks the base branch in this order:
 
-1. `--base BRANCH`, if you give it.
-2. What `gh pr view` says, when the GitHub CLI is installed and signed in.
-3. The remote's default branch (`refs/remotes/origin/HEAD` for `origin`).
+1. `--base BRANCH`, if provided.
+2. What `gh pr view` reports, when the GitHub CLI is installed and signed in.
+3. The remote's default branch.
 4. `main`, then `master`.
-
-verdict fetches the base branch too, so the merge base is current.
 
 ## Post the review to GitHub
 
@@ -52,24 +44,19 @@ verdict fetches the base branch too, so the merge base is current.
 verdict pr 123 --post
 ```
 
-With `--post`, submitting also posts your review to the pull request as a GitHub
-review, through `gh api`. You need the [GitHub CLI](https://cli.github.com/),
-signed in. In the review:
+With `--post`, submitting also publishes your review to GitHub using the
+[GitHub CLI](https://cli.github.com/) (`gh`, signed in):
 
-- each rejection, comment and question becomes a review comment on the hunk's
-  changed lines (removed lines are commented on the left side);
+- rejections, comments, and questions become review comments on the changed
+  lines;
 - line comments keep their exact lines or ranges;
-- whole-file comments and your general message go in the review's body.
+- whole-file comments and your general message go into the review body.
 
-The review requests changes when you rejected anything, approves when you approved
-every hunk and wrote nothing, and comments otherwise. If you neither approved
-anything nor wrote anything, verdict posts nothing. After posting, verdict prints
-`verdict: review posted to owner/repo#123` and the review's URL.
+The review requests changes if you rejected anything, approves if you approved
+every hunk with no notes, and comments otherwise (if you made no decisions and
+wrote nothing, nothing is posted). On your own pull requests, where GitHub
+disallows self-approval or requesting changes, verdict posts a comment instead.
+If posting fails, verdict saves the review in `.git/verdict-review-N.json` and
+prints a `gh api` command you can retry.
 
-GitHub doesn't let you approve or request changes on your own pull request. There,
-verdict posts the review as a comment, with its verdict at the top of the body. If
-posting fails for another reason, verdict saves the review in
-`.git/verdict-review-N.json` and prints the `gh api` command that posts it.
-
-`--post` only works for GitHub. For a pull request given as a bare number, verdict
-posts to the repository named by the remote's URL.
+`--post` only supports GitHub.

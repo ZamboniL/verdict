@@ -3,83 +3,63 @@ title: "Syntax highlighting"
 slug: docs/highlighting
 ---
 
-verdict highlights code with [giallo](https://github.com/getzola/giallo), which
-runs VS Code's TextMate grammars and color themes as they are. It comes with 260
-languages and 65 themes. `verdict langs` lists the languages with their aliases,
-and `verdict themes` lists the themes, with `*` on the active one:
+verdict uses VS Code's TextMate grammars and color themes (through
+[giallo](https://github.com/getzola/giallo)), with 260 languages and 65 themes
+built in. Run `verdict langs` to list languages and aliases, or
+`verdict themes` to list themes (the active one is marked with `*`).
 
-```sh
-verdict themes
-```
+Set `theme` and `light_theme` under [`[highlight]`](configuration.md#highlight)
+to pick your syntax themes for dark and light modes.
 
-```text
-  andromeeda
-  aurora-x
-  ayu-dark
-...
-```
+## Add a language or theme
 
-To change the syntax highlighting theme, set `theme` in
-[`[highlight]`](configuration.md#highlight). In the window, that theme applies to
-the dark **Graphite** theme. The light **Stone Light** theme, which you pick with
-the sun/moon button in the top bar, uses `light-plus`.
+verdict loads custom grammars, themes, and unpacked VS Code extensions from its
+config directory on startup, so changes take effect on your next review.
 
-## Add a language or a theme
-
-verdict loads grammars, themes and VS Code extensions from folders in its config
-directory each time it starts, so a change takes effect with the next review.
-
-1. Create the config directory and its folders, if you haven't:
+1. Create the config folders if they don't exist yet:
 
    ```sh
    verdict init
    ```
 
-2. Put the file in the matching folder:
+2. Place your files in the matching folder:
 
-   | Folder | Takes |
+   | Folder | Accepts |
    |---|---|
-   | `grammars/` | TextMate grammars: `.tmLanguage`, `.tmLanguage.json` |
+   | `grammars/` | TextMate grammars (`.tmLanguage`, `.tmLanguage.json`) |
    | `themes/` | VS Code color themes (`.json`) and `.tmTheme` files |
    | `extensions/` | unpacked VS Code extensions |
 
-   A `.vsix` file is a zip archive. Unzip it into its own folder under
+   A `.vsix` package is a zip file. Unpack it into its own subfolder under
    `extensions/`:
 
    ```sh
    unzip svelte-vscode.vsix -d ~/.config/verdict/extensions/svelte
    ```
 
-3. Check that verdict found it:
+3. Verify that verdict picked it up:
 
    ```sh
    verdict langs | grep user
    ```
 
-   Languages you added are marked `[user]`. Grammars that failed to load are
-   listed under `Warnings:` at the end of `verdict langs`.
+   Custom languages are marked `[user]`. Any grammars that failed to load
+   appear under `Warnings:` at the bottom of `verdict langs`.
 
-From an extension, verdict reads the `contributes` section of its `package.json`:
-`grammars` for the grammars, `languages` for the file extensions, file names and
-first-line patterns each grammar applies to, and `themes` for color themes.
-
-Grammars and themes load without conversion. JSON files may have comments and
-trailing commas, a theme may `include` another, and a grammar may embed another
-language by its scope (`source.js`). Sublime Text's `.sublime-syntax` format isn't
-supported.
+Sublime Text's `.sublime-syntax` format isn't supported.
 
 ## Choose a file's language
 
-verdict picks a file's language in this order:
+verdict picks a file's language in this order (with custom languages taking
+priority over built-in ones at each step):
 
-1. Your associations in [`[languages]`](configuration.md#languages).
-2. File names that your extensions declare, then file names verdict knows
-   (`Dockerfile`, `Makefile`, `Gemfile`, ...).
-3. The file's extension. The longest match wins, so `d.ts` beats `ts`.
-4. The first line, for shebangs and similar markers.
+1. Your mappings in [`[languages]`](configuration.md#languages).
+2. Known file names (such as `Dockerfile`, `Makefile`, `Gemfile`, plus any
+   names declared by your extensions).
+3. The file extension (longest match wins, so `d.ts` beats `ts`).
+4. The first line (for shebangs like `#!/usr/bin/env python3`).
 
-Languages you added take priority over the built-in ones at each step.
-`verdict lang FILE` prints the language a file gets:
+Run `verdict lang FILE` to check which language verdict picks for a path:
 
 ```sh
 verdict lang src/types.d.ts
@@ -89,11 +69,6 @@ verdict lang src/types.d.ts
 typescript
 ```
 
-A file no rule matches is shown as plain text.
-
-An association's value can be a language name or alias from `verdict langs`, a
-file extension (`ts`), or the scope of a grammar you added (`source.svelte`).
-`verdict langs` warns about values that match no language.
-
-A grammar you add replaces a built-in one for its own files, but built-in grammars
-that embed that language keep using the built-in version.
+In [`[languages]`](configuration.md#languages), values can be a language name
+or alias from `verdict langs`, a file extension (`ts`), or a custom grammar's
+scope (`source.svelte`). Files that match nothing render as plain text.

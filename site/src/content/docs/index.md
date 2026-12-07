@@ -3,40 +3,37 @@ title: "Introduction"
 slug: docs
 ---
 
-verdict is a code review tool for changes an AI agent wrote. It shows you the
-agent's diff one hunk at a time (a hunk is one block of changed lines), and you
-approve, reject, comment on or ask about each one. When you submit, verdict turns
-your review into a message for the agent, which makes the changes you asked for.
+verdict is a code review tool for changes written by an AI agent. It shows the
+diff one hunk (one block of changed lines) at a time so you can approve, reject,
+comment on, or ask about each change. When you submit, verdict turns your notes
+into one message for the agent, which makes the edits you asked for.
 
 ![verdict reviewing a change: agent notes over the hunks, a debug println rejected with a reason](images/agent-notes.png)
 
-verdict compares the working tree with a base: the commit HEAD was on when the
-agent's turn started, plus the hunks you've approved since. Changes the agent
-stages or commits stay in the review until you decide on them. Approving a hunk
-takes it out of the review until its code changes again.
-Rejecting a hunk sends your reason to the agent, which undoes or redoes it, and the
-next review shows what it did. Comments and questions go to the agent too. A review
-never changes your files, git's index or your commits. [Reviews and the
-base](how-it-works.md) explains this model, and most of verdict follows from
-it.
+verdict keeps its own record of what you've approved. Approving a hunk removes
+it from future reviews until that code changes again, while changes the agent
+stages or commits stay in front of you until you decide on them. Rejecting a
+hunk sends your reason to the agent so it can undo or redo the change, and the
+next review shows what it did. A review never edits your files or touches git.
+[Reviews and approvals](how-it-works.md) explains how this works in detail.
 
-With the Claude Code hooks set up, verdict opens on its own when the agent finishes
-a turn. It shows only the files that session changed, with your prompt and the tests
-the agent ran in the [Turn overview](turn.md). When you submit, your review goes back
-to the agent as its next instruction. You can also review later, after the session
-has closed, and the feedback still reaches the session that made the change.
-[Sessions and turns](sessions.md) describes how.
+With [Claude Code](claude-code.md) connected, verdict opens automatically when
+the agent finishes a turn. It shows only the files that session changed, along
+with your prompt and the checks the agent ran in the [Turn overview](turn.md).
+When you submit, your review goes straight back as the agent's next instruction.
+You can also review later, even after closing the session, and verdict still
+routes your feedback back to it. See [Sessions and turns](sessions.md).
 
-verdict also reviews diffs that no agent wrote: staged changes, commit ranges,
-stashes, pull requests, patch files and Jujutsu revisions. Those reviews are
-feedback only. They build the message, but approving a hunk there doesn't mark it
-reviewed, and you can't ask the agent to commit.
+verdict also reviews diffs from anywhere else: staged changes, commit ranges,
+stashes, pull requests, patch files, and Jujutsu revisions. Those reviews build
+the same feedback message without tracking approvals.
 
-The same review runs as a native window or in your terminal, with the same keys.
+You can run the same review in a desktop window or in your terminal, with the
+same keys.
 
 ## Where to go next
 
-- [Install](install.md) verdict, then do [your first review](quick-start.md).
+- [Install](install.md) verdict, then try [your first review](quick-start.md).
 - [Set up Claude Code](claude-code.md) so verdict opens when the agent stops.
-- [Reviewing a change](reviewing.md) covers everything you can do in a review.
-- If something doesn't work, see [Troubleshooting](troubleshooting.md).
+- [Reviewing a change](reviewing.md) covers everything you can do during a review.
+- If something goes wrong, check [Troubleshooting](troubleshooting.md).

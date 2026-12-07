@@ -3,12 +3,12 @@ title: "Notes file format"
 slug: docs/notes-format
 ---
 
-[Agent notes](agent-notes.md) are stored in `.git/verdict/notes.json`, and
-`verdict note --stdin` and `--agent-context FILE` read the same JSON format. It's
-the agent-context format of the Hunk review tool, so a file written for Hunk works
-with verdict unchanged.
+[Agent notes](agent-notes.md) are stored in `.git/verdict/notes.json`, and both
+`verdict note --stdin` and `--agent-context FILE` accept the same JSON format.
+It matches the agent-context format used by the Hunk review tool, so files
+written for Hunk work in verdict without changes.
 
-## The notes file
+## Standard notes format
 
 ```json
 {
@@ -38,34 +38,29 @@ with verdict unchanged.
 | Field | Required | Meaning |
 |---|---|---|
 | `version` | no | `1` |
-| `summary` | no | the whole change, shown in the Turn overview |
-| `files[].path` | yes | the file, relative to the repository root, with `/` separators. For a renamed file, either path works. |
-| `files[].summary` | no | the file, shown under its file heading |
-| `annotations[].summary` | yes | the note's headline |
-| `annotations[].newRange` | no | `[first, last]` lines of the new version, starting at 1, both included |
-| `annotations[].oldRange` | no | the same, for the old version |
-| `annotations[].hunk` | no | a hunk number, starting at 1, as numbered in the review. Hunk's format doesn't have this field. |
-| `annotations[].rationale` | no | the reasoning, shown under the headline |
-| `annotations[].author` | no | the note's label. Without it, the note shows as `Agent`. |
-| `annotations[].confidence` | no | `low`, `medium` or `high` |
+| `summary` | no | overall summary shown in the Turn overview |
+| `files[].path` | yes | path relative to the repository root, using `/` (either path works for renames) |
+| `files[].summary` | no | file summary shown under the file heading |
+| `annotations[].summary` | yes | note headline |
+| `annotations[].newRange` | no | 1-based inclusive `[first, last]` lines in the new file |
+| `annotations[].oldRange` | no | same, for the old file |
+| `annotations[].hunk` | no | 1-based hunk number (verdict extension) |
+| `annotations[].rationale` | no | extra reasoning shown under the headline |
+| `annotations[].author` | no | author label (defaults to `Agent`) |
+| `annotations[].confidence` | no | `low`, `medium`, or `high` |
 
-A note with a range goes on the hunk that shows those lines, or the nearest one. A
-note with neither a range nor a hunk goes on its file. Other fields, such as Hunk's
-`id`, `tags`, `source`, `createdAt` and `markup`, are accepted and ignored. A bare
-JSON array of `files` entries works too.
+Notes with a line range attach to the hunk containing those lines (or the
+nearest hunk); notes without a range or hunk attach to the file. Extra fields
+(like Hunk's `id`, `tags`, or `createdAt`) are ignored, and a bare JSON array
+of `files` entries is also accepted.
 
-verdict refuses the whole input, and saves none of it, if a file entry has no
-path, a note has an empty summary, or a range starts at 0 or ends before it
-starts:
+Invalid inputs (missing `path`, empty `summary`, or invalid line ranges) are
+rejected as a whole without saving any notes.
 
-```text
-verdict note: a file entry has no path
-```
+## Live-comment batch format
 
-## The live-comment batch
-
-`verdict note --stdin` and `--agent-context` also read the batch format of Hunk's
-live comments:
+`verdict note --stdin` and `--agent-context` also accept Hunk's flat batch
+format:
 
 ```json
 { "comments": [
@@ -74,13 +69,5 @@ live comments:
 ] }
 ```
 
-Each item needs `filePath` and `summary`. It can have one of `newLine`, `oldLine`
-or `hunk` (`hunkNumber` works too), plus `rationale` and `author`.
-
-```sh
-echo '{"comments":[{"filePath":"src/limiter.rs","newLine":20,"summary":"batch"}]}' | verdict note --stdin
-```
-
-```text
-verdict: added 1 note(s)
-```
+Each item requires `filePath` and `summary`, and accepts `newLine`, `oldLine`,
+or `hunk` (`hunkNumber`), plus optional `rationale` and `author`.

@@ -1,40 +1,38 @@
 # verdict
 
-verdict is a code review tool for changes an AI agent wrote. It shows the agent's
-diff one hunk at a time, and you approve, reject, comment on or ask about each one.
-verdict keeps its own record of what you've reviewed, so changes the agent stages
-or commits stay in the review until you decide on them. A review never changes your
-files or git: everything you wrote becomes one message for the agent, which makes
-the changes, and the next review shows whether it did.
+verdict is a code review tool for changes written by an AI agent. It shows the
+diff one hunk (one block of changed lines) at a time so you can approve, reject,
+comment on, or ask about each change.
 
-With Claude Code, verdict opens on its own when the agent finishes a turn, shows
-only the files that session changed, and sends your review back as the agent's
-next instruction. It runs as a native window or in your terminal.
+verdict tracks what you've reviewed on its own, so changes the agent stages or
+commits stay in the review until you sign off on them. Submitting never edits
+your files or touches git. Instead, verdict turns your notes into one message
+for the agent, and the next review shows how it responded.
+
+When connected to Claude Code, verdict opens automatically when the agent
+finishes a turn, shows only what that session changed, and sends your feedback
+straight back as the agent's next instruction. It runs as a desktop window or in
+your terminal.
 
 ![verdict reviewing a change: one file approved, a debug println rejected with a reason](docs/screenshot.png)
 
 ## Install
 
-Download the archive for your system from the
-[releases page](https://github.com/ZamboniL/verdict/releases), unpack it, and put
-`verdict` on your `PATH`. To build it from source instead, see
+Download the archive for your platform from the
+[releases page](https://github.com/ZamboniL/verdict/releases), unpack it, and
+put `verdict` on your `PATH`. To build from source instead, see
 [Install](https://verdict-two-peach.vercel.app/docs/install/#build-from-source).
-Run `verdict update` later to check for and install new releases. When a new
-version changes the Claude Code setup, verdict offers to update it the next time
-you open a review.
+Later, run `verdict update` to install new releases.
 
-Then set it up:
+Then run the setup wizard:
 
 ```sh
 verdict setup
 ```
 
-It asks a few questions about how you like to review (the interface, layout,
-theme, checks and a few more), saves the answers in your config, and connects
-verdict to Claude Code.
-
-Or run `verdict` in any git repository with uncommitted changes to review them by
-hand.
+It asks a few questions about how you like to review, saves your config, and
+connects verdict to Claude Code. You can also run `verdict` directly in any git
+repository to review uncommitted changes by hand.
 
 ## Documentation
 

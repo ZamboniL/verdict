@@ -3,17 +3,16 @@ title: "Plugins"
 slug: docs/plugins
 ---
 
-A plugin adds to verdict without rebuilding it. It's a folder in the `plugins/`
-folder of your [config directory](configuration.md), with a `plugin.toml` that
-names it. A plugin can carry [language packs](language-packs.md) and
-[agent packs](agent-packs.md): packs for languages or agents verdict doesn't know,
-or your own version of a built-in pack.
+A plugin extends verdict without rebuilding it. Each plugin is a folder inside
+`plugins/` in your [config directory](configuration.md) containing a
+`plugin.toml` manifest. Plugins can add new [language packs](language-packs.md)
+and [agent packs](agent-packs.md), or replace built-in ones.
 
 ## Add a plugin
 
-This adds a pack for Elixir, which has no built-in pack.
+Here's how to add a language pack for Elixir:
 
-1. Make the plugin's folder, with a `packs/` folder inside it:
+1. Create the plugin and `packs/` folders:
 
    ```sh
    mkdir -p ~/.config/verdict/plugins/elixir/packs
@@ -27,8 +26,8 @@ This adds a pack for Elixir, which has no built-in pack.
    description = "Elixir and mix"
    ```
 
-3. Write the pack in `~/.config/verdict/plugins/elixir/packs/elixir.toml`. The
-   format is in [The pack format](language-packs.md#the-pack-format):
+3. Write `~/.config/verdict/plugins/elixir/packs/elixir.toml` (see
+   [The pack format](language-packs.md#the-pack-format)):
 
    ```toml
    version = 1
@@ -58,75 +57,47 @@ This adds a pack for Elixir, which has no built-in pack.
      pack elixir (.ex, .exs)
    ```
 
-5. Try the pack on a change. In a repository where you added an `IO.inspect` call
-   to `lib/app.ex`, run `verdict pack flags`:
+5. Test it on a change with `verdict pack flags` or `verdict pack command mix
+   test`.
 
-   ```text
-   lib/app.ex	debug
-   ```
-
-   `verdict pack command mix test` prints `test`, so the
-   [Turn overview](turn.md) counts `mix test` as a test run. The other
-   `verdict pack` commands are in [See what the packs make of
-   something](language-packs.md#see-what-the-packs-make-of-something).
-
-The next review picks the plugin up. You don't have to restart anything.
-
-An agent pack goes in the plugin's `agents/` folder instead. The steps are in
-[Add an agent pack](agent-packs.md#add-an-agent-pack).
+Your next review picks up the plugin automatically. To add an agent pack
+instead, put it in `agents/` (see [Add an agent pack](agent-packs.md#add-an-agent-pack)).
 
 ## `plugin.toml`
 
 `version`
-: The plugin format. Required, and must be `1`.
+: Plugin format version. Required; must be `1`.
 
 `name`
-: The plugin's name, shown by `verdict plugins`. Required. Two plugins can't
-  share a name: verdict loads the first, by folder name, and skips the other.
+: Plugin name shown in `verdict plugins`. Required and unique.
 
 `description`
-: One line about the plugin, shown by `verdict plugins`. Defaults to empty.
+: Optional one-line description.
 
 `packs`
-: The plugin's language pack files, as paths relative to its folder. Defaults to
-  every `.toml` file in its `packs/` folder.
+: Optional list of language pack paths relative to the plugin folder. Defaults
+  to all `.toml` files in `packs/`.
 
 `agents`
-: The plugin's agent pack files, as paths relative to its folder. Defaults to
-  every `.toml` file in its `agents/` folder.
+: Optional list of agent pack paths relative to the plugin folder. Defaults to
+  all `.toml` files in `agents/`.
 
-An unknown key is an error.
+Unknown keys are errors.
 
-## How plugin packs combine with the built-in ones
+## Priority and overrides
 
-A plugin's pack is checked before the built-in packs. When a plugin pack and a
-built-in pack both claim a file extension, the plugin pack covers those files.
+Plugin packs take priority over built-in packs. If a plugin pack has the same
+name as a built-in pack, it replaces the built-in pack completely (verdict
+doesn't merge them, so copy the built-in file from
+[`src/packs/`](https://github.com/ZamboniL/verdict/tree/main/src/packs) if you
+want to tweak it). When two plugins define the same pack name, the plugin whose
+folder name sorts first wins.
 
-The same goes for agent packs: a plugin's agent pack named after a built-in one
-replaces it, and the plugin that sorts first wins a name both use.
+## Troubleshooting plugins
 
-A plugin pack named after a built-in pack replaces it entirely. verdict doesn't
-merge the two, so start from the built-in file in
-[`src/packs/`](https://github.com/ZamboniL/verdict/tree/main/src/packs) and change
-your copy. `verdict plugins` marks such a pack `[replaces built-in]`.
+If a plugin or any of its packs fails to load, verdict skips that whole plugin
+and continues. Reviews don't show plugin warnings, so run `verdict plugins`
+after making changes to check for errors under `Warnings:`.
 
-When two plugins have a pack of the same name, the one in the plugin whose folder
-name sorts first is used.
-
-## When a plugin doesn't load
-
-verdict skips a plugin that it can't read and keeps going. The reason shows under
-`Warnings:` at the end of `verdict plugins`:
-
-```text
-Warnings:
-  /home/you/.config/verdict/plugins/notes: no plugin.toml, skipped
-  /home/you/.config/verdict/plugins/elixir/packs/elixir.toml: rule 1: `IO\.inspect(`: Parsing error at position 12: Opening parenthesis without closing parenthesis
-```
-
-One bad pack skips its whole plugin, including the plugin's other packs. Reviews
-don't show these warnings, so run `verdict plugins` after you change a plugin.
-
-Plugins only load from your config directory. verdict doesn't read plugins from
-the repository under review, so a repository can't change what verdict flags in
-it.
+Plugins only load from your user config directory, never from the repository
+under review.

@@ -3,24 +3,23 @@ title: "Watch mode"
 slug: docs/watch
 ---
 
-Watch mode keeps a review up to date while the agent is still working. Start it
-with `--watch` (or `-w`):
+Watch mode keeps a review updated while the agent (or you) is still editing
+files:
 
 ```sh
 verdict --watch
 ```
 
-Once a second, verdict hashes the files under review and checks its
-[base](how-it-works.md) for new approvals. Staging doesn't count as a change. When something changed, it reloads the diff. Decisions on hunks
-whose lines are exactly the same as before carry over, and new or changed hunks
-come in undecided. So you can approve what's settled, comment on what isn't, and
-look at each new hunk as it arrives.
+`-w` works as a short flag. Every second, verdict checks for file changes and
+new approvals, reloading the diff whenever something changes (staging alone
+doesn't trigger a reload). Any decision or note on a hunk whose lines didn't
+change is preserved; new or edited hunks appear as undecided.
 
 A reload keeps:
 
-- each decision, note and comment on a hunk whose lines didn't change;
-- whole-file comments, folded files and the selected file;
-- your general message and the project rules you're writing.
+- your decisions, notes, and line comments on unchanged hunks;
+- whole-file comments, folded files, and your current file selection;
+- your general message and project rules.
 
 If there's nothing to review yet, verdict waits for the first change:
 
@@ -28,20 +27,17 @@ If there's nothing to review yet, verdict waits for the first change:
 verdict: nothing to review yet; watching for changes
 ```
 
-Notes the agent writes with `verdict note` show up live too, with or without
+Agent notes written with `verdict note` also appear live, with or without
 `--watch`. See [Agent notes](agent-notes.md#notes-in-an-open-review).
 
 ## What you can watch
 
-`--watch` works for a plain `verdict` and for `--staged`. Commit ranges,
-commits, stashes, pull requests and patches don't change, so verdict refuses:
+`--watch` works for plain `verdict` reviews and `--staged`. Static sources like
+commit ranges, commits, stashes, pull requests, and patches don't change, so
+verdict rejects `--watch` for them.
 
-```text
-verdict: --watch follows the working tree or staged changes; HEAD~1.. doesn't change
-```
-
-To watch part of the repository, add paths after `--`. They're relative to the
-current directory:
+To watch only part of a repository, pass paths after `--` (relative to your
+current directory):
 
 ```sh
 verdict --watch -- src/parser
@@ -49,7 +45,6 @@ verdict --watch -- src/parser
 
 ## Reloading by hand
 
-`Ctrl+R` reloads the diff at any time in a review of the working tree or the
-index, with or without `--watch`. Use it after you fix a file yourself. Decisions
-on unchanged hunks carry over the same way. In a review the Claude Code hook
-opened, `Ctrl+R` only reloads that session's files.
+Press `Ctrl+R` at any time in a working-tree or staged review to reload the
+diff manually, keeping your decisions on unchanged hunks. In a Claude Code hook
+review, `Ctrl+R` reloads only that session's files.

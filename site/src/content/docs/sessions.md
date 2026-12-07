@@ -3,74 +3,63 @@ title: "Sessions and turns"
 slug: docs/sessions
 ---
 
-With the [Claude Code hooks](claude-code.md) set up, verdict ties each change to
-the session that made it. A session is one Claude Code conversation. A turn is
-everything the agent does between your prompt and its reply. verdict reviews one
-turn at a time, and sends the feedback to the session that wrote the code, even if
-you review hours later.
+With the [Claude Code hooks](claude-code.md) installed, verdict tracks each
+conversation separately. A session is one Claude Code conversation, and a turn
+is everything the agent does between your prompt and its final reply. verdict
+reviews one turn at a time and routes your feedback back to the session that
+wrote the code, even if you review hours later.
 
 ## Which files a turn changed
 
-Hook reviews are completely separate from plain `verdict` reviews and their saved
-approvals in `.git/verdict/approved.json`.
-Each session keeps its own state under `~/.config/verdict/sessions/<id>/` (or
-`%APPDATA%\verdict\sessions\<id>\` on Windows):
+Hook reviews are separate from plain `verdict` reviews and their saved
+approvals. Each session keeps its own snapshot of every file before the agent
+edits it:
 
-- On `UserPromptSubmit`, verdict opens the turn (and delivers any queued feedback).
-- On `PreToolUse` for `Edit`, `Write`, `MultiEdit`, and `NotebookEdit`, verdict
-  snapshots the target file's pre-edit bytes the first time it is touched — even if
-  the file lives in a different repository from where the conversation started, or
-  outside git altogether.
-- On `PreToolUse` and `PostToolUse` for `Bash`, verdict snapshots known repositories
-  around the command so shell-driven edits (`cargo fmt`, `rm`, `chmod`, codegen) are
-  captured too, while ignoring files brought in by branch switches or merges.
-- On `Stop`, verdict diffs each file's saved pre-edit baseline against its current
-  bytes on disk. Commits, amends, and staging cannot hide changes.
+- When you send a prompt, verdict starts tracking the turn and delivers any
+  feedback queued from an earlier review.
+- Before an edit tool modifies a file, verdict saves the file's original
+  contents, even if it lives in a different repository or outside git.
+- Around `Bash` commands, verdict checks what changed in known repositories so
+  shell-driven edits (`cargo fmt`, codegen, `rm`, `chmod`) are captured too,
+  without pulling in unrelated files from branch switches or merges.
+- When the agent stops, verdict diffs each file's saved starting point against
+  what's on disk now. Staging, committing, or amending mid-turn can't hide
+  changes from the review.
 
-Prompts you send while the agent is still working belong to the same turn. If the
-`Stop` hook finds no open turn for the session, it doesn't open a review.
-
-When your review sends feedback, the agent keeps working in the same turn. Approved
-hunks are folded into the session's baseline, so the next `Stop` shows only what is
-still unapproved, and the hunks you rejected, commented on or asked about show again
-over the code that answers them. [Judging the turn](turn.md#follow-ups) shows what
-that looks like.
+If you send follow-up messages while the agent is still working, they stay part
+of the same turn. When your review sends feedback, approved hunks are folded
+into the session's baseline, so the next review shows only what's still
+unapproved, with your earlier notes pinned above the hunks that answer them
+(see [Follow-ups](turn.md#follow-ups)).
 
 ## Reviewing after the turn is over
 
-You don't have to review while the hook waits. You can close the review, let the
-hook time out, or quit Claude Code. Bare `verdict` is always a plain manual git
-diff and never auto-attaches to a hook session. To review a session's captured
-changes later, use `verdict session`:
+You don't have to review immediately while the hook is waiting. You can close
+the window, let the hook time out, or quit Claude Code and come back later.
+
+A bare `verdict` command always runs a manual git diff and never attaches to a
+hook session. To review a recorded session later, use `verdict session`:
 
 ```sh
-verdict session --list      # interactive table (↑/↓, type to filter, Enter to open)
-verdict session 4f2a9c1e    # open directly by id or unique prefix
+verdict session --list      # interactive picker (↑/↓, type to filter, Enter to open)
+verdict session 4f2a9c1e    # open by session id or unique prefix
 ```
 
-Records older than 14 days are forgotten.
+Session records are kept for 14 days.
 
 ## Where late feedback goes
 
-When you submit, verdict saves the message in `.git/verdict-feedback.md` and
-sends it to the session. How depends on whether the session has ended:
+When you submit a `verdict session` review, verdict saves a copy in
+`.git/verdict-feedback.md` and sends the message back to that session:
 
-- If the session may still be open, verdict queues the feedback in
-  `.git/verdict/pending/<session>.md`. The next prompt you send in that session
-  gets the feedback added to it:
+- If the session may still be open, verdict queues the feedback and attaches it
+  to the next prompt you send in that session.
+- If the session has already ended, verdict resumes it with
+  `claude --resume <id> <feedback>`. From a terminal, the resumed session takes
+  over that terminal; without one, verdict opens a tmux window or runs the
+  `terminal` command from [`[ui]`](configuration.md#ui) (or queues the feedback
+  if neither is available).
 
-  ```text
-  verdict: session 4f2a9c1e may still be open, so the feedback is queued: it goes to session 4f2a9c1e with the next prompt you send there
-  ```
-
-- If the `SessionEnd` hook marked the session as ended, verdict resumes it with
-  `claude --resume <id> <feedback>`. When you ran verdict in a terminal, the
-  resumed session takes over that terminal. When there's no terminal (you started
-  verdict from a launcher, say), verdict opens a new tmux window if you're in
-  tmux, or runs the `terminal` command from [`[ui]`](configuration.md#ui). If it
-  can't do either, it queues the feedback.
-
-Set `VERDICT_CLAUDE` to run another command in place of `claude`. Feedback longer
-than a command line can hold (100,000 bytes for a resume, 9,000 for a queued
-prompt) goes in `.git/verdict/feedback/<session>.md`, and the agent is asked to
-read it from there.
+Set `VERDICT_CLAUDE` if you want verdict to run a different command instead of
+`claude`. Very long feedback is saved to a file and the agent is asked to read
+it from there.

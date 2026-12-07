@@ -3,34 +3,34 @@ title: "Agent packs"
 slug: docs/agent-packs
 ---
 
-An agent pack tells verdict how to talk to one coding agent. Each agent sends its
-hooks a JSON object of its own shape, names its events and tools its own way, and
-expects its own reply on stdout. The pack maps all of that onto the five things
-verdict does during a session: open a turn when you send a prompt, snapshot files
-before a tool runs, diff what a shell command changed, open the review when the
-agent stops, and end the session. Everything in between, from the review to the
-[feedback message](feedback.md), is the same for every agent.
+An agent pack tells verdict how to integrate with a coding agent. Because each
+agent formats its hook input, event names, tool names, and expected responses
+differently, a pack maps those onto verdict's five session lifecycle events:
+starting a turn, snapshotting files before edits, checking changes after shell
+commands, opening the review when the agent stops, and ending the session.
+Everything else (the review UI, risk flags, and feedback format) stays the same
+across every agent.
 
-A pack is one TOML file. verdict has packs built in, and a
-[plugin](plugins.md) can add more or replace a built-in one.
+Each pack is a single TOML file. verdict includes built-in packs, and you can
+add new ones or replace built-in ones through [plugins](plugins.md).
 
 ## The built-in packs
 
 | Pack | Agent |
 |---|---|
-| `claude` | Claude Code. It's the default when nothing names a pack. |
+| `claude` | Claude Code (default when `--agent` isn't specified) |
 | `antigravity` | Google Antigravity |
 
-`verdict setup --hooks --agent NAME` connects an agent through its pack, and the
-hooks it installs run `verdict hook --agent NAME`. See
+Connect an agent through its pack with `verdict setup --hooks --agent NAME`.
+The installed hooks run `verdict hook --agent NAME`. See
 [`verdict setup`](cli.md#verdict-setup).
 
 ## Add an agent pack
 
-An agent pack goes in a plugin's `agents/` folder. This adds a pack named `mine`,
-started from a copy of the Claude Code pack.
+To add a custom agent pack (for example, `mine`), place it in a plugin's
+`agents/` folder:
 
-1. Make the plugin's folder, with an `agents/` folder inside it:
+1. Create the plugin folder:
 
    ```sh
    mkdir -p ~/.config/verdict/plugins/mine/agents
@@ -44,11 +44,10 @@ started from a copy of the Claude Code pack.
    description = "My agent"
    ```
 
-3. Write the pack in `~/.config/verdict/plugins/mine/agents/mine.toml`. Copy
-   [`src/agents/claude.toml`](https://github.com/ZamboniL/verdict/tree/main/src/agents)
-   and change it for your agent: set `name = "mine"`, `display` to the agent's
-   name (`My Agent` here), and the rest to what the agent sends and expects. The
-   keys are in [The pack format](#the-pack-format).
+3. Write `~/.config/verdict/plugins/mine/agents/mine.toml`. Starting from a copy
+   of [`src/agents/claude.toml`](https://github.com/ZamboniL/verdict/tree/main/src/agents)
+   is usually quickest; adjust `name`, `display`, and the hook mappings to
+   match your agent (see [The pack format](#the-pack-format)).
 
 4. Check that verdict loaded it:
 
@@ -56,78 +55,31 @@ started from a copy of the Claude Code pack.
    verdict plugins
    ```
 
-   ```text
-   Plugins dir: /home/you/.config/verdict/plugins
-
-   mine: My agent
-     /home/you/.config/verdict/plugins/mine
-     agent mine (My Agent)
-   ```
-
-5. Connect the agent:
+5. Install its hooks:
 
    ```sh
    verdict setup --hooks --agent mine
    ```
 
-A pack named after a built-in one, such as `claude`, replaces it. `verdict plugins`
-marks it `[replaces built-in]`. When two plugins have an agent pack of the same
-name, the one in the plugin whose folder name sorts first is used.
-
-If you remove the plugin later, hooks that still run `verdict hook --agent mine`
-fall back to the `claude` pack. Run `verdict setup --remove --agent mine` before
-you remove it.
+A plugin pack with the same name as a built-in pack replaces it. Before
+removing a custom plugin later, run `verdict setup --remove --agent mine`.
 
 ## Try a pack
 
-`verdict agent` shows what a pack makes of a hook's input and what it prints back,
-without running a hook or opening a review. `--agent` picks the pack, built-in or
-from a plugin, and defaults to `claude`.
-
-`verdict agent read` reads a hook's JSON on stdin and prints what verdict reads
-from it:
+`verdict agent` lets you test how a pack parses hook inputs and formats replies
+without running a live hook (`--agent` selects the pack, defaulting to
+`claude`):
 
 ```sh
+# Parse a hook JSON payload from stdin
 echo '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"Bash","tool_input":{"command":"cargo test"}}' | verdict agent read
-```
 
-```text
-{"event":"pre_tool","session":"s1","cwd":"/repo","transcript":null,"prompt":"","tool":"shell","file":null,"command":"cargo test","last_message":null}
-```
-
-`tool` is `edit` for a tool that writes the file in `file`, `shell` for a shell
-command in `command`, and `other` for any other tool. It prints `null` when verdict
-would ignore the input, because it names no session or its event isn't in the
-pack's `[events]`. When the input has no working directory, `cwd` is the directory
-you ran `verdict agent` in.
-
-`verdict agent reply` prints the replies:
-
-```sh
+# Inspect replies for block, context, or allow events
 verdict agent --agent antigravity reply block "Fix the test."
 verdict agent --agent antigravity reply allow pre_tool
-```
 
-```text
-{"decision":"continue","reason":"Fix the test."}
-{"decision":"allow"}
-```
-
-`reply block MESSAGE` is what the agent gets when a review sends feedback, and
-`reply context MESSAGE` is what it gets on your next prompt when the feedback
-waited for one. `reply allow EVENT` is what it gets when nothing needs to be said,
-for an event of `prompt`, `pre_tool`, `post_tool`, `stop` or `end`. It prints
-nothing when the pack prints nothing for that event.
-
-`verdict agent resume SESSION MESSAGE` prints the command that resumes an ended
-session, as a JSON array, or `null` when the pack has no `[resume]`:
-
-```sh
+# Print the session resume command as a JSON array
 verdict agent resume abc "Fix the test."
-```
-
-```text
-["claude","--resume","abc","Fix the test."]
 ```
 
 ## The pack format
@@ -181,136 +133,87 @@ event = "Stop"
 timeout = 86400
 ```
 
-An unknown key is an error, and so is a pack that doesn't parse. A plugin with a
-bad agent pack is skipped, with the reason under `Warnings:` in `verdict plugins`.
+Unknown keys or syntax errors cause the plugin to be skipped; run
+`verdict plugins` to see any warnings.
 
 ### Top-level keys
 
 `version`
-: The pack format. Required, and must be `1`.
+: Format version. Required; must be `1`.
 
 `name`
-: The pack's name, used by `--agent` and stored with each session. Required.
+: Pack identifier used by `--agent` and saved with sessions. Required.
 
 `display`
-: The agent's name as people know it, shown by `verdict setup` and
-  `verdict plugins`. Required.
+: Human-readable agent name shown in `verdict setup` and `verdict plugins`.
+  Required.
 
 `author`
-: Who signs [`verdict note`](agent-notes.md) when it runs inside the agent: `env`
-  is an environment variable the agent sets for the commands it runs, and `name`
-  is the author. Unset: notes from inside the agent aren't signed as it.
+: Optional `{ env = "...", name = "..." }`. When `env` is set in the
+  environment, `verdict note` defaults its author label to `name`.
 
 `transcript`
-: How to read the agent's transcript. `claude-jsonl` reads Claude Code's, which
-  fills the [Turn overview](turn.md). `none` (the default) reads nothing, so the
-  review has no Turn overview and takes the agent's last reply from `last_message`.
+: How to parse session transcripts. `claude-jsonl` reads Claude Code
+  transcripts for the [Turn overview](turn.md); `none` (default) skips
+  transcripts and uses `last_message` instead.
 
 ### `[input]`
 
-Where each value is in the hook's JSON input, as a
-[JSON pointer](https://www.rfc-editor.org/rfc/rfc6901) such as `/tool_input/command`.
-Each key takes one pointer or a list, and verdict uses the first one that points
-at a string.
+[JSON pointers](https://www.rfc-editor.org/rfc/rfc6901) locating fields in the
+hook's JSON payload. Each key accepts a single pointer or a list (first string
+match wins):
 
-| Key | What it is |
+| Key | Meaning |
 |---|---|
-| `session` | The session's id. Required. An input without one is ignored. |
-| `event` | The hook's event name, looked up in `[events]`. |
-| `cwd` | The session's working directory. Unset or missing: the hook's own. |
-| `transcript` | The path of the agent's transcript. |
-| `prompt` | The prompt you sent, on a `prompt` event. |
-| `tool` | The name of the tool a tool event is about, looked up in `[tools]`. |
-| `file_path` | The file an edit tool writes. |
-| `command` | The command a shell tool runs. |
-| `last_message` | The agent's last reply. A blank one counts as missing. |
+| `session` | session ID (required; inputs without one are ignored) |
+| `event` | hook event name, mapped through `[events]` |
+| `cwd` | session working directory (defaults to the hook's own directory) |
+| `transcript` | path to the session transcript |
+| `prompt` | user prompt on a `prompt` event |
+| `tool` | tool name, mapped through `[tools]` |
+| `file_path` | file path for an edit tool |
+| `command` | shell command for a shell tool |
+| `last_message` | agent's last reply |
 
 ### `[events]`
 
-Maps the agent's event names to what verdict does:
-
-| Value | What verdict does |
-|---|---|
-| `prompt` | Opens a turn, and hands over feedback that waited for your next prompt. |
-| `pre_tool` | Snapshots the file an edit tool is about to write, or the repositories a shell command may change. |
-| `post_tool` | Diffs what a shell command changed. |
-| `stop` | Opens the review. |
-| `end` | Ends the session. |
-
-The key `"*"` stands for any event the table doesn't name. Without it, verdict
-ignores those events.
+Maps the agent's event names to verdict's five events: `prompt`, `pre_tool`,
+`post_tool`, `stop`, and `end`. `"*"` acts as a fallback for unmapped events.
 
 ### `[tools]`
 
-`edit`
-: Tools that write the one file `file_path` names.
-
-`shell`
-: Tools that run a shell command, which may change any file.
-
-verdict ignores other tools. Both default to empty.
+Lists tool names under `edit` (writes a single file named by `file_path`) and
+`shell` (runs a shell command). Other tools are ignored.
 
 ### `[reply]`
 
-What verdict prints back to the agent. A string prints as it is, and a table
-prints as a JSON object. `{message}` anywhere in it, including inside the table's
-strings, is the feedback.
+Templates for what verdict prints back to the agent. Strings print verbatim and
+tables serialize as JSON; `{message}` is replaced with the feedback text.
 
-`block`
-: Printed on `stop` when a review sends feedback, so the agent carries on with it.
-  Required.
-
-`context`
-: Printed on `prompt` when feedback waited for your next prompt. Required.
-
-`allow_prompt`, `allow_pre_tool`, `allow_post_tool`, `allow_stop`, `allow_end`
-: Printed when that event needs no feedback. Unset: verdict prints nothing, which
-  is all Claude Code needs. Set them for an agent that expects a reply to every
-  hook, such as `allow_pre_tool = { decision = "allow" }`.
+- `block` (required): printed on `stop` when there is feedback.
+- `context` (required): printed on `prompt` when queued feedback is delivered.
+- `allow_prompt`, `allow_pre_tool`, `allow_post_tool`, `allow_stop`,
+  `allow_end`: optional replies when no feedback is sent (leave unset if the
+  agent expects empty output).
 
 ### `[resume]`
 
-`command`
-: The command that resumes an ended session with the feedback as its next prompt,
-  as a list of arguments. `{session}` is the session's id and `{message}` the
-  feedback. Without `[resume]`, the feedback of a
-  [`verdict session`](sessions.md) review waits for your next prompt in that session.
+Optional `command` array used to resume an ended session (with `{session}` and
+`{message}` placeholders). Without it, late feedback waits for your next
+prompt.
 
 ### `[install]`
 
-Where `verdict setup` writes the hooks, the skill and the commit permission.
+Tells `verdict setup` where to write hooks, skills, and permissions:
 
-`layout`
-: How the settings file lists hooks. `matcher_groups` is Claude Code's:
-  `{"hooks": {EVENT: [{"matcher": M, "hooks": [...]}]}}`, with allowed commands in
-  `permissions.allow`. `named_hook` is Antigravity's: `{"verdict": {EVENT: [...]}}`.
-  Required.
-
-`user_dir`
-: The agent's folder for your user. `~/` is your home folder. Required.
-
-`project_dir`
-: The agent's folder in a repository, relative to its root, used by
-  `setup --project`. Required.
-
-`settings`
-: The settings file in either folder. Required.
-
-`other_settings`
-: Other settings files there that may run verdict's hook too. `setup` doesn't
-  write them, but warns when they do.
-
-`skill`
-: Where the [skill](cli.md#verdict-skill) goes, relative to the folder. Unset:
-  no skill.
-
-`permission`
-: The rule that lets the agent run `verdict hook --commit` without asking.
-  `{bin}` is the verdict binary the hooks run. Unset: the agent asks before each
-  commit.
-
-`[[install.hooks]]`
-: One hook to install. `event` is the agent's event name, `matcher` (optional) is
-  which tools it runs for, in the agent's matcher syntax, and `timeout` is how many
-  seconds the agent waits for it. The `stop` hook waits for you to finish the
-  review, so give it a long timeout.
+- `layout` (required): `matcher_groups` (Claude Code's format) or `named_hook`
+  (Antigravity's format).
+- `user_dir`, `project_dir`, `settings` (required): user config folder,
+  per-repo folder, and settings file name.
+- `other_settings`: optional list of other settings files to check for
+  duplicate hooks.
+- `skill`: optional path for the [verdict skill](cli.md#verdict-skill).
+- `permission`: optional allow rule for `verdict hook --commit` (`{bin}` is the
+  verdict binary path).
+- `[[install.hooks]]`: hooks to register, each with `event`, optional
+  `matcher`, and `timeout` in seconds.
