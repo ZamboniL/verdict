@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-verdict is a Rust app for reviewing AI-written changes hunk by hunk. The review
+verdict is a Rust application for reviewing AI-written changes hunk by hunk. The review
 runs as an egui window or a ratatui terminal interface and sends its feedback
 back to the agent through Claude Code hooks. [CONTRIBUTING.md](CONTRIBUTING.md)
 describes how the code is laid out and the rules that keep it that way.
