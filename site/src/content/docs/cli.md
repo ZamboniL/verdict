@@ -8,7 +8,7 @@ its arguments and options, an example, and notes on edge cases.
 
 `verdict --help` prints a summary of every command, and `verdict --version` (or
 `-V`) prints the installed version. `note`, `notes`, `setup`,
-`skill` and `pack` print their own help with `--help` or `-h`. The review
+`skill`, `pack` and `agent` print their own help with `--help` or `-h`. The review
 commands (`show`, `pr`, `patch` and the rest) don't: `verdict show --help` looks
 for a commit named `--help`.
 
@@ -323,8 +323,8 @@ With nothing to show, it prints `verdict: no notes from the agent` or
 
 ```text
 verdict setup [--dry-run]
-verdict setup --hooks [--project] [--dry-run] [--no-skill]
-verdict setup --remove [--project]
+verdict setup --hooks [--agent AGENT] [--project] [--dry-run] [--no-skill]
+verdict setup --remove [--agent AGENT] [--project]
 ```
 
 Asks for your preferences one question at a time and writes them to
@@ -358,13 +358,19 @@ installs the verdict skill in `~/.claude/skills/verdict/SKILL.md` (or the
 repository's `.claude/skills/`). Your other settings are kept, and the old file is
 saved as `settings.json.bak-verdict`. See [Set up Claude Code](claude-code.md).
 
+`--agent AGENT`
+: Which [agent pack](agent-packs.md) to connect (default: `claude`; built-in: `claude`,
+  `antigravity`, plus any agent packs from [plugins](plugins.md)). Implies
+  `--hooks`.
+
 `--hooks`
-: Skip the questions, and only add the hooks and the skill. `--project`,
-  `--no-skill` and `--remove` skip the questions too, and so does running `setup`
-  without a terminal, from a script for example.
+: Skip the questions, and only add the hooks and the skill. `--agent`,
+  `--project`, `--no-skill` and `--remove` skip the questions too, and so does
+  running `setup` without a terminal, from a script for example.
 
 `--project`
-: Use this repository's `.claude/` instead of `~/.claude/`.
+: Use this repository's agent directory (`.claude/`, `.agents/`, ...) instead of
+  the user's.
 
 `--dry-run`
 : Print the `config.toml` and the settings file it would write, and change
@@ -459,22 +465,23 @@ with status 1.
 
 ```text
 verdict skill
-verdict skill path [--project]
+verdict skill path [--agent AGENT] [--project]
 ```
 
-Prints the skill that teaches an agent to use verdict, as a Claude Code
-`SKILL.md`. `verdict skill path` prints where `verdict setup` installs it.
+Prints the skill that teaches an agent to use verdict, as a `SKILL.md`.
+`verdict skill path` prints where `verdict setup` installs it.
 
 ### `verdict hook`
 
 ```text
-verdict hook
+verdict hook [--agent AGENT]
 verdict hook --commit --session SESSION -m MESSAGE
 ```
 
-Without options, it's the entry point for Claude Code's hooks. It reads the hook's
-JSON on stdin and always exits with status 0, so a problem in verdict never blocks
-the agent. With `VERDICT_DISABLE` set, it does nothing. You don't run it yourself.
+Without `--commit`, it's the entry point for an agent's hooks (`--agent` selects
+the agent pack; default: `claude`). It reads the hook's JSON on stdin and always
+exits with status 0, so a problem in verdict never blocks the agent. With
+`VERDICT_DISABLE` set, it does nothing. You don't run it yourself.
 
 With `--commit`, it commits what a review of a Claude Code session asked to have
 committed. The agent runs it when the review's feedback says to, and the feedback
@@ -564,8 +571,8 @@ verdict plugins
 ```
 
 Prints the plugins folder, then each [plugin](plugins.md) with its description,
-its folder and its language packs, then warnings about plugins that didn't load.
-A pack that replaces a built-in one is marked `[replaces built-in]`. With no
+its folder and its language and agent packs, then warnings about plugins that
+didn't load. A pack that replaces a built-in one is marked `[replaces built-in]`. With no
 plugins, it prints `No plugins.`
 
 ### `verdict pack`
@@ -579,6 +586,28 @@ verdict pack output
 Shows what the [language packs](language-packs.md) make of the unreviewed changes,
 a shell command, or a check's output on stdin. Any other subcommand prints the
 help and exits with status 1.
+
+### `verdict agent`
+
+```text
+verdict agent [--agent AGENT] read
+verdict agent [--agent AGENT] reply block MESSAGE
+verdict agent [--agent AGENT] reply context MESSAGE
+verdict agent [--agent AGENT] reply allow EVENT
+verdict agent [--agent AGENT] resume SESSION MESSAGE
+```
+
+Shows what an [agent pack](agent-packs.md) reads from a hook's JSON input on
+stdin, what it replies to the agent, and the command that resumes an ended
+session. It doesn't run a hook. What each one prints is in
+[Try a pack](agent-packs.md#try-a-pack).
+
+`--agent AGENT`
+: The agent pack, built-in or from a [plugin](plugins.md). Defaults to `claude`.
+  An unknown pack prints the known ones and exits with status 1.
+
+`EVENT`
+: One of `prompt`, `pre_tool`, `post_tool`, `stop` or `end`.
 
 ### `verdict reset`
 

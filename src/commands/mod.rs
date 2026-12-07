@@ -2,6 +2,8 @@
 //! What each way of running verdict does: a review by hand, the Claude Code hook,
 //! and the subcommands that report on the setup.
 
+/// `verdict agent`: what an agent pack reads from a hook's input and replies.
+pub mod agent;
 /// `verdict hook`: the Claude Code hook entry point.
 pub mod hook;
 /// `verdict langs`, `themes`, `lang`, `plugins` and `init`.

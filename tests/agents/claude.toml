@@ -1,0 +1,96 @@
+agent = "claude"
+
+[[input]]
+name = "prompt"
+json = '{"hook_event_name":"UserPromptSubmit","session_id":"s1","cwd":"/repo","transcript_path":"/t.jsonl","prompt":"add a test"}'
+want = { event = "prompt", session = "s1", cwd = "/repo", transcript = "/t.jsonl", prompt = "add a test", tool = "other" }
+
+[[input]]
+name = "edit"
+json = '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"Edit","tool_input":{"file_path":"/repo/a.rs","old_string":"a","new_string":"b"}}'
+want = { event = "pre_tool", tool = "edit", file = "/repo/a.rs" }
+
+[[input]]
+name = "write"
+json = '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"Write","tool_input":{"file_path":"/repo/new.rs","content":""}}'
+want = { event = "pre_tool", tool = "edit", file = "/repo/new.rs" }
+
+[[input]]
+name = "multi edit"
+json = '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"MultiEdit","tool_input":{"file_path":"/repo/a.rs","edits":[]}}'
+want = { event = "pre_tool", tool = "edit", file = "/repo/a.rs" }
+
+[[input]]
+name = "notebook edit"
+json = '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"NotebookEdit","tool_input":{"notebook_path":"/repo/a.ipynb"}}'
+want = { event = "pre_tool", tool = "edit", file = "/repo/a.ipynb" }
+
+[[input]]
+name = "bash before"
+json = '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"Bash","tool_input":{"command":"cargo test"}}'
+want = { event = "pre_tool", tool = "shell", command = "cargo test" }
+
+[[input]]
+name = "bash after"
+json = '{"hook_event_name":"PostToolUse","session_id":"s1","cwd":"/repo","tool_name":"Bash","tool_input":{"command":"git commit -m x"}}'
+want = { event = "post_tool", tool = "shell", command = "git commit -m x" }
+
+[[input]]
+name = "other tool"
+json = '{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/repo","tool_name":"Read","tool_input":{"file_path":"/repo/a.rs"}}'
+want = { event = "pre_tool", tool = "other", file = "" }
+
+[[input]]
+name = "stop"
+json = '{"hook_event_name":"Stop","session_id":"s1","cwd":"/repo","transcript_path":"/t.jsonl","last_assistant_message":"Done."}'
+want = { event = "stop", transcript = "/t.jsonl", last_message = "Done." }
+
+[[input]]
+name = "blank last message"
+json = '{"hook_event_name":"Stop","session_id":"s1","cwd":"/repo","last_assistant_message":"  "}'
+want = { event = "stop", last_message = "" }
+
+[[input]]
+name = "session end"
+json = '{"hook_event_name":"SessionEnd","session_id":"s1","cwd":"/repo","reason":"exit"}'
+want = { event = "end", session = "s1" }
+
+[[input]]
+name = "any other event reviews"
+json = '{"hook_event_name":"SubagentStop","session_id":"s1","cwd":"/repo"}'
+want = { event = "stop" }
+
+[[input]]
+name = "no session"
+json = '{"hook_event_name":"Stop","cwd":"/repo"}'
+ignored = true
+
+[[reply]]
+kind = "block"
+message = 'Fix "a.rs".'
+want = '{"decision":"block","reason":"Fix \"a.rs\"."}'
+
+[[reply]]
+kind = "block"
+message = "keeps {session} as written"
+want = '{"decision":"block","reason":"keeps {session} as written"}'
+
+[[reply]]
+kind = "context"
+message = "Feedback from the review."
+want = "Feedback from the review."
+
+[[reply]]
+kind = "allow"
+event = "stop"
+want = ""
+
+[[reply]]
+kind = "allow"
+event = "pre_tool"
+want = ""
+
+[[resume]]
+session = "abc"
+message = "Fix it."
+want = ["claude", "--resume", "abc", "Fix it."]

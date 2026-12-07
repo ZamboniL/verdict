@@ -74,3 +74,7 @@ libtest-mimic = "0.8.2"
 [[test]]
 name = "packs"
 harness = false
+
+[[test]]
+name = "agents"
+harness = false

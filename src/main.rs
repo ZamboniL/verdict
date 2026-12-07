@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+mod agents;
 mod base;
 mod brief;
 mod checks;
@@ -327,6 +328,8 @@ enum Command {
     Plugins,
     /// Inspect what language packs make of a change, command, or check output
     Pack(commands::pack::PackArgs),
+    /// Inspect what an agent pack reads from a hook's input and what it replies
+    Agent(commands::agent::AgentArgs),
     /// Check for a newer release and install it
     Update(commands::update::UpdateArgs),
     /// Print shell completion script
@@ -492,9 +495,10 @@ fn dispatch(cli: Cli) -> ExitCode {
         Some(Command::Note(args)) => notes_cmd::note(args),
         Some(Command::Notes(args)) => notes_cmd::notes(args),
         Some(Command::Pack(args)) => commands::pack::run(args),
+        Some(Command::Agent(args)) => commands::agent::run(args),
         Some(Command::Hook(args)) => match (args.commit, args.session, args.message) {
             (true, Some(s), Some(m)) => hook::commit(&s, &m),
-            _ => hook::run(flag),
+            _ => hook::run(args.agent.as_deref(), flag),
         },
         Some(Command::TuiChild { repo, dir }) => ui::tui_child(&repo, &dir),
         Some(Command::Reset { path }) => info::reset(path.as_deref()),

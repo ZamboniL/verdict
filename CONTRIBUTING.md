@@ -50,7 +50,8 @@ when it isn't the `verdict` on your `PATH`.
 | Path | What it does |
 |---|---|
 | `src/main.rs` | argument parsing, the `--help` text, dispatch to a command |
-| `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the Claude Code hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `wizard.rs` (the questions `setup` asks in a terminal), `pack.rs` (`pack`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
+| `src/agents/` | the agent packs, one TOML file per agent (`claude.toml`, `antigravity.toml`): hook input pointers, event and tool mappings, reply templates, session resume, setup layout, and transcript reader. `mod.rs` reads them, and each must be listed in its `BUILTIN`. The format is in [agent-packs.md](site/src/content/docs/agent-packs.md). |
+| `src/commands/` | each way of running verdict: `manual.rs` (a review started by hand), `sources.rs` (where its diff comes from: `show`, `pr`, `patch`, `pager`, `difftool`, `jj`), `hook.rs` (the agent hook protocol), `notes.rs` (`note`, `notes`), `setup.rs` (`setup`, `skill`, and the skill's text), `wizard.rs` (the questions `setup` asks in a terminal), `pack.rs` (`pack`), `agent.rs` (`agent`), `info.rs` (`langs`, `themes`, `lang`, `plugins`, `init`) |
 | `src/git.rs` | a thin wrapper over the `git` CLI |
 | `src/base.rs` | what a plain `verdict` compares the working tree with: `HEAD` and the approved versions of files (`.git/verdict/approved.json`) |
 | `src/diff/` | the diff under review: its types (`mod.rs`), reading it from git (`load.rs`) or a patch (`patch.rs`), cutting it into hunks (`hunks.rs`), recording approvals (`apply.rs`), the feedback message (`feedback.rs`) |
@@ -79,7 +80,7 @@ when it isn't the `verdict` on your `PATH`.
 | `src/ui/` | choosing and starting the interface (`config.rs`, `mod.rs`, `launch.rs`), the shared keymap, help and Command Palette (`keys.rs`), the background highlighter, and the scripted review the workflow tests drive (`script.rs`) |
 | `src/ui/gui/` | the egui window: `diff.rs` and `hunk.rs` draw the review, `code.rs` the code rows, `panels.rs` the top bar, Turn tab, file rail and footer drawers, `theme.rs` the Graphite and Stone Light palettes and bundled Geist fonts, `widgets.rs` the Ledger controls, `capture.rs` the scripted screenshots |
 | `src/ui/tui/` | the ratatui terminal interface: `rows.rs` lays out the review, `render.rs` draws it, `draw.rs` the bars and panels, `input.rs` handles keys and the mouse, `tty.rs` owns the terminal |
-| `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, and `workflows.rs` checks the actions lockfile |
+| `tests/` | `review/` runs whole review workflows against the built binary, one file per workflow (`plain.rs`, `hook.rs`, `watch.rs`, `nav.rs`) on a shared `harness.rs`, `packs.rs` runs the language pack cases in `tests/packs/`, `agents.rs` runs the agent pack cases in `tests/agents/`, and `workflows.rs` checks the actions lockfile |
 
 ## Rules that keep it this way
 
@@ -135,6 +136,13 @@ is a change to one file and exactly the flags it should raise. The format is in
 [`tests/packs/README.md`](tests/packs/README.md). `cargo test` runs every case as
 its own test and fails if a pack has no case file. When you add or change a
 pattern, add a case it should flag and a similar one it shouldn't.
+
+Each agent pack has a file of cases in `tests/agents/`, named after it. A case is
+a hook's JSON input and what verdict should read from it, a reply and exactly what
+verdict prints, or a resume command. The format is in
+[`tests/agents/README.md`](tests/agents/README.md). `cargo test` runs every case as
+its own test, through `verdict agent`, and fails if a pack has no case file or
+leaves one of its events, tools or replies without a case.
 
 ### Tests on Windows
 

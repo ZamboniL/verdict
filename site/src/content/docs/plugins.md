@@ -5,8 +5,9 @@ slug: docs/plugins
 
 A plugin adds to verdict without rebuilding it. It's a folder in the `plugins/`
 folder of your [config directory](configuration.md), with a `plugin.toml` that
-names it. For now, a plugin can only carry [language packs](language-packs.md):
-packs for languages verdict doesn't know, or your own version of a built-in pack.
+names it. A plugin can carry [language packs](language-packs.md) and
+[agent packs](agent-packs.md): packs for languages or agents verdict doesn't know,
+or your own version of a built-in pack.
 
 ## Add a plugin
 
@@ -71,6 +72,9 @@ This adds a pack for Elixir, which has no built-in pack.
 
 The next review picks the plugin up. You don't have to restart anything.
 
+An agent pack goes in the plugin's `agents/` folder instead. The steps are in
+[Add an agent pack](agent-packs.md#add-an-agent-pack).
+
 ## `plugin.toml`
 
 `version`
@@ -84,8 +88,12 @@ The next review picks the plugin up. You don't have to restart anything.
 : One line about the plugin, shown by `verdict plugins`. Defaults to empty.
 
 `packs`
-: The plugin's pack files, as paths relative to its folder. Defaults to every
-  `.toml` file in its `packs/` folder.
+: The plugin's language pack files, as paths relative to its folder. Defaults to
+  every `.toml` file in its `packs/` folder.
+
+`agents`
+: The plugin's agent pack files, as paths relative to its folder. Defaults to
+  every `.toml` file in its `agents/` folder.
 
 An unknown key is an error.
 
@@ -93,6 +101,9 @@ An unknown key is an error.
 
 A plugin's pack is checked before the built-in packs. When a plugin pack and a
 built-in pack both claim a file extension, the plugin pack covers those files.
+
+The same goes for agent packs: a plugin's agent pack named after a built-in one
+replaces it, and the plugin that sorts first wins a name both use.
 
 A plugin pack named after a built-in pack replaces it entirely. verdict doesn't
 merge the two, so start from the built-in file in

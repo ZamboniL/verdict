@@ -1,0 +1,91 @@
+agent = "antigravity"
+
+[[input]]
+name = "prompt"
+json = '{"hookEventName":"PreInvocation","conversationId":"c1","workspacePaths":["/ws"],"transcriptPath":"/t.jsonl","lastUserInput":"add a test"}'
+want = { event = "prompt", session = "c1", cwd = "/ws", transcript = "/t.jsonl", prompt = "add a test", tool = "other" }
+
+[[input]]
+name = "cwd before workspace"
+json = '{"hookEventName":"PreInvocation","conversationId":"c1","cwd":"/here","workspacePaths":["/ws"]}'
+want = { cwd = "/here" }
+
+[[input]]
+name = "edit_file"
+json = '{"hookEventName":"PreToolUse","conversationId":"c1","cwd":"/ws","toolCall":{"name":"edit_file","args":{"Path":"/ws/a.rs"}}}'
+want = { event = "pre_tool", tool = "edit", file = "/ws/a.rs" }
+
+[[input]]
+name = "write_file"
+json = '{"hookEventName":"PreToolUse","conversationId":"c1","cwd":"/ws","toolCall":{"name":"write_file","args":{"Path":"/ws/b.rs"}}}'
+want = { event = "pre_tool", tool = "edit", file = "/ws/b.rs" }
+
+[[input]]
+name = "replace_file_content"
+json = '{"hookEventName":"PreToolUse","conversationId":"c1","cwd":"/ws","toolCall":{"name":"replace_file_content","args":{"TargetFile":"/ws/c.rs"}}}'
+want = { event = "pre_tool", tool = "edit", file = "/ws/c.rs" }
+
+[[input]]
+name = "multi_replace_file_content"
+json = '{"hookEventName":"PreToolUse","conversationId":"c1","cwd":"/ws","toolCall":{"name":"multi_replace_file_content","args":{"TargetFile":"/ws/d.rs"}}}'
+want = { event = "pre_tool", tool = "edit", file = "/ws/d.rs" }
+
+[[input]]
+name = "write_to_file"
+json = '{"hookEventName":"PreToolUse","conversationId":"c1","cwd":"/ws","toolCall":{"name":"write_to_file","args":{"AbsolutePath":"/ws/e.rs"}}}'
+want = { event = "pre_tool", tool = "edit", file = "/ws/e.rs" }
+
+[[input]]
+name = "run_command before"
+json = '{"hookEventName":"PreToolUse","conversationId":"c1","cwd":"/ws","toolCall":{"name":"run_command","args":{"CommandLine":"cargo test"}}}'
+want = { event = "pre_tool", tool = "shell", command = "cargo test" }
+
+[[input]]
+name = "run_command after"
+json = '{"hookEventName":"PostToolUse","conversationId":"c1","cwd":"/ws","toolCall":{"name":"run_command","args":{"CommandLine":"git commit -m x"}}}'
+want = { event = "post_tool", tool = "shell", command = "git commit -m x" }
+
+[[input]]
+name = "stop"
+json = '{"hookEventName":"Stop","conversationId":"c1","cwd":"/ws"}'
+want = { event = "stop", last_message = "" }
+
+[[input]]
+name = "unmapped event"
+json = '{"hookEventName":"Notification","conversationId":"c1","cwd":"/ws"}'
+ignored = true
+
+[[reply]]
+kind = "block"
+message = "Fix it."
+want = '{"decision":"continue","reason":"Fix it."}'
+
+[[reply]]
+kind = "context"
+message = "Feedback."
+want = '{"injectSteps":[{"systemMessage":{"systemMessage":"Feedback."}}]}'
+
+[[reply]]
+kind = "allow"
+event = "prompt"
+want = "{}"
+
+[[reply]]
+kind = "allow"
+event = "pre_tool"
+want = '{"decision":"allow"}'
+
+[[reply]]
+kind = "allow"
+event = "post_tool"
+want = "{}"
+
+[[reply]]
+kind = "allow"
+event = "stop"
+want = "{}"
+
+[[resume]]
+session = "c1"
+message = "Fix it."
+want = []

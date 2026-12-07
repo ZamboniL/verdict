@@ -1,0 +1,876 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Agent packs: how verdict talks to one coding agent.
+//!
+//! A pack is a TOML file, like a language pack ([`crate::packs`]). It says:
+//!
+//! - where the values verdict needs are in a hook's JSON input (`[input]`, as JSON
+//!   pointers);
+//! - which of the agent's hook events does what (`[events]`): open a turn
+//!   (`prompt`), snapshot before a tool runs (`pre_tool`), diff after one
+//!   (`post_tool`), open the review (`stop`), end the session (`end`);
+//! - which tools write a named file and which run shell commands (`[tools]`);
+//! - what verdict prints back to the agent (`[reply]`), as text or a JSON value,
+//!   with `{message}` standing for the feedback;
+//! - how to resume an ended session with the feedback (`[resume]`);
+//! - where `verdict setup` installs the hooks, the skill and the commit
+//!   permission (`[install]`);
+//! - how to read the agent's transcript (`transcript`), and which environment
+//!   variable means a command runs inside the agent (`author`).
+//!
+//! Everything the hooks do between those edges ([`crate::hook_session`], the
+//! review, the feedback message) is the same for every agent, so supporting one
+//! is a pack, not conditions in the code. The built-in packs are compiled in from
+//! this directory.
+
+use crate::turn::TurnInfo;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+/// The pack format this build reads.
+const VERSION: u32 = 1;
+
+const BUILTIN: &[(&str, &str)] = &[
+    ("claude", include_str!("claude.toml")),
+    ("antigravity", include_str!("antigravity.toml")),
+];
+
+/// The agent verdict talks to when nothing says otherwise.
+const DEFAULT: &str = "claude";
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            OneOrMany::One(s) => vec![s],
+            OneOrMany::Many(v) => v,
+        }
+    }
+}
+
+/// JSON pointers to one value, tried in order.
+#[derive(Debug, Default)]
+struct Pointers(Vec<String>);
+
+impl Pointers {
+    fn from(v: Option<OneOrMany>, what: &str, origin: &str) -> Result<Pointers, String> {
+        let list = v.map(OneOrMany::into_vec).unwrap_or_default();
+        if let Some(bad) = list.iter().find(|p| !p.is_empty() && !p.starts_with('/')) {
+            return Err(format!(
+                "{origin}: input.{what}: `{bad}` is not a JSON pointer (they start with /)"
+            ));
+        }
+        Ok(Pointers(list))
+    }
+
+    /// The first of the pointers whose value is a string.
+    fn str<'a>(&self, v: &'a serde_json::Value) -> Option<&'a str> {
+        self.0.iter().find_map(|p| v.pointer(p)?.as_str())
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct InputFile {
+    event: Option<OneOrMany>,
+    session: Option<OneOrMany>,
+    cwd: Option<OneOrMany>,
+    transcript: Option<OneOrMany>,
+    prompt: Option<OneOrMany>,
+    tool: Option<OneOrMany>,
+    file_path: Option<OneOrMany>,
+    command: Option<OneOrMany>,
+    last_message: Option<OneOrMany>,
+}
+
+#[derive(Debug, Default)]
+struct Input {
+    event: Pointers,
+    session: Pointers,
+    cwd: Pointers,
+    transcript: Pointers,
+    prompt: Pointers,
+    tool: Pointers,
+    file_path: Pointers,
+    command: Pointers,
+    last_message: Pointers,
+}
+
+/// What verdict does on one of the agent's hook events.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    /// The user sent a prompt: open a turn, hand over feedback that's waiting.
+    Prompt,
+    /// A tool is about to run: snapshot what it may change.
+    PreTool,
+    /// A tool ran: diff what a shell command changed.
+    PostTool,
+    /// The agent finished its turn: open the review.
+    Stop,
+    /// The session ended.
+    End,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ToolsFile {
+    #[serde(default)]
+    edit: Vec<String>,
+    #[serde(default)]
+    shell: Vec<String>,
+}
+
+/// What a hook says about the tool it's for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tool {
+    /// A tool that writes one file, and the file when the input names it.
+    Edit(Option<String>),
+    /// A shell command, which may change anything.
+    Shell(String),
+    /// Some other tool, or no tool.
+    Other,
+}
+
+/// What verdict prints back: text, or a JSON value. `{message}` in it (in any
+/// string of the JSON) is the feedback.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Template {
+    Text(String),
+    Json(serde_json::Value),
+}
+
+impl Template {
+    fn render(&self, message: &str) -> String {
+        let vars = [("message", message)];
+        match self {
+            Template::Text(t) => fill(t, &vars),
+            Template::Json(v) => fill_json(v, &vars).to_string(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplyFile {
+    context: Template,
+    block: Template,
+    #[serde(default)]
+    allow_prompt: Option<Template>,
+    #[serde(default)]
+    allow_pre_tool: Option<Template>,
+    #[serde(default)]
+    allow_post_tool: Option<Template>,
+    #[serde(default)]
+    allow_stop: Option<Template>,
+    #[serde(default)]
+    allow_end: Option<Template>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResumeFile {
+    command: Vec<String>,
+}
+
+/// How the agent's settings file lists its hooks.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    /// `{"hooks": {EVENT: [{"matcher": M, "hooks": [{"type": "command", ...}]}]}}`,
+    /// with allowed commands in `permissions.allow`.
+    MatcherGroups,
+    /// `{"verdict": {EVENT: [...]}}`, where events with a `matcher` are grouped
+    /// (`[{"matcher": M, "hooks": [...]}]`) and events without one are flat
+    /// (`[{"type": "command", ...}]`).
+    NamedHook,
+}
+
+/// One hook `verdict setup` installs.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct InstallHook {
+    /// The agent's event name.
+    pub event: String,
+    /// Which tools it runs for, in the agent's matcher syntax.
+    #[serde(default)]
+    pub matcher: Option<String>,
+    /// Seconds the agent waits for the hook.
+    pub timeout: u64,
+}
+
+/// Where and how `verdict setup` connects verdict to the agent.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Install {
+    pub layout: Layout,
+    /// The agent's directory for one user; `~/` is the home directory.
+    pub user_dir: String,
+    /// The agent's directory inside a repository, relative to its root.
+    pub project_dir: String,
+    /// The settings file in either directory.
+    pub settings: String,
+    /// Other settings files there that setup doesn't write but may run the hook.
+    #[serde(default)]
+    pub other_settings: Vec<String>,
+    /// Where the skill goes, relative to the directory. Unset: no skill.
+    #[serde(default)]
+    pub skill: Option<String>,
+    /// The rule that allows `verdict hook --commit`; `{bin}` is the binary.
+    /// Unset: the agent asks before each commit.
+    #[serde(default)]
+    pub permission: Option<String>,
+    pub hooks: Vec<InstallHook>,
+}
+
+/// How to read the agent's transcript.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Transcript {
+    /// Not read: no turn panel, and the last reply only from the hook input.
+    #[default]
+    None,
+    /// Claude Code's JSONL transcript ([`crate::turn`], [`crate::session`]).
+    ClaudeJsonl,
+}
+
+impl Transcript {
+    /// The agent's last reply, up to byte `to` of the transcript.
+    pub fn last_reply(self, path: &Path, to: Option<u64>) -> Option<String> {
+        match self {
+            Transcript::None => None,
+            Transcript::ClaudeJsonl => crate::session::last_reply(path, to),
+        }
+    }
+
+    /// The session's first prompt.
+    pub fn first_prompt(self, path: &Path) -> Option<String> {
+        match self {
+            Transcript::None => None,
+            Transcript::ClaudeJsonl => crate::session::first_prompt(path),
+        }
+    }
+
+    /// What the turn between bytes `from` and `to` did, for the turn panel.
+    pub fn turn(
+        self,
+        path: &Path,
+        repo: &Path,
+        from: Option<u64>,
+        to: Option<u64>,
+    ) -> Option<TurnInfo> {
+        match self {
+            Transcript::None => None,
+            Transcript::ClaudeJsonl => crate::turn::read(path, repo, from, to),
+        }
+    }
+}
+
+/// Who signs `verdict note` inside the agent.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Author {
+    /// Set in the environment of commands the agent runs.
+    pub env: String,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentFile {
+    version: u32,
+    name: String,
+    display: String,
+    #[serde(default)]
+    author: Option<Author>,
+    #[serde(default)]
+    transcript: Transcript,
+    #[serde(default)]
+    input: InputFile,
+    events: HashMap<String, Event>,
+    #[serde(default)]
+    tools: ToolsFile,
+    reply: ReplyFile,
+    #[serde(default)]
+    resume: Option<ResumeFile>,
+    install: Install,
+}
+
+/// One agent verdict can work with.
+#[derive(Debug)]
+pub struct Agent {
+    /// The pack's name, stored with each session.
+    pub name: String,
+    /// The agent's name for people: "Claude Code".
+    pub display: String,
+    pub author: Option<Author>,
+    pub transcript: Transcript,
+    input: Input,
+    events: HashMap<String, Event>,
+    edit_tools: Vec<String>,
+    shell_tools: Vec<String>,
+    context: Template,
+    block: Template,
+    allow_prompt: Option<Template>,
+    allow_pre_tool: Option<Template>,
+    allow_post_tool: Option<Template>,
+    allow_stop: Option<Template>,
+    allow_end: Option<Template>,
+    resume: Vec<String>,
+    pub install: Install,
+}
+
+/// What one hook call says, in verdict's terms.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HookInput {
+    pub event: Event,
+    pub session: String,
+    /// The session's working directory (this process's when the input has none).
+    pub cwd: PathBuf,
+    pub transcript: Option<String>,
+    /// The user's prompt, on [`Event::Prompt`].
+    pub prompt: String,
+    pub tool: Tool,
+    /// The agent's last reply, when the input carries it.
+    pub last_message: Option<String>,
+}
+
+/// Read an agent pack from its TOML text. `origin` names it in errors.
+pub fn parse(origin: &str, text: &str) -> Result<Agent, String> {
+    let f: AgentFile = toml::from_str(text).map_err(|e| format!("{origin}: {e}"))?;
+    if f.version != VERSION {
+        return Err(format!(
+            "{origin}: agent pack version {} (this verdict reads version {VERSION})",
+            f.version
+        ));
+    }
+    let i = f.input;
+    let p = |v, what| Pointers::from(v, what, origin);
+    let input = Input {
+        event: p(i.event, "event")?,
+        session: p(i.session, "session")?,
+        cwd: p(i.cwd, "cwd")?,
+        transcript: p(i.transcript, "transcript")?,
+        prompt: p(i.prompt, "prompt")?,
+        tool: p(i.tool, "tool")?,
+        file_path: p(i.file_path, "file_path")?,
+        command: p(i.command, "command")?,
+        last_message: p(i.last_message, "last_message")?,
+    };
+    if input.session.0.is_empty() {
+        return Err(format!("{origin}: input.session is missing"));
+    }
+    let resume = f.resume.map(|r| r.command).unwrap_or_default();
+    Ok(Agent {
+        name: f.name,
+        display: f.display,
+        author: f.author,
+        transcript: f.transcript,
+        input,
+        events: f.events,
+        edit_tools: f.tools.edit,
+        shell_tools: f.tools.shell,
+        context: f.reply.context,
+        block: f.reply.block,
+        allow_prompt: f.reply.allow_prompt,
+        allow_pre_tool: f.reply.allow_pre_tool,
+        allow_post_tool: f.reply.allow_post_tool,
+        allow_stop: f.reply.allow_stop,
+        allow_end: f.reply.allow_end,
+        resume,
+        install: f.install,
+    })
+}
+
+impl Agent {
+    /// What the hook input `v` says, or `None` when it names no session or is for
+    /// an event verdict doesn't handle.
+    pub fn read(&self, v: &serde_json::Value) -> Option<HookInput> {
+        let i = &self.input;
+        let session = i.session.str(v)?.to_owned();
+        let name = i.event.str(v);
+        let event = name
+            .and_then(|n| self.events.get(n))
+            .or_else(|| self.events.get("*"))
+            .copied()?;
+        let cwd = i
+            .cwd
+            .str(v)
+            .map(PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let tool = match i.tool.str(v) {
+            Some(t) if self.edit_tools.iter().any(|e| e == t) => {
+                Tool::Edit(i.file_path.str(v).map(String::from))
+            }
+            Some(t) if self.shell_tools.iter().any(|s| s == t) => {
+                Tool::Shell(i.command.str(v).unwrap_or("").to_owned())
+            }
+            _ => Tool::Other,
+        };
+        Some(HookInput {
+            event,
+            session,
+            cwd,
+            transcript: i.transcript.str(v).map(String::from),
+            prompt: i.prompt.str(v).unwrap_or("").to_owned(),
+            tool,
+            last_message: i
+                .last_message
+                .str(v)
+                .filter(|m| !m.trim().is_empty())
+                .map(String::from),
+        })
+    }
+
+    /// What to print on [`Event::Prompt`] to hand `message` to the agent.
+    pub fn context_reply(&self, message: &str) -> String {
+        self.context.render(message)
+    }
+
+    /// What to print on [`Event::Stop`] so the agent carries on with `message`.
+    pub fn block_reply(&self, message: &str) -> String {
+        self.block.render(message)
+    }
+
+    /// What to print when `event` finishes without blocking or injecting
+    /// feedback. `None` means print nothing.
+    pub fn allow_reply(&self, event: Event) -> Option<String> {
+        let tmpl = match event {
+            Event::Prompt => self.allow_prompt.as_ref(),
+            Event::PreTool => self.allow_pre_tool.as_ref(),
+            Event::PostTool => self.allow_post_tool.as_ref(),
+            Event::Stop => self.allow_stop.as_ref(),
+            Event::End => self.allow_end.as_ref(),
+        }?;
+        Some(tmpl.render(""))
+    }
+
+    /// Which [`Event`] the raw hook JSON `v` is for, even if it has no session.
+    pub fn event_of(&self, v: &serde_json::Value) -> Option<Event> {
+        self.input
+            .event
+            .str(v)
+            .and_then(|n| self.events.get(n))
+            .or_else(|| self.events.get("*"))
+            .copied()
+    }
+
+    /// The command that resumes ended session `session` with `message` as its
+    /// next prompt; `None` when the agent can't be resumed from outside.
+    pub fn resume_command(&self, session: &str, message: &str) -> Option<Vec<String>> {
+        if self.resume.is_empty() {
+            return None;
+        }
+        let vars = [("session", session), ("message", message)];
+        Some(self.resume.iter().map(|a| fill(a, &vars)).collect())
+    }
+}
+
+/// `template` with each `{name}` of `vars` replaced, in one pass, so a value that
+/// happens to contain `{name}` stays as it is.
+fn fill(template: &str, vars: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match after
+            .find('}')
+            .and_then(|close| Some((close, vars.iter().find(|(k, _)| *k == &after[..close])?)))
+        {
+            Some((close, (_, value))) => {
+                out.push_str(value);
+                rest = &after[close + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// [`fill`] on every string in `v`.
+fn fill_json(v: &serde_json::Value, vars: &[(&str, &str)]) -> serde_json::Value {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => Value::String(fill(s, vars)),
+        Value::Array(a) => Value::Array(a.iter().map(|x| fill_json(x, vars)).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| (k.clone(), fill_json(x, vars)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The agent packs built into verdict.
+pub fn builtin() -> &'static [Agent] {
+    static AGENTS: LazyLock<Vec<Agent>> = LazyLock::new(|| {
+        BUILTIN
+            .iter()
+            .map(|(name, text)| {
+                parse(&format!("built-in agent {name}"), text).expect("valid agent pack")
+            })
+            .collect()
+    });
+    &AGENTS
+}
+
+/// Every agent pack in use: the plugins' agents, then the built-in ones a plugin
+/// doesn't replace. Two plugin agents of one name: the first plugin's is used.
+pub fn all() -> &'static [Agent] {
+    static AGENTS: LazyLock<Vec<Agent>> = LazyLock::new(|| {
+        // Unit tests don't read the config dir of whoever runs them.
+        let user = if cfg!(test) {
+            crate::plugins::Plugins::default()
+        } else {
+            crate::plugins::load(&crate::plugins::dir())
+        };
+        merge(user.plugins.into_iter().flat_map(|p| p.agents).collect())
+    });
+    &AGENTS
+}
+
+/// `user` agents, then the built-in ones none of them is named after.
+fn merge(user: Vec<Agent>) -> Vec<Agent> {
+    let mut agents: Vec<Agent> = Vec::new();
+    for a in user {
+        if !agents.iter().any(|q| q.name == a.name) {
+            agents.push(a);
+        }
+    }
+    let builtin = BUILTIN
+        .iter()
+        .filter(|(name, _)| !agents.iter().any(|q| q.name == *name))
+        .map(|(name, text)| {
+            parse(&format!("built-in agent {name}"), text).expect("valid agent pack")
+        })
+        .collect::<Vec<_>>();
+    agents.extend(builtin);
+    agents
+}
+
+/// The agent named `name`.
+pub fn get(name: &str) -> Option<&'static Agent> {
+    all().iter().find(|a| a.name == name)
+}
+
+/// The names of every known agent, for error messages.
+pub fn names() -> Vec<&'static str> {
+    all().iter().map(|a| a.name.as_str()).collect()
+}
+
+/// The agent verdict talks to when nothing names one.
+pub fn default() -> &'static Agent {
+    get(DEFAULT).expect("the default agent is built in")
+}
+
+/// The agent a session was recorded with; sessions from before agents were
+/// recorded, or from an agent this build doesn't know, get the default.
+pub fn for_session(name: Option<&str>) -> &'static Agent {
+    name.and_then(get).unwrap_or_else(default)
+}
+
+/// The author of notes written from inside an agent, by its environment.
+pub fn author_here() -> Option<&'static str> {
+    all()
+        .iter()
+        .filter_map(|a| a.author.as_ref())
+        .find(|a| std::env::var_os(&a.env).is_some())
+        .map(|a| a.name.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn claude() -> &'static Agent {
+        get("claude").unwrap()
+    }
+
+    #[test]
+    fn builtin_packs_parse() {
+        assert!(!builtin().is_empty());
+        assert_eq!(default().name, "claude");
+        assert_eq!(for_session(None).name, "claude");
+        assert_eq!(for_session(Some("gone")).name, "claude");
+    }
+
+    #[test]
+    fn reads_claude_code_hook_input() {
+        let a = claude();
+        let h = a
+            .read(&json!({
+                "hook_event_name": "PreToolUse",
+                "session_id": "s1",
+                "cwd": "/repo",
+                "transcript_path": "/t.jsonl",
+                "tool_name": "NotebookEdit",
+                "tool_input": { "notebook_path": "/repo/a.ipynb" }
+            }))
+            .unwrap();
+        assert_eq!(h.event, Event::PreTool);
+        assert_eq!(h.session, "s1");
+        assert_eq!(h.cwd, PathBuf::from("/repo"));
+        assert_eq!(h.transcript.as_deref(), Some("/t.jsonl"));
+        assert_eq!(h.tool, Tool::Edit(Some("/repo/a.ipynb".into())));
+
+        let h = a
+            .read(&json!({
+                "hook_event_name": "PostToolUse", "session_id": "s1",
+                "tool_name": "Bash", "tool_input": {}
+            }))
+            .unwrap();
+        assert_eq!(h.tool, Tool::Shell(String::new()));
+
+        let h = a
+            .read(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "hi" }))
+            .unwrap();
+        assert_eq!((h.event, h.prompt.as_str()), (Event::Prompt, "hi"));
+        assert_eq!(h.tool, Tool::Other);
+    }
+
+    #[test]
+    fn unknown_or_missing_events_review_like_claude_code_always_did() {
+        let a = claude();
+        let h = a
+            .read(&json!({ "session_id": "s", "last_assistant_message": "done" }))
+            .unwrap();
+        assert_eq!(h.event, Event::Stop);
+        assert_eq!(h.last_message.as_deref(), Some("done"));
+        let h = a
+            .read(&json!({ "hook_event_name": "Notification", "session_id": "s", "last_assistant_message": " " }))
+            .unwrap();
+        assert_eq!(h.event, Event::Stop);
+        assert_eq!(h.last_message, None);
+        // No session: nothing to do.
+        assert_eq!(a.read(&json!({ "hook_event_name": "Stop" })), None);
+    }
+
+    #[test]
+    fn replies_and_resumes_like_claude_code_expects() {
+        let a = claude();
+        assert_eq!(
+            a.block_reply("fix \"it\"\n{session}"),
+            r#"{"decision":"block","reason":"fix \"it\"\n{session}"}"#
+        );
+        assert_eq!(a.context_reply("queued {x}"), "queued {x}");
+        assert_eq!(
+            a.resume_command("abc", "msg {session}").unwrap(),
+            ["claude", "--resume", "abc", "msg {session}"]
+        );
+    }
+
+    #[test]
+    fn fills_only_known_names_in_one_pass() {
+        let vars = [("a", "{b}"), ("b", "B")];
+        assert_eq!(fill("x{a}y{b}{c}{", &vars), "x{b}yB{c}{");
+    }
+
+    #[test]
+    fn reads_antigravity_hook_input_and_replies() {
+        let a = get("antigravity").unwrap();
+        let h = a
+            .read(&json!({
+                "hookEventName": "PreToolUse",
+                "conversationId": "c1",
+                "workspacePaths": ["/ws"],
+                "transcriptPath": "/t.jsonl",
+                "toolCall": { "name": "edit_file", "args": { "Path": "/ws/a.rs" } }
+            }))
+            .unwrap();
+        assert_eq!(h.event, Event::PreTool);
+        assert_eq!(h.session, "c1");
+        assert_eq!(h.cwd, PathBuf::from("/ws"));
+        assert_eq!(h.tool, Tool::Edit(Some("/ws/a.rs".into())));
+
+        let h = a
+            .read(&json!({
+                "hookEventName": "PreToolUse",
+                "conversationId": "c1",
+                "cwd": "/ws",
+                "toolCall": { "name": "run_command", "args": { "CommandLine": "cargo test" } }
+            }))
+            .unwrap();
+        assert_eq!(h.tool, Tool::Shell("cargo test".into()));
+
+        assert_eq!(
+            a.allow_reply(Event::PreTool).as_deref(),
+            Some(r#"{"decision":"allow"}"#)
+        );
+        assert_eq!(a.allow_reply(Event::PostTool).as_deref(), Some("{}"));
+        assert_eq!(a.allow_reply(Event::Stop).as_deref(), Some("{}"));
+        assert_eq!(
+            a.block_reply("fix it"),
+            r#"{"decision":"continue","reason":"fix it"}"#
+        );
+        assert_eq!(
+            a.context_reply("feedback"),
+            r#"{"injectSteps":[{"systemMessage":{"systemMessage":"feedback"}}]}"#
+        );
+        assert_eq!(a.resume_command("c1", "msg"), None);
+    }
+
+    /// The parts of a `tests/agents/` file this check reads.
+    #[derive(Deserialize)]
+    struct CaseFile {
+        agent: String,
+        #[serde(default)]
+        input: Vec<InputCase>,
+        #[serde(default)]
+        reply: Vec<ReplyCase>,
+        #[serde(default)]
+        resume: Vec<toml::Value>,
+    }
+
+    #[derive(Deserialize)]
+    struct InputCase {
+        json: String,
+        #[serde(default)]
+        want: HashMap<String, String>,
+    }
+
+    #[derive(Deserialize)]
+    struct ReplyCase {
+        kind: String,
+        #[serde(default)]
+        event: String,
+    }
+
+    /// Every built-in agent pack has its cases in `tests/agents/`, and they cover
+    /// each event, tool and reply the pack has.
+    #[test]
+    fn agent_case_files() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/agents");
+        let mut problems = Vec::new();
+        for a in builtin() {
+            let shown = format!("{}.toml", a.name);
+            let Ok(text) = std::fs::read_to_string(dir.join(&shown)) else {
+                problems.push(format!("agent `{}` has no tests/agents/{shown}", a.name));
+                continue;
+            };
+            let set: CaseFile = toml::from_str(&text).unwrap_or_else(|e| panic!("{shown}: {e}"));
+            if set.agent != a.name {
+                problems.push(format!("{shown} holds the cases of agent `{}`", set.agent));
+            }
+            let event_name = |e: Event| {
+                serde_json::to_value(e)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let mut events: Vec<Event> = a.events.values().copied().collect();
+            events.dedup();
+            for e in events {
+                let e = event_name(e);
+                if !set.input.iter().any(|c| c.want.get("event") == Some(&e)) {
+                    problems.push(format!("{shown} has no [[input]] with event = \"{e}\""));
+                }
+            }
+            let tools: Vec<String> = set
+                .input
+                .iter()
+                .filter_map(|c| {
+                    let v: serde_json::Value =
+                        serde_json::from_str(&c.json).unwrap_or_else(|e| panic!("{shown}: {e}"));
+                    a.input.tool.str(&v).map(String::from)
+                })
+                .collect();
+            for t in a.edit_tools.iter().chain(&a.shell_tools) {
+                if !tools.contains(t) {
+                    problems.push(format!("{shown} has no [[input]] for tool `{t}`"));
+                }
+            }
+            for kind in ["block", "context"] {
+                if !set.reply.iter().any(|r| r.kind == kind) {
+                    problems.push(format!("{shown} has no [[reply]] with kind = \"{kind}\""));
+                }
+            }
+            for e in [
+                Event::Prompt,
+                Event::PreTool,
+                Event::PostTool,
+                Event::Stop,
+                Event::End,
+            ] {
+                let name = event_name(e);
+                if a.allow_reply(e).is_some()
+                    && !set
+                        .reply
+                        .iter()
+                        .any(|r| r.kind == "allow" && r.event == name)
+                {
+                    problems.push(format!(
+                        "{shown} has no [[reply]] for kind = \"allow\", event = \"{name}\""
+                    ));
+                }
+            }
+            if set.resume.is_empty() {
+                problems.push(format!("{shown} has no [[resume]]"));
+            }
+        }
+        assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+    }
+
+    #[test]
+    fn plugin_agents_come_first_and_replace_built_in_ones() {
+        let mine = parse(
+            "t",
+            &include_str!("claude.toml").replace("Claude Code", "Mine"),
+        )
+        .unwrap();
+        let extra = parse(
+            "t",
+            &include_str!("claude.toml").replace("name = \"claude\"", "name = \"extra\""),
+        )
+        .unwrap();
+        let all = merge(vec![mine, extra]);
+        let names: Vec<_> = all
+            .iter()
+            .map(|a| (a.name.as_str(), a.display.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("claude", "Mine"),
+                ("extra", "Claude Code"),
+                ("antigravity", "Antigravity")
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_bad_packs() {
+        let ok = include_str!("claude.toml");
+        assert!(parse("t", ok).is_ok());
+        let e = parse("t", &ok.replace("version = 1", "version = 9")).unwrap_err();
+        assert!(e.contains("version 9"), "{e}");
+        let e = parse(
+            "t",
+            &ok.replace("session = \"/session_id\"", "session = \"session_id\""),
+        )
+        .unwrap_err();
+        assert!(e.contains("JSON pointer"), "{e}");
+        let e = parse(
+            "t",
+            &ok.replace("PreToolUse = \"pre_tool\"", "PreToolUse = \"nope\""),
+        )
+        .unwrap_err();
+        assert!(e.contains("nope"), "{e}");
+    }
+}
