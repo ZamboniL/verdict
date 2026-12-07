@@ -81,13 +81,13 @@ How hunks are drawn when a review opens.
 
 ### `tmux`
 
-Where a review opened by the Claude Code hook shows the terminal interface when
-Claude Code runs inside tmux.
+Where a review opened by an agent's hook shows the terminal interface when the
+agent runs inside tmux.
 
 | Value | Where |
 |---|---|
-| `"popup"` (default) | a popup over Claude Code's pane (tmux 3.2 or newer) |
-| `"split"` | a new pane next to Claude Code's |
+| `"popup"` (default) | a popup over the agent's pane (tmux 3.2 or newer) |
+| `"split"` | a new pane next to the agent's |
 | `"window"` | a new tmux window |
 
 See [Use the terminal interface from the

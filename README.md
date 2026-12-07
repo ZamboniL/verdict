@@ -20,7 +20,7 @@ Download the archive for your system from the
 `verdict` on your `PATH`. To build it from source instead, see
 [Install](https://verdict-two-peach.vercel.app/docs/install/#build-from-source).
 Run `verdict update` later to check for and install new releases. When a new
-version changes the Claude Code setup, verdict offers to update it the next time
+version changes the agent setup, verdict offers to update it the next time
 you open a review.
 
 Then set it up:
@@ -31,7 +31,7 @@ verdict setup
 
 It asks a few questions about how you like to review (the interface, layout,
 theme, checks and a few more), saves the answers in your config, and connects
-verdict to Claude Code.
+verdict to your coding agent: Claude Code, Codex or Antigravity.
 
 Or run `verdict` in any git repository with uncommitted changes to review them by
 hand.

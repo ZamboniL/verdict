@@ -317,7 +317,7 @@ src/limiter.rs:15 [reject]: No debug output
 With nothing to show, it prints `verdict: no notes from the agent` or
 `verdict: the reviewer has nothing unsubmitted`.
 
-## Claude Code
+## Coding agents
 
 ### `verdict setup`
 
@@ -328,7 +328,7 @@ verdict setup --remove [--agent AGENT] [--project]
 ```
 
 Asks for your preferences one question at a time and writes them to
-`config.toml`, then asks whether to connect verdict to Claude Code. Each question
+`config.toml`, then asks which coding agents to connect verdict to. Each question
 shows what your config says now in brackets, and Enter keeps it. A choice takes
 its number or its value. The questions, in order, set these keys:
 
@@ -347,16 +347,25 @@ its number or its value. The questions, in order, set these keys:
 It skips the two terminal questions when you pick `gui`, and the tmux question
 when you're not inside tmux. For `terminal` and `checks`, `none` clears the value.
 
-The last question is where to add the hooks: `user` for every project, `project`
-for this repository only (it's offered inside a git repository), or `no`. verdict
-then adds its `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop` and
-`SessionEnd` hooks to
-`~/.claude/settings.json` (or the repository's `.claude/settings.json`), allows
+The last two questions are about your agents. The first asks which ones you use,
+from the built-in [agent packs](agent-packs.md) (`claude`, `antigravity`, `codex`)
+and any from your [plugins](plugins.md). Pick one or more by number or name,
+separated by commas or spaces (`1,3` or `claude codex`). The default is every
+agent whose folder (`~/.claude`, `~/.gemini/config`, `~/.codex`) exists, or
+`claude` when none does. The second asks where to add their hooks: `user` for
+every project, `project` for this repository only (it's offered inside a git
+repository), or `no`.
+
+For each agent you picked, verdict then adds its hooks to the agent's settings
+file and installs the verdict skill where the agent reads skills. If one of them
+fails, setup still sets up the others, and exits with status 1. For Claude Code, that's
+`~/.claude/settings.json` (or the repository's `.claude/settings.json`) and
+`~/.claude/skills/verdict/SKILL.md`, and setup also allows
 `verdict hook --commit` there (see
-[Committing from a review](claude-code.md#committing-from-a-review)), and
-installs the verdict skill in `~/.claude/skills/verdict/SKILL.md` (or the
-repository's `.claude/skills/`). Your other settings are kept, and the old file is
-saved as `settings.json.bak-verdict`. See [Set up Claude Code](claude-code.md).
+[Committing from a review](claude-code.md#committing-from-a-review)). Your other
+settings are kept, and the old file is saved with `.bak-verdict` added to its
+name. See [Set up Claude Code](claude-code.md) and, for the other agents,
+[The built-in packs](agent-packs.md#the-built-in-packs).
 
 `--agent AGENT`
 : Which [agent pack](agent-packs.md) to connect (default: `claude`; built-in: `claude`,
@@ -400,15 +409,24 @@ Which interface should reviews open in?
 ...
 Wrote /home/you/.config/verdict/config.toml.
 
-Connect verdict to Claude Code, so a review opens when the agent finishes a turn?
-  1) user     for every project (~/.claude/settings.json)
-  2) project  for this repository only (.claude/settings.json)
+Which coding agents do you use? Pick one or more, like 1,3.
+  1) claude   Claude Code
+  2) antigravity Antigravity
+  3) codex    Codex
+> [claude, codex]
+
+Connect verdict to Claude Code and Codex, so a review opens when the agent finishes a turn?
+  1) user     for every project (~/.claude/settings.json, ~/.codex/hooks.json)
+  2) project  for this repository only (.claude/settings.json, .codex/hooks.json)
   3) no       not now
 > [user]
 
 verdict: added verdict's hooks to /home/you/.claude/settings.json
 verdict: allowed `Bash(verdict hook --commit *)`, so the agent can commit when a review asks it to (it commits only after a review asks, and only the session's files)
 verdict: installed the verdict skill in /home/you/.claude/skills/verdict/SKILL.md
+
+verdict: added verdict's hooks to /home/you/.codex/hooks.json
+verdict: installed the verdict skill in /home/you/.agents/skills/verdict/SKILL.md
 ```
 
 **Notes**

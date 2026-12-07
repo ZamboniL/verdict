@@ -6,8 +6,8 @@ slug: docs/agent-notes
 An agent can explain its change while it works, by leaving notes on its own hunks
 with `verdict note`. A note sits over the hunk it's about (inside a collapsible
 context strip in the window), alongside verdict's risk flags and any earlier
-feedback. The [verdict skill](claude-code.md#the-skill) teaches Claude Code to do
-this.
+feedback. The [verdict skill](claude-code.md#the-skill), which `verdict setup`
+installs for the agent it connects, teaches the agent to do this.
 
 ![Agent notes over their hunks](images/agent-notes.png)
 

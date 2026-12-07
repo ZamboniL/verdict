@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `verdict setup` and `verdict skill`: ask for the reviewer's preferences, wire
-//! verdict into Claude Code, and teach the agent to explain its changes.
+//! verdict into the user's coding agent, and teach the agent to explain its changes.
 
 use crate::agents::{self, Agent, InstallHook, Layout};
 use clap::{Args, Subcommand};
@@ -11,16 +11,18 @@ use std::process::ExitCode;
 /// Options for `verdict setup`.
 #[derive(Args, Debug)]
 #[command(
-    about = "Choose your preferences and connect verdict to Claude Code",
+    about = "Choose your preferences and connect verdict to your coding agent",
     long_about = "\
-Choose your preferences and connect verdict to Claude Code.
+Choose your preferences and connect verdict to your coding agent.
 
 In a terminal, asks for your preferences one question at a time (interface,
 layout, syntax theme, file order, checks, rules file, commit-when-approved)
 and writes them to config.toml, keeping other settings and comments intact.
-Then asks whether to add verdict's Claude Code hooks and skill. Adding the hooks
-also allows `verdict hook --commit` in the settings file, so the agent can commit
-without a prompt when a review asks it to; it commits only after a review asks.
+Then asks which agents you use (any of claude, antigravity, codex, or ones from
+plugins) and whether to add their hooks and verdict's skill. For an agent with a permission
+list, such as Claude Code, adding the hooks also allows `verdict hook --commit`,
+so the agent can commit without a prompt when a review asks it to; it commits
+only after a review asks.
 
 --project, --no-skill, --remove, or running without a terminal implies --hooks.
 
@@ -123,8 +125,9 @@ verdict note --summary "Proportional refill, plus tracing for the next step."
 - **Commit**: the reviewer wants the work committed. When the message gives a
   `verdict hook --commit` command, commit with that command and nothing else: it
   commits the files this session changed, so don't change them first. Run it
-  as a Bash call of its own, never chained with `cd`, `&&`, `;` or other commands,
-  so the permission rule that allows it applies. When it
+  as a shell command of its own, never chained with `cd`, `&&`, `;` or other
+  commands: a rule that lets you run it without asking, or verdict running it for
+  you when your sandbox can't write to `.git`, only applies to it alone. When it
   says not to commit yet, address everything else; the next review asks again.
   Otherwise commit once everything else in the review is addressed.
 
@@ -141,7 +144,7 @@ fn home() -> Option<PathBuf> {
 
 /// The agent's directory (`~/.claude` for Claude Code) in the home directory, or
 /// in the repo with `project`.
-fn agent_dir(agent: &Agent, project: bool) -> Result<PathBuf, String> {
+pub(super) fn agent_dir(agent: &Agent, project: bool) -> Result<PathBuf, String> {
     let i = &agent.install;
     if project {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
