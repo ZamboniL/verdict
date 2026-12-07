@@ -1,0 +1,74 @@
+# Google Antigravity (App, CLI, IDE): how verdict talks to it.
+# The format is described in mod.rs.
+version = 1
+name = "antigravity"
+display = "Antigravity"
+transcript = "none"
+
+# Antigravity sends camelCase JSON (protojson) on stdin.
+[input]
+event = "/hookEventName"
+session = "/conversationId"
+cwd = ["/cwd", "/workspacePaths/0"]
+transcript = "/transcriptPath"
+prompt = "/lastUserInput"
+tool = "/toolCall/name"
+file_path = [
+  "/toolCall/args/Path",
+  "/toolCall/args/TargetFile",
+  "/toolCall/args/AbsolutePath",
+]
+command = "/toolCall/args/CommandLine"
+
+# Antigravity's event name -> what verdict does.
+[events]
+PreInvocation = "prompt"
+PreToolUse = "pre_tool"
+PostToolUse = "post_tool"
+Stop = "stop"
+
+# File-editing and shell tools across Antigravity surfaces.
+[tools]
+edit = [
+  "edit_file",
+  "write_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "write_to_file",
+]
+shell = ["run_command"]
+
+# Antigravity expects JSON on stdout for every hook. `PreToolUse` treats `{}` as
+# a deny, so it must explicitly return `{"decision":"allow"}`.
+[reply]
+context = { injectSteps = [{ systemMessage = { systemMessage = "{message}" } }] }
+block = { decision = "continue", reason = "{message}" }
+allow_prompt = {}
+allow_pre_tool = { decision = "allow" }
+allow_post_tool = {}
+allow_stop = {}
+
+[install]
+layout = "named_hook"
+user_dir = "~/.gemini/config"
+project_dir = ".agents"
+settings = "hooks.json"
+skill = "skills/verdict/SKILL.md"
+
+[[install.hooks]]
+event = "PreInvocation"
+timeout = 30
+
+[[install.hooks]]
+event = "PreToolUse"
+matcher = "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|run_command"
+timeout = 30
+
+[[install.hooks]]
+event = "PostToolUse"
+matcher = "run_command"
+timeout = 30
+
+[[install.hooks]]
+event = "Stop"
+timeout = 86400

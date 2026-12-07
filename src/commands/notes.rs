@@ -92,11 +92,7 @@ fn repo_here() -> Result<(PathBuf, PathBuf), String> {
 }
 
 fn default_author() -> String {
-    if std::env::var_os("CLAUDECODE").is_some() {
-        "Claude".into()
-    } else {
-        String::new()
-    }
+    crate::agents::author_here().unwrap_or_default().to_owned()
 }
 
 fn fail(e: impl std::fmt::Display) -> ExitCode {

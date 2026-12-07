@@ -125,6 +125,17 @@ pub fn plugins() -> ExitCode {
                 if builtin { "  [replaces built-in]" } else { "" }
             );
         }
+        for agent in &p.agents {
+            let builtin = crate::agents::builtin()
+                .iter()
+                .any(|b| b.name == agent.name);
+            println!(
+                "  agent {} ({}){}",
+                agent.name,
+                agent.display,
+                if builtin { "  [replaces built-in]" } else { "" }
+            );
+        }
     }
     if !loaded.warnings.is_empty() {
         println!("\nWarnings:");

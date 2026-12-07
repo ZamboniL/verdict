@@ -2,7 +2,7 @@
 //! Global per-session state for `verdict hook` and `verdict session`.
 //!
 //! Hook reviews are completely separate from manual `verdict` and `.git/verdict/base.json`.
-//! Each Claude Code session has its own directory under `<config_dir>/sessions/<id>/`:
+//! Each agent session has its own directory under `<config_dir>/sessions/<id>/`:
 //!
 //! - `state.json`: metadata, known repos, and the pre-edit baseline of every file the
 //!   agent has changed and the reviewer hasn't approved yet;
@@ -15,6 +15,7 @@
 //! and around `Bash` commands (on `PreToolUse`/`PostToolUse`), commits, amends, staging,
 //! and edits in repositories other than the starting `cwd` are all tracked reliably.
 
+use crate::agents::{self, Agent};
 use crate::diff::{self, Decision, FileDiff, Versions};
 use crate::followup::Asked;
 use crate::git::{self, Mode, Rev, Status};
@@ -56,10 +57,14 @@ pub struct PreBashRepo {
     pub dirty: BTreeMap<String, FileBaseline>,
 }
 
-/// Persistent state for one Claude Code session.
+/// Persistent state for one agent session.
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
 pub struct SessionState {
     pub id: String,
+    /// The agent pack the session's hooks came from ([`crate::agents`]). Unset in
+    /// sessions recorded before verdict knew more than one agent: Claude Code's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,7 +123,7 @@ impl SessionState {
         if let Some(p) = self
             .transcript
             .as_deref()
-            .and_then(|t| session::first_prompt(Path::new(t)))
+            .and_then(|t| self.agent().transcript.first_prompt(Path::new(t)))
         {
             return p;
         }
@@ -145,9 +150,26 @@ impl SessionState {
         }
     }
 
+    /// The agent this session belongs to.
+    pub fn agent(&self) -> &'static Agent {
+        agents::for_session(self.agent.as_deref())
+    }
+
     /// The agent's last reply in the turn that made the changes.
     pub fn last_reply(&self) -> Option<String> {
-        session::last_reply(Path::new(self.transcript.as_deref()?), self.turn_to)
+        self.agent()
+            .transcript
+            .last_reply(Path::new(self.transcript.as_deref()?), self.turn_to)
+    }
+
+    /// What the turn that made the changes did, read from the transcript.
+    pub fn turn(&self, repo: &Path) -> Option<crate::turn::TurnInfo> {
+        self.agent().transcript.turn(
+            Path::new(self.transcript.as_deref()?),
+            repo,
+            self.turn_from,
+            self.turn_to,
+        )
     }
 
     fn note_repo(&mut self, dir: &Path) {
@@ -341,9 +363,11 @@ fn prune_old_sessions() {
 
 // ---------------------------------------------------------------- hook events
 
-/// `UserPromptSubmit`: open a turn (unless already open) and return any queued feedback.
+/// A prompt (`UserPromptSubmit`): open a turn (unless already open) and return any
+/// queued feedback. `agent` names the agent pack the hook came from.
 pub fn prompt_submit(
     id: &str,
+    agent: &str,
     cwd: &Path,
     transcript: Option<&str>,
     prompt: &str,
@@ -354,6 +378,7 @@ pub fn prompt_submit(
         id: id.to_owned(),
         ..Default::default()
     });
+    state.agent = Some(agent.to_owned());
     if state.summary.is_none() {
         let one: String = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
         if !one.is_empty() && !turn::is_review_text(&one) {
@@ -1025,21 +1050,22 @@ pub fn deliver(state: &SessionState, feedback: &str, terminal: &[String]) -> Str
             .filter(|p| p.is_dir())
             .unwrap_or_else(|| PathBuf::from("."));
         let msg = bound(id, feedback, ARG_MAX);
-        if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-            let status = std::process::Command::new("claude")
-                .args(["--resume", id, &msg])
-                .current_dir(&dir)
-                .status();
-            if status.is_ok() {
-                return format!("resumed session {label}");
-            }
-        } else if !terminal.is_empty() {
-            let mut cmd = std::process::Command::new(&terminal[0]);
-            cmd.args(&terminal[1..])
-                .args(["claude", "--resume", id, &msg])
-                .current_dir(&dir);
-            if cmd.spawn().is_ok() {
-                return format!("resumed session {label} in a new terminal");
+        let resume = state.agent().resume_command(id, &msg);
+        if let Some(argv) = resume.as_deref().filter(|a| !a.is_empty()) {
+            if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+                let status = std::process::Command::new(&argv[0])
+                    .args(&argv[1..])
+                    .current_dir(&dir)
+                    .status();
+                if status.is_ok() {
+                    return format!("resumed session {label}");
+                }
+            } else if !terminal.is_empty() {
+                let mut cmd = std::process::Command::new(&terminal[0]);
+                cmd.args(&terminal[1..]).args(argv).current_dir(&dir);
+                if cmd.spawn().is_ok() {
+                    return format!("resumed session {label} in a new terminal");
+                }
             }
         }
     }

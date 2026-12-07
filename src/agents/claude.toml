@@ -1,0 +1,81 @@
+# Claude Code: how verdict talks to it. The format is described in mod.rs.
+version = 1
+name = "claude"
+display = "Claude Code"
+# Inside Claude Code, `verdict note` signs notes as "Claude".
+author = { env = "CLAUDECODE", name = "Claude" }
+# What Claude Code's transcripts look like, for the turn panel and last reply.
+transcript = "claude-jsonl"
+
+# Where each value is in a hook's JSON input (JSON pointers; the first one that
+# is there wins).
+[input]
+event = "/hook_event_name"
+session = "/session_id"
+cwd = "/cwd"
+transcript = "/transcript_path"
+prompt = "/prompt"
+tool = "/tool_name"
+file_path = ["/tool_input/file_path", "/tool_input/notebook_path"]
+command = "/tool_input/command"
+last_message = "/last_assistant_message"
+
+# Claude Code's event name -> what verdict does. "*" is any other event.
+[events]
+UserPromptSubmit = "prompt"
+PreToolUse = "pre_tool"
+PostToolUse = "post_tool"
+Stop = "stop"
+SessionEnd = "end"
+"*" = "stop"
+
+# Tools by what they do to files: `edit` names the file it writes, `shell` may
+# change anything in the repositories the session works in.
+[tools]
+edit = ["Edit", "Write", "MultiEdit", "NotebookEdit"]
+shell = ["Bash"]
+
+# What verdict prints back. `{message}` is the feedback.
+[reply]
+# On `prompt`, when feedback from `verdict session` is waiting.
+context = "{message}"
+# On `stop`, to keep the agent going with the review as its instructions.
+block = { decision = "block", reason = "{message}" }
+
+# Resume an ended session with the feedback as its next prompt.
+[resume]
+command = ["claude", "--resume", "{session}", "{message}"]
+
+[install]
+layout = "matcher_groups"
+user_dir = "~/.claude"
+project_dir = ".claude"
+settings = "settings.json"
+# Settings files setup never writes, that may run verdict's hook too.
+other_settings = ["settings.local.json"]
+skill = "skills/verdict/SKILL.md"
+# Lets the agent run `verdict hook --commit` without a prompt. `{bin}` is the
+# verdict binary the hooks run.
+permission = "Bash({bin} hook --commit *)"
+
+[[install.hooks]]
+event = "UserPromptSubmit"
+timeout = 30
+
+[[install.hooks]]
+event = "PreToolUse"
+matcher = "Edit|Write|MultiEdit|NotebookEdit|Bash"
+timeout = 30
+
+[[install.hooks]]
+event = "PostToolUse"
+matcher = "Bash"
+timeout = 30
+
+[[install.hooks]]
+event = "Stop"
+timeout = 86400
+
+[[install.hooks]]
+event = "SessionEnd"
+timeout = 30

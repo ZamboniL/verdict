@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `verdict hook`: the Claude Code hook entry point.
+//! `verdict hook`: the agent hook entry point. What the agent sends and expects
+//! back comes from its pack ([`crate::agents`]); this file only says what each
+//! event does.
 
+use crate::agents::{self, Agent, Event, HookInput, Tool};
 use crate::ui::{self, Choice};
-use crate::{config, git, hook_session, review, session, turn};
+use crate::{config, git, hook_session, review};
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// `verdict hook` options. Claude Code runs the bare command as a hook; the agent
+/// `verdict hook` options. The agent runs the bare command as a hook; the agent
 /// runs `verdict hook --commit` when a review asks it to commit.
 #[derive(clap::Args, Debug, Default)]
 pub struct HookArgs {
+    /// Agent pack to speak (default: claude; e.g. claude, antigravity)
+    #[arg(long, value_name = "AGENT", conflicts_with = "commit")]
+    pub agent: Option<String>,
     /// Commit the files SESSION changed, once a review of it asked for a commit
     #[arg(long, requires_all = ["session", "message"])]
     pub commit: bool,
-    /// The Claude Code session whose review asked for the commit
+    /// The session whose review asked for the commit
     #[arg(long, value_name = "SESSION", requires = "commit")]
     pub session: Option<String>,
     /// The commit message
@@ -23,111 +29,120 @@ pub struct HookArgs {
     pub message: Option<String>,
 }
 
-/// Claude Code hook entry point, for five events:
+/// Agent hook entry point. The agent's pack maps its events to these:
 ///
-/// - `UserPromptSubmit`: open a turn for this session (unless one is already open).
+/// - [`Event::Prompt`]: open a turn for this session (unless one is already open).
 ///   Prints nothing unless feedback from a `verdict --session` review is waiting.
-/// - `PreToolUse`:
-///   - `Edit|Write|MultiEdit|NotebookEdit`: snapshot the file's pre-edit bytes before
-///     the agent writes to it, regardless of which repository (if any) it lives in.
-///   - `Bash`: snapshot `HEAD` and dirty files of repositories known to this session.
-/// - `PostToolUse`:
-///   - `Bash`: diff known repositories against the pre-Bash snapshot so shell-driven
-///     edits (`cargo fmt`, codegen, `sed -i`, ...) are captured too.
-/// - `Stop`: review only the files this session changed during the turn. Exit 0 with
-///   no output lets the agent stop; printing `{"decision":"block","reason":...}` makes
-///   it continue with `reason` as instructions.
-/// - `SessionEnd`: mark the session as ended, so `verdict --session` resumes it.
+/// - [`Event::PreTool`]:
+///   - an edit tool: snapshot the file's pre-edit bytes before the agent writes to
+///     it, regardless of which repository (if any) it lives in.
+///   - a shell tool: snapshot `HEAD` and dirty files of repositories known to this
+///     session.
+/// - [`Event::PostTool`]:
+///   - a shell tool: diff known repositories against the pre-shell snapshot so
+///     shell-driven edits (`cargo fmt`, codegen, `sed -i`, ...) are captured too.
+/// - [`Event::Stop`]: review only the files this session changed during the turn.
+///   Exit 0 with no output lets the agent stop; printing the pack's block reply
+///   makes it continue with the feedback as instructions.
+/// - [`Event::End`]: mark the session as ended, so `verdict --session` resumes it.
 ///
 /// Hook reviews are completely separate from manual `verdict` and `.git/verdict/base.json`.
 /// Any failure on our side must never wedge the agent, so every error path exits 0 silently.
-pub fn run(flag: Option<Choice>) -> ExitCode {
+pub fn run(agent_name: Option<&str>, flag: Option<Choice>) -> ExitCode {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
+    let agent = agent_name
+        .and_then(agents::get)
+        .unwrap_or_else(agents::default);
+    let v: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
     if std::env::var_os("VERDICT_DISABLE").is_some() {
+        if let Some(reply) = agent.event_of(&v).and_then(|e| agent.allow_reply(e)) {
+            println!("{reply}");
+        }
         return ExitCode::SUCCESS;
     }
-    let v: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
-    let Some(h) = Hook::from_json(&v) else {
+    let Some(input) = agent.read(&v) else {
+        if let Some(reply) = agent.event_of(&v).and_then(|e| agent.allow_reply(e)) {
+            println!("{reply}");
+        }
         return ExitCode::SUCCESS;
     };
-    match v["hook_event_name"].as_str() {
-        Some("UserPromptSubmit") => h.prompt_submit(v["prompt"].as_str().unwrap_or("")),
-        Some("PreToolUse") => h.pre_tool_use(&v),
-        Some("PostToolUse") => h.post_tool_use(&v),
-        Some("SessionEnd") => hook_session::session_end(h.session),
-        _ => h.stop(&v, flag),
+    let h = Hook { agent, input };
+    match h.input.event {
+        Event::Prompt => h.prompt_submit(),
+        Event::PreTool => {
+            h.pre_tool_use();
+            h.allow(Event::PreTool);
+        }
+        Event::PostTool => {
+            h.post_tool_use();
+            h.allow(Event::PostTool);
+        }
+        Event::End => {
+            hook_session::session_end(&h.input.session);
+            h.allow(Event::End);
+        }
+        Event::Stop => h.stop(flag),
     }
     ExitCode::SUCCESS
 }
 
-/// What every event says: the session, its working directory, and its transcript.
-struct Hook<'a> {
-    cwd: PathBuf,
-    session: &'a str,
-    transcript: Option<&'a str>,
+/// One hook call: the agent it came from and what it says.
+struct Hook {
+    agent: &'static Agent,
+    input: HookInput,
 }
 
-impl<'a> Hook<'a> {
-    fn from_json(v: &'a serde_json::Value) -> Option<Hook<'a>> {
-        let cwd = v["cwd"]
-            .as_str()
-            .map(PathBuf::from)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        Some(Hook {
-            cwd,
-            session: v["session_id"].as_str()?,
-            transcript: v["transcript_path"].as_str(),
-        })
+impl Hook {
+    fn allow(&self, event: Event) {
+        if let Some(reply) = self.agent.allow_reply(event) {
+            println!("{reply}");
+        }
     }
 
     fn transcript_path(&self) -> Option<&Path> {
-        self.transcript.map(Path::new)
+        self.input.transcript.as_deref().map(Path::new)
     }
 
-    fn prompt_submit(&self, prompt: &str) {
-        if let Some(feedback) =
-            hook_session::prompt_submit(self.session, &self.cwd, self.transcript, prompt)
-        {
-            println!("{feedback}");
+    fn prompt_submit(&self) {
+        let i = &self.input;
+        if let Some(feedback) = hook_session::prompt_submit(
+            &i.session,
+            &self.agent.name,
+            &i.cwd,
+            i.transcript.as_deref(),
+            &i.prompt,
+        ) {
+            println!("{}", self.agent.context_reply(&feedback));
+        } else {
+            self.allow(Event::Prompt);
         }
     }
 
-    fn pre_tool_use(&self, v: &serde_json::Value) {
-        let Some(tool) = v["tool_name"].as_str() else {
-            return;
-        };
-        match tool {
-            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
-                let path = v["tool_input"]["file_path"]
-                    .as_str()
-                    .or_else(|| v["tool_input"]["notebook_path"].as_str());
-                if let Some(p) = path {
-                    hook_session::pre_edit(self.session, &self.cwd, p);
-                }
-            }
-            "Bash" => {
-                let command = v["tool_input"]["command"].as_str().unwrap_or("");
-                hook_session::pre_bash(self.session, &self.cwd, command);
-            }
-            _ => {}
+    fn pre_tool_use(&self) {
+        let i = &self.input;
+        match &i.tool {
+            Tool::Edit(Some(p)) => hook_session::pre_edit(&i.session, &i.cwd, p),
+            Tool::Shell(command) => hook_session::pre_bash(&i.session, &i.cwd, command),
+            Tool::Edit(None) | Tool::Other => {}
         }
     }
 
-    fn post_tool_use(&self, v: &serde_json::Value) {
-        if v["tool_name"].as_str() == Some("Bash") {
-            hook_session::post_bash(self.session);
+    fn post_tool_use(&self) {
+        if matches!(self.input.tool, Tool::Shell(_)) {
+            hook_session::post_bash(&self.input.session);
         }
     }
 
-    fn stop(&self, v: &serde_json::Value, flag: Option<Choice>) {
-        let sess = self.session;
-        // Without a turn opened by `UserPromptSubmit`, stay out of the way.
+    fn stop(&self, flag: Option<Choice>) {
+        let sess = self.input.session.as_str();
+        // Without a turn opened by a prompt event, stay out of the way.
         let Some(state) = hook_session::load(sess) else {
+            self.allow(Event::Stop);
             return;
         };
         if !state.open {
+            self.allow(Event::Stop);
             return;
         }
         let turn_to = self
@@ -136,10 +151,12 @@ impl<'a> Hook<'a> {
             .map(|m| m.len());
         let Some((review_root, files)) = hook_session::load_diffs(sess, true, None) else {
             hook_session::finish_stop(sess, false, None, None);
+            self.allow(Event::Stop);
             return;
         };
         if files.is_empty() {
             hook_session::finish_stop(sess, false, None, None);
+            self.allow(Event::Stop);
             return;
         }
         let shown: HashSet<String> = files
@@ -151,16 +168,17 @@ impl<'a> Hook<'a> {
         let source = git::Source::Session {
             id: sess.to_owned(),
         };
+        let transcript = self.agent.transcript;
         let mut review = review::Review::new(files, cfg.split, source);
         review.auto_split = cfg.auto_split;
-        review.agent_message = v["last_assistant_message"]
-            .as_str()
-            .filter(|m| !m.trim().is_empty())
-            .map(String::from)
-            .or_else(|| session::last_reply(self.transcript_path()?, None));
+        review.agent_message = self
+            .input
+            .last_message
+            .clone()
+            .or_else(|| transcript.last_reply(self.transcript_path()?, None));
         review.turn = self
             .transcript_path()
-            .and_then(|t| turn::read(t, &review_root, state.turn_from, turn_to));
+            .and_then(|t| transcript.turn(t, &review_root, state.turn_from, turn_to));
         review.prior = state.asked;
         review.cfg = config::load();
         // Ctrl+R reads this session's files again, e.g. after you fixed one by hand.
@@ -191,13 +209,13 @@ impl<'a> Hook<'a> {
             Ok(Some(ui::Outcome {
                 message: Some(m), ..
             })) => {
-                println!(
-                    "{}",
-                    serde_json::json!({ "decision": "block", "reason": m })
-                );
+                println!("{}", self.agent.block_reply(&m));
             }
-            Ok(_) => {}
-            Err(e) => eprintln!("verdict: could not open the review: {e}"),
+            Ok(_) => self.allow(Event::Stop),
+            Err(e) => {
+                eprintln!("verdict: could not open the review: {e}");
+                self.allow(Event::Stop);
+            }
         }
     }
 }

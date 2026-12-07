@@ -6,7 +6,7 @@ use super::sources::{self, Input};
 use crate::diff::FileDiff;
 use crate::ui::{self, Choice};
 use crate::watch::{self, Watch};
-use crate::{config, diff, git, hook_session, review, turn};
+use crate::{config, diff, git, hook_session, review};
 use std::path::{Path, PathBuf};
 
 /// How a review by hand was asked for, besides its range and path.
@@ -167,10 +167,7 @@ pub fn run(opts: Opts) -> Result<(), String> {
         Some((_, state)) => {
             review.session = Some(state.label());
             review.agent_message = state.last_reply();
-            review.turn = state
-                .transcript
-                .as_deref()
-                .and_then(|t| turn::read(Path::new(t), &repo, state.turn_from, state.turn_to));
+            review.turn = state.turn(&repo);
             review.prior = state.asked.clone();
             ui::Mode::Session
         }

@@ -395,24 +395,24 @@ pub fn run(dry: bool) -> Result<(), String> {
         .ok()
         .and_then(|d| crate::git::toplevel(&d))
         .is_some();
-    let mut where_ = vec![
-        ("user", "for every project (~/.claude/settings.json)"),
-        ("no", "not now"),
-    ];
+    let agent = crate::agents::default();
+    let user_label = format!(
+        "for every project ({}/{})",
+        agent.install.user_dir, agent.install.settings
+    );
+    let project_label = format!(
+        "for this repository only ({}/{})",
+        agent.install.project_dir, agent.install.settings
+    );
+    let mut where_ = vec![("user", user_label.as_str()), ("no", "not now")];
     if in_repo {
-        where_.insert(
-            1,
-            (
-                "project",
-                "for this repository only (.claude/settings.json)",
-            ),
-        );
+        where_.insert(1, ("project", project_label.as_str()));
     }
-    let Ok(hooks) = p.choose(
-        "Connect verdict to Claude Code, so a review opens when the agent finishes a turn?",
-        &where_,
-        "user",
-    ) else {
+    let question = format!(
+        "Connect verdict to {}, so a review opens when the agent finishes a turn?",
+        agent.display
+    );
+    let Ok(hooks) = p.choose(&question, &where_, "user") else {
         return Ok(());
     };
     let project = match hooks.as_str() {
@@ -424,7 +424,7 @@ pub fn run(dry: bool) -> Result<(), String> {
     };
     p.say("");
     drop(p);
-    super::setup::run_setup(project, dry, false, false)
+    super::setup::run_setup(agent, project, dry, false, false)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! `verdict setup` and `verdict skill`: ask for the reviewer's preferences, wire
 //! verdict into Claude Code, and teach the agent to explain its changes.
 
+use crate::agents::{self, Agent, InstallHook, Layout};
 use clap::{Args, Subcommand};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -28,10 +29,13 @@ with verdict's hooks is older than this version's setup, verdict asks whether
 to update it, once per version (VERDICT_NO_SETUP_CHECK=1 turns this off)."
 )]
 pub struct SetupArgs {
+    /// Agent pack to connect (default: claude; e.g. claude, antigravity)
+    #[arg(long, value_name = "AGENT")]
+    pub agent: Option<String>,
     /// Skip the questions: add only the hooks and the skill
     #[arg(long)]
     pub hooks: bool,
-    /// Use this repo's .claude/ instead of ~/.claude/
+    /// Use this repo's agent dir (.claude/, .agents/, ...) instead of the user's
     #[arg(long)]
     pub project: bool,
     /// Print what would be written, and change nothing
@@ -47,7 +51,7 @@ pub struct SetupArgs {
 
 /// Options for `verdict skill`.
 #[derive(Args, Debug)]
-#[command(about = "Print the Claude Code skill that teaches an agent to work with verdict")]
+#[command(about = "Print the skill that teaches an agent to work with verdict")]
 pub struct SkillArgs {
     #[command(subcommand)]
     pub cmd: Option<SkillCommand>,
@@ -57,7 +61,10 @@ pub struct SkillArgs {
 pub enum SkillCommand {
     /// Print where `verdict setup` installs the skill
     Path {
-        /// Use this repo's .claude/ instead of ~/.claude/
+        /// Agent pack (default: claude; e.g. claude, antigravity)
+        #[arg(long, value_name = "AGENT")]
+        agent: Option<String>,
+        /// Use this repo's agent dir instead of the user's
         #[arg(long)]
         project: bool,
     },
@@ -132,51 +139,82 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// `.claude` in the home directory, or in the repo with `project`.
-fn claude_dir(project: bool) -> Result<PathBuf, String> {
+/// The agent's directory (`~/.claude` for Claude Code) in the home directory, or
+/// in the repo with `project`.
+fn agent_dir(agent: &Agent, project: bool) -> Result<PathBuf, String> {
+    let i = &agent.install;
     if project {
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let repo = crate::git::toplevel(&cwd).ok_or("--project needs a git repository")?;
-        Ok(repo.join(".claude"))
-    } else {
+        Ok(repo.join(&i.project_dir))
+    } else if let Some(rest) = i.user_dir.strip_prefix("~/") {
         Ok(home()
             .ok_or("no home directory (HOME is not set)")?
-            .join(".claude"))
-    }
-}
-
-/// The hook command: this program, by name when it's the one on `PATH`.
-fn hook_command() -> String {
-    let c = crate::notes::command();
-    if c.contains(' ') {
-        format!("\"{c}\" hook")
+            .join(rest))
     } else {
-        format!("{c} hook")
+        Ok(PathBuf::from(&i.user_dir))
     }
 }
 
-/// verdict's hook entries: event, optional tool matcher, timeout in seconds.
-const EVENTS: &[(&str, Option<&str>, u64)] = &[
-    ("UserPromptSubmit", None, 30),
-    (
-        "PreToolUse",
-        Some("Edit|Write|MultiEdit|NotebookEdit|Bash"),
-        30,
-    ),
-    ("PostToolUse", Some("Bash"), 30),
-    ("Stop", None, 86_400),
-    ("SessionEnd", None, 30),
-];
+/// The agent's settings file in `dir`.
+fn settings_file(agent: &Agent, dir: &Path) -> PathBuf {
+    dir.join(&agent.install.settings)
+}
+
+fn resolve_agent(name: Option<&str>) -> Result<&'static Agent, String> {
+    match name {
+        None => Ok(agents::default()),
+        Some(n) => agents::get(n).ok_or_else(|| {
+            format!(
+                "unknown agent `{n}` (available: {})",
+                agents::names().join(", ")
+            )
+        }),
+    }
+}
+
+/// The hook command for `agent`: this program, by name when it's the one on `PATH`.
+fn hook_command(agent: &Agent) -> String {
+    let c = crate::notes::command();
+    let bin = if c.contains(' ') {
+        format!("\"{c}\"")
+    } else {
+        c
+    };
+    if agent.name == agents::default().name {
+        format!("{bin} hook")
+    } else {
+        format!("{bin} hook --agent {}", agent.name)
+    }
+}
+
+/// The verdict binary path from a hook command (`verdict hook` or
+/// `verdict hook --agent <name>`), or `None` for any other command.
+fn hook_binary(command: &str) -> Option<&str> {
+    let trimmed = command.trim();
+    let bin = if let Some(rest) = trimmed.strip_suffix(" hook") {
+        rest
+    } else if let Some((head, tail)) = trimmed.rsplit_once(" hook --agent ")
+        && !tail.is_empty()
+        && !tail.contains(char::is_whitespace)
+    {
+        head
+    } else {
+        return None;
+    };
+    let bin = bin.trim_matches('"');
+    (["verdict", "verdict.exe"].contains(&bin)
+        || ["/verdict", "\\verdict", "/verdict.exe", "\\verdict.exe"]
+            .iter()
+            .any(|end| bin.ends_with(end)))
+    .then_some(bin)
+}
 
 /// Whether one hook command is verdict's hook.
 fn is_our_hook(h: &serde_json::Value) -> bool {
-    h["command"].as_str().is_some_and(|c| {
-        let c = c.trim().trim_end_matches(" hook").trim_matches('"');
-        ["verdict", "verdict.exe"].contains(&c)
-            || ["/verdict", "\\verdict", "/verdict.exe", "\\verdict.exe"]
-                .iter()
-                .any(|end| c.ends_with(end))
-    })
+    h["command"]
+        .as_str()
+        .is_some_and(|c| hook_binary(c).is_some())
 }
 
 /// Whether a hook entry runs verdict's hook.
@@ -193,14 +231,49 @@ fn without_ours(mut entry: serde_json::Value) -> Option<serde_json::Value> {
     (!hs.is_empty()).then_some(entry)
 }
 
-/// `settings` with verdict's hooks added (or, with `remove`, taken out). Returns
-/// whether anything changed.
-pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bool) -> bool {
+/// `settings` with `agent`'s verdict hooks added (or, with `remove`, taken out).
+/// Returns whether anything changed.
+pub fn edit_settings(
+    agent: &Agent,
+    settings: &mut serde_json::Value,
+    command: &str,
+    remove: bool,
+) -> bool {
     use serde_json::{Value, json};
     if !settings.is_object() {
         *settings = json!({});
     }
     let before = settings.clone();
+    match agent.install.layout {
+        Layout::NamedHook => {
+            let root = settings.as_object_mut().expect("an object");
+            if remove {
+                root.remove("verdict");
+            } else {
+                let mut entry = serde_json::Map::new();
+                for InstallHook {
+                    event,
+                    matcher,
+                    timeout,
+                } in &agent.install.hooks
+                {
+                    let handler = json!({
+                        "type": "command",
+                        "command": command,
+                        "timeout": timeout
+                    });
+                    let list = match matcher {
+                        Some(m) => json!([{ "matcher": m, "hooks": [handler] }]),
+                        None => json!([handler]),
+                    };
+                    entry.insert(event.clone(), list);
+                }
+                root.insert("verdict".into(), Value::Object(entry));
+            }
+            return *settings != before && settings != &Value::Null;
+        }
+        Layout::MatcherGroups => {}
+    }
     let hooks = settings
         .as_object_mut()
         .expect("an object")
@@ -210,8 +283,13 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
         *hooks = json!({});
     }
     let hooks = hooks.as_object_mut().expect("an object");
-    for (event, matcher, timeout) in EVENTS {
-        let list = hooks.entry(*event).or_insert_with(|| json!([]));
+    for InstallHook {
+        event,
+        matcher,
+        timeout,
+    } in &agent.install.hooks
+    {
+        let list = hooks.entry(event.as_str()).or_insert_with(|| json!([]));
         if !list.is_array() {
             *list = json!([]);
         }
@@ -274,7 +352,7 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
             }
         }
         if list.is_empty() {
-            hooks.remove(*event);
+            hooks.remove(event.as_str());
         }
     }
     if hooks.is_empty() {
@@ -283,25 +361,39 @@ pub fn edit_settings(settings: &mut serde_json::Value, command: &str, remove: bo
     *settings != before && settings != &Value::Null
 }
 
-/// The permission rule that lets the agent run `verdict hook --commit` without a
+/// The permission rule that lets `agent` run `verdict hook --commit` without a
 /// prompt, for the binary the hook `command` runs: that binary writes the commit
 /// command into the review's feedback. The command commits only after a review
 /// asked for a commit, so allowing it allows no commit the reviewer didn't ask for.
-fn commit_rule(command: &str) -> String {
-    let bin = command.trim().trim_end_matches(" hook").trim_matches('"');
-    format!("Bash({bin} hook --commit *)")
+fn commit_rule(agent: &Agent, command: &str) -> Option<String> {
+    let template = agent.install.permission.as_deref()?;
+    let bin = hook_binary(command)
+        .unwrap_or_else(|| command.trim().trim_end_matches(" hook").trim_matches('"'));
+    Some(template.replace("{bin}", bin))
 }
 
-/// Whether `rule` is a `verdict hook --commit` allow rule, for any verdict binary.
-fn is_commit_rule(rule: &str) -> bool {
-    rule.strip_prefix("Bash(")
-        .and_then(|r| r.strip_suffix(" hook --commit *)"))
+/// Whether `rule` is a `verdict hook --commit` allow rule for `agent`, for any
+/// verdict binary.
+fn is_commit_rule(agent: &Agent, rule: &str) -> bool {
+    let Some(template) = agent.install.permission.as_deref() else {
+        return false;
+    };
+    let Some((prefix, suffix)) = template.split_once("{bin}") else {
+        return false;
+    };
+    rule.strip_prefix(prefix)
+        .and_then(|r| r.strip_suffix(suffix))
         .is_some_and(|c| is_our_hook(&serde_json::json!({ "command": format!("{c} hook") })))
 }
 
-/// `settings` with the `verdict hook --commit` allow rule added as `rule` (or, with
-/// `remove`, taken out). Returns whether anything changed.
-pub fn edit_permission(settings: &mut serde_json::Value, rule: &str, remove: bool) -> bool {
+/// `settings` with `agent`'s `verdict hook --commit` allow rule added as `rule`
+/// (or, with `remove`, taken out). Returns whether anything changed.
+pub fn edit_permission(
+    agent: &Agent,
+    settings: &mut serde_json::Value,
+    rule: &str,
+    remove: bool,
+) -> bool {
     use serde_json::json;
     if !settings.is_object() {
         *settings = json!({});
@@ -321,7 +413,7 @@ pub fn edit_permission(settings: &mut serde_json::Value, rule: &str, remove: boo
     // An older rule for a binary that moved goes; this one stays where it is.
     list.retain(|r| {
         r.as_str()
-            .is_none_or(|r| !is_commit_rule(r) || (!remove && r == rule))
+            .is_none_or(|r| !is_commit_rule(agent, r) || (!remove && r == rule))
     });
     if !remove && !list.iter().any(|r| r.as_str() == Some(rule)) {
         list.push(json!(rule));
@@ -337,12 +429,21 @@ pub fn edit_permission(settings: &mut serde_json::Value, rule: &str, remove: boo
 
 /// `verdict setup ...`.
 pub fn setup(args: SetupArgs) -> ExitCode {
-    let questions = !(args.hooks || args.project || args.no_skill || args.remove)
-        && std::io::stdin().is_terminal();
+    let questions =
+        !(args.agent.is_some() || args.hooks || args.project || args.no_skill || args.remove)
+            && std::io::stdin().is_terminal();
     let done = if questions {
         super::wizard::run(args.dry_run)
     } else {
-        run_setup(args.project, args.dry_run, args.no_skill, args.remove)
+        resolve_agent(args.agent.as_deref()).and_then(|agent| {
+            run_setup(
+                agent,
+                args.project,
+                args.dry_run,
+                args.no_skill,
+                args.remove,
+            )
+        })
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -354,24 +455,26 @@ pub fn setup(args: SetupArgs) -> ExitCode {
 }
 
 pub(super) fn run_setup(
+    agent: &Agent,
     project: bool,
     dry: bool,
     no_skill: bool,
     remove: bool,
 ) -> Result<(), String> {
-    write_setup(project, dry, no_skill, remove, &hook_command())
+    write_setup(agent, project, dry, no_skill, remove, &hook_command(agent))
 }
 
 /// [`run_setup`] with the hooks running `command`.
 fn write_setup(
+    agent: &Agent,
     project: bool,
     dry: bool,
     no_skill: bool,
     remove: bool,
     command: &str,
 ) -> Result<(), String> {
-    let dir = claude_dir(project)?;
-    let file = dir.join("settings.json");
+    let dir = agent_dir(agent, project)?;
+    let file = settings_file(agent, &dir);
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     let mut settings: serde_json::Value = if text.trim().is_empty() {
         serde_json::json!({})
@@ -383,9 +486,11 @@ fn write_setup(
             )
         })?
     };
-    let hooks = edit_settings(&mut settings, command, remove);
-    let rule = commit_rule(command);
-    let allowed = edit_permission(&mut settings, &rule, remove);
+    let hooks = edit_settings(agent, &mut settings, command, remove);
+    let rule = commit_rule(agent, command);
+    let allowed = rule
+        .as_deref()
+        .is_some_and(|r| edit_permission(agent, &mut settings, r, remove));
     let changed = hooks || allowed;
     let out = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())? + "\n";
     if dry {
@@ -402,14 +507,17 @@ fn write_setup(
             "verdict: {} {}",
             if remove {
                 "removed verdict's hooks from"
-            } else if runs_our_hook(&text) {
+            } else if runs_our_hook(agent, &text) {
                 "updated verdict's hooks in"
             } else {
                 "added verdict's hooks to"
             },
             file.display()
         );
-        if allowed && !remove {
+        if allowed
+            && !remove
+            && let Some(rule) = rule.as_deref()
+        {
             eprintln!(
                 "verdict: allowed `{rule}`, so the agent can commit when a review asks it to \
                  (it commits only after a review asks, and only the session's files)"
@@ -422,11 +530,13 @@ fn write_setup(
             if remove { "has none of" } else { "has" }
         );
     }
-    warn_elsewhere(&file, remove);
+    warn_elsewhere(agent, &file, remove);
     if remove || no_skill {
         return Ok(());
     }
-    let skill = skill_path(&dir);
+    let Some(skill) = skill_path(agent, &dir) else {
+        return Ok(());
+    };
     if dry {
         println!("# {}\n(the output of `verdict skill`)", skill.display());
         return Ok(());
@@ -442,42 +552,45 @@ fn write_setup(
     Ok(())
 }
 
-/// Whether the settings in `text` run verdict's hook for any event.
-fn runs_our_hook(text: &str) -> bool {
+/// Whether the settings in `text` run verdict's hook for any event of `agent`.
+fn runs_our_hook(agent: &Agent, text: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(text)
         .ok()
-        .and_then(|s| s["hooks"].as_object().cloned())
-        .is_some_and(|hooks| {
-            hooks
-                .values()
-                .filter_map(serde_json::Value::as_array)
-                .any(|list| list.iter().any(is_ours))
-        })
+        .is_some_and(|s| our_command(agent, &s).is_some())
 }
 
 /// Tell the reviewer about verdict's hooks in a settings file other than
-/// `file`: with both, Claude Code runs the hook twice in this repo, and after
+/// `file`: with both, the agent runs the hook twice in this repo, and after
 /// `--remove` the other file still runs it.
-fn warn_elsewhere(file: &Path, remove: bool) {
+fn warn_elsewhere(agent: &Agent, file: &Path, remove: bool) {
+    let flag = if agent.name == agents::default().name {
+        String::new()
+    } else {
+        format!(" --agent {}", agent.name)
+    };
     let mut others = Vec::new();
-    if let Ok(user) = claude_dir(false) {
-        others.push((user.join("settings.json"), "verdict setup --remove"));
+    if let Ok(user) = agent_dir(agent, false) {
+        others.push((
+            settings_file(agent, &user),
+            format!("verdict setup{flag} --remove"),
+        ));
     }
     if let Some(repo) = std::env::current_dir()
         .ok()
         .and_then(|d| crate::git::toplevel(&d))
     {
-        let dir = repo.join(".claude");
+        let dir = repo.join(&agent.install.project_dir);
         others.push((
-            dir.join("settings.json"),
-            "verdict setup --remove --project",
+            settings_file(agent, &dir),
+            format!("verdict setup{flag} --remove --project"),
         ));
-        // Claude Code's own file for one person's settings in a repo; setup
-        // never writes it.
-        others.push((dir.join("settings.local.json"), ""));
+        for extra in &agent.install.other_settings {
+            others.push((dir.join(extra), String::new()));
+        }
     }
     for (other, how) in others {
-        if other == file || !std::fs::read_to_string(&other).is_ok_and(|t| runs_our_hook(&t)) {
+        if other == file || !std::fs::read_to_string(&other).is_ok_and(|t| runs_our_hook(agent, &t))
+        {
             continue;
         }
         let fix = if how.is_empty() {
@@ -506,6 +619,8 @@ fn warn_elsewhere(file: &Path, remove: bool) {
 pub struct Stale {
     /// The settings file.
     pub file: PathBuf,
+    /// The agent pack this setup belongs to.
+    agent: String,
     project: bool,
     /// The hook command already there, kept when the setup is refreshed.
     command: String,
@@ -516,37 +631,49 @@ pub struct Stale {
 }
 
 /// The hook command verdict's hooks in `settings` run, if it has any.
-fn our_command(settings: &serde_json::Value) -> Option<String> {
-    settings["hooks"]
-        .as_object()?
-        .values()
-        .filter_map(serde_json::Value::as_array)
-        .flatten()
-        .filter_map(|e| e["hooks"].as_array())
-        .flatten()
-        .find(|h| is_our_hook(h))
-        .and_then(|h| h["command"].as_str().map(String::from))
+fn our_command(agent: &Agent, settings: &serde_json::Value) -> Option<String> {
+    let key = match agent.install.layout {
+        Layout::MatcherGroups => "hooks",
+        Layout::NamedHook => "verdict",
+    };
+    let events = settings[key].as_object()?;
+    for list in events.values().filter_map(serde_json::Value::as_array) {
+        for entry in list {
+            if is_our_hook(entry) {
+                return entry["command"].as_str().map(String::from);
+            }
+            if let Some(hs) = entry["hooks"].as_array()
+                && let Some(h) = hs.iter().find(|h| is_our_hook(h))
+            {
+                return h["command"].as_str().map(String::from);
+            }
+        }
+    }
+    None
 }
 
 /// What `text` (a settings file in `dir`) lacks of this version's setup, keeping
 /// the hook command it already has. `None` when it has no verdict hooks: it was
 /// never set up, and verdict doesn't ask to set it up.
-fn stale_in(dir: &Path, text: &str, project: bool) -> Option<Stale> {
+fn stale_in(agent: &Agent, dir: &Path, text: &str, project: bool) -> Option<Stale> {
     let settings: serde_json::Value = serde_json::from_str(text).ok()?;
-    let command = our_command(&settings)?;
+    let command = our_command(agent, &settings)?;
     let mut missing = Vec::new();
-    if edit_settings(&mut settings.clone(), &command, false) {
+    if edit_settings(agent, &mut settings.clone(), &command, false) {
         missing.push("newer hooks");
     }
-    if edit_permission(&mut settings.clone(), &commit_rule(&command), false) {
+    if let Some(rule) = commit_rule(agent, &command)
+        && edit_permission(agent, &mut settings.clone(), &rule, false)
+    {
         missing.push("the commit permission");
     }
-    let skill = std::fs::read_to_string(skill_path(dir)).ok();
+    let skill = skill_path(agent, dir).and_then(|p| std::fs::read_to_string(p).ok());
     if skill.as_deref().is_some_and(|s| s != SKILL) {
         missing.push("the newer skill");
     }
     (!missing.is_empty()).then(|| Stale {
-        file: dir.join("settings.json"),
+        file: settings_file(agent, dir),
+        agent: agent.name.clone(),
         project,
         command,
         skill: skill.is_some(),
@@ -554,24 +681,30 @@ fn stale_in(dir: &Path, text: &str, project: bool) -> Option<Stale> {
     })
 }
 
-/// The settings files (`~/.claude` and this repo's `.claude`) whose verdict
+/// The settings files (user and project, for each known agent) whose verdict
 /// setup is out of date.
 pub fn stale() -> Vec<Stale> {
-    let mut dirs = Vec::new();
-    if let Ok(d) = claude_dir(false) {
-        dirs.push((d, false));
+    let mut out = Vec::new();
+    for agent in agents::all() {
+        let mut dirs = Vec::new();
+        if let Ok(d) = agent_dir(agent, false) {
+            dirs.push((d, false));
+        }
+        if let Ok(d) = agent_dir(agent, true)
+            && dirs.iter().all(|(u, _)| *u != d)
+        {
+            dirs.push((d, true));
+        }
+        for (dir, project) in dirs {
+            let Ok(text) = std::fs::read_to_string(settings_file(agent, &dir)) else {
+                continue;
+            };
+            if let Some(s) = stale_in(agent, &dir, &text, project) {
+                out.push(s);
+            }
+        }
     }
-    if let Ok(d) = claude_dir(true)
-        && dirs.iter().all(|(u, _)| *u != d)
-    {
-        dirs.push((d, true));
-    }
-    dirs.into_iter()
-        .filter_map(|(dir, project)| {
-            let text = std::fs::read_to_string(dir.join("settings.json")).ok()?;
-            stale_in(&dir, &text, project)
-        })
-        .collect()
+    out
 }
 
 /// Where the reviewer's "not now" is kept: the version they declined.
@@ -612,7 +745,8 @@ pub fn decline() {
 /// Bring each of `list` up to date, keeping its hook command.
 pub fn refresh(list: &[Stale]) -> Result<(), String> {
     for s in list {
-        write_setup(s.project, false, !s.skill, false, &s.command)?;
+        let agent = agents::get(&s.agent).unwrap_or_else(agents::default);
+        write_setup(agent, s.project, false, !s.skill, false, &s.command)?;
     }
     Ok(())
 }
@@ -626,8 +760,13 @@ pub fn describe(list: &[Stale]) -> String {
             format!("{file} is missing {}", s.missing.join(", "))
         })
         .collect();
+    let label = list
+        .first()
+        .filter(|first| list.iter().all(|s| s.agent == first.agent))
+        .and_then(|s| agents::get(&s.agent))
+        .map_or("agent", |a| a.display.as_str());
     format!(
-        "This verdict changed its Claude Code setup: {}",
+        "This verdict changed its {label} setup: {}",
         parts.join("; ")
     )
 }
@@ -672,8 +811,8 @@ pub fn offer_in_terminal() {
     }
 }
 
-fn skill_path(claude: &Path) -> PathBuf {
-    claude.join("skills").join("verdict").join("SKILL.md")
+fn skill_path(agent: &Agent, dir: &Path) -> Option<PathBuf> {
+    agent.install.skill.as_deref().map(|s| dir.join(s))
 }
 
 /// `verdict skill ...`.
@@ -683,16 +822,23 @@ pub fn skill(args: SkillArgs) -> ExitCode {
             print!("{SKILL}");
             ExitCode::SUCCESS
         }
-        Some(SkillCommand::Path { project }) => match claude_dir(project) {
-            Ok(d) => {
-                println!("{}", skill_path(&d).display());
-                ExitCode::SUCCESS
+        Some(SkillCommand::Path { agent, project }) => {
+            let path = resolve_agent(agent.as_deref()).and_then(|agent| {
+                let dir = agent_dir(agent, project)?;
+                skill_path(agent, &dir)
+                    .ok_or_else(|| format!("{} does not use a skill file", agent.display))
+            });
+            match path {
+                Ok(p) => {
+                    println!("{}", p.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("verdict skill: {e}");
+                    ExitCode::FAILURE
+                }
             }
-            Err(e) => {
-                eprintln!("verdict skill: {e}");
-                ExitCode::FAILURE
-            }
-        },
+        }
     }
 }
 
@@ -701,30 +847,36 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn claude() -> &'static Agent {
+        agents::default()
+    }
+
     #[test]
     fn allows_verdict_hook_commit_once_and_removes_it() {
+        let a = claude();
         let rule = "Bash(verdict hook --commit *)";
         let mut s = json!({ "permissions": { "allow": ["Bash(ls)", "Bash(/old/verdict hook --commit *)"] } });
         // An old binary's rule is replaced; other rules stay.
-        assert!(edit_permission(&mut s, rule, false));
+        assert!(edit_permission(a, &mut s, rule, false));
         assert_eq!(s["permissions"]["allow"], json!(["Bash(ls)", rule]));
-        assert!(!edit_permission(&mut s, rule, false));
-        assert!(edit_permission(&mut s, rule, true));
+        assert!(!edit_permission(a, &mut s, rule, false));
+        assert!(edit_permission(a, &mut s, rule, true));
         assert_eq!(s, json!({ "permissions": { "allow": ["Bash(ls)"] } }));
         // Nothing else there: no empty permissions are left behind.
         let mut s = json!({});
-        assert!(edit_permission(&mut s, rule, false));
-        assert!(edit_permission(&mut s, rule, true));
+        assert!(edit_permission(a, &mut s, rule, false));
+        assert!(edit_permission(a, &mut s, rule, true));
         assert_eq!(s, json!({}));
     }
 
     #[test]
     fn adds_hooks_once_and_keeps_other_settings() {
+        let a = claude();
         let mut s = json!({
             "theme": "dark",
             "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "other" }] }] }
         });
-        assert!(edit_settings(&mut s, "verdict hook", false));
+        assert!(edit_settings(a, &mut s, "verdict hook", false));
         assert_eq!(s["theme"], "dark");
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(s["hooks"]["Stop"][1]["hooks"][0]["timeout"], 86_400);
@@ -733,9 +885,9 @@ mod tests {
             "verdict hook"
         );
         // Again: nothing changes.
-        assert!(!edit_settings(&mut s, "verdict hook", false));
+        assert!(!edit_settings(a, &mut s, "verdict hook", false));
         // Remove: only ours go.
-        assert!(edit_settings(&mut s, "verdict hook", true));
+        assert!(edit_settings(a, &mut s, "verdict hook", true));
         assert_eq!(
             s,
             json!({
@@ -759,6 +911,7 @@ mod tests {
 
     #[test]
     fn removing_keeps_other_commands_in_the_same_entry() {
+        let a = claude();
         let mut s = json!({
             "hooks": { "Stop": [{
                 "matcher": "",
@@ -768,7 +921,7 @@ mod tests {
                 ]
             }] }
         });
-        assert!(edit_settings(&mut s, "verdict hook", true));
+        assert!(edit_settings(a, &mut s, "verdict hook", true));
         assert_eq!(
             s["hooks"]["Stop"],
             json!([{
@@ -777,12 +930,13 @@ mod tests {
             }])
         );
         // Adding again: the entry with the other command isn't verdict's any more.
-        assert!(edit_settings(&mut s, "verdict hook", false));
+        assert!(edit_settings(a, &mut s, "verdict hook", false));
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
     }
 
     #[test]
     fn rewrites_old_hooks_to_this_program_and_drops_duplicates() {
+        let a = claude();
         let mut s = json!({
             "hooks": {
                 "Stop": [
@@ -797,7 +951,7 @@ mod tests {
                 ]
             }
         });
-        assert!(edit_settings(&mut s, "/new/bin/verdict hook", false));
+        assert!(edit_settings(a, &mut s, "/new/bin/verdict hook", false));
         assert_eq!(
             s["hooks"]["Stop"],
             json!([{ "hooks": [
@@ -810,43 +964,70 @@ mod tests {
             "/new/bin/verdict hook"
         );
         assert_eq!(s["hooks"]["SessionEnd"].as_array().unwrap().len(), 1);
-        assert!(!edit_settings(&mut s, "/new/bin/verdict hook", false));
+        assert!(!edit_settings(a, &mut s, "/new/bin/verdict hook", false));
     }
 
     #[test]
     fn finds_our_hook_in_any_event() {
+        let a = claude();
         assert!(runs_our_hook(
+            a,
             r#"{"hooks":{"Notification":[{"hooks":[{"command":"verdict hook"}]}]}}"#
         ));
         assert!(!runs_our_hook(
+            a,
             r#"{"hooks":{"Stop":[{"hooks":[{"command":"other"}]}]}}"#
         ));
-        assert!(!runs_our_hook("not json"));
-        assert!(!runs_our_hook("{}"));
+        assert!(!runs_our_hook(a, "not json"));
+        assert!(!runs_our_hook(a, "{}"));
+    }
+
+    #[test]
+    fn edits_named_hook_layout_for_antigravity() {
+        let a = agents::get("antigravity").unwrap();
+        let cmd = "verdict hook --agent antigravity";
+        let mut s = json!({
+            "other-hook": { "Stop": [{ "type": "command", "command": "echo hi" }] }
+        });
+        assert!(edit_settings(a, &mut s, cmd, false));
+        assert!(s["other-hook"].is_object());
+        assert_eq!(s["verdict"]["Stop"][0]["command"], cmd);
+        assert_eq!(s["verdict"]["Stop"][0]["timeout"], 86_400);
+        assert_eq!(s["verdict"]["PreToolUse"][0]["hooks"][0]["command"], cmd);
+        assert!(runs_our_hook(a, &s.to_string()));
+        assert!(!edit_settings(a, &mut s, cmd, false));
+        assert!(edit_settings(a, &mut s, cmd, true));
+        assert_eq!(
+            s,
+            json!({
+                "other-hook": { "Stop": [{ "type": "command", "command": "echo hi" }] }
+            })
+        );
     }
 
     #[test]
     fn finds_what_an_older_setup_is_missing() {
+        let a = claude();
         let dir = crate::testutil::temp_dir("stale-setup");
         let dir = dir.as_path();
         // Never set up: nothing to offer.
-        assert_eq!(stale_in(dir, r#"{"theme":"dark"}"#, false), None);
+        assert_eq!(stale_in(a, dir, r#"{"theme":"dark"}"#, false), None);
         // Set up by an older verdict: hooks without the commit permission or PostToolUse.
         let old = json!({ "hooks": {
             "Stop": [{ "hooks": [{ "type": "command", "command": "/opt/verdict hook", "timeout": 86_400 }] }]
         } });
-        let s = stale_in(dir, &old.to_string(), false).expect("stale");
+        let s = stale_in(a, dir, &old.to_string(), false).expect("stale");
         assert_eq!(s.command, "/opt/verdict hook");
         assert_eq!(s.missing, ["newer hooks", "the commit permission"]);
         assert!(!s.skill);
         // Up to date with its own command, whichever binary checks.
         let mut current = old.clone();
-        edit_settings(&mut current, "/opt/verdict hook", false);
-        edit_permission(&mut current, "Bash(/opt/verdict hook --commit *)", false);
-        assert_eq!(stale_in(dir, &current.to_string(), false), None);
+        edit_settings(a, &mut current, "/opt/verdict hook", false);
+        edit_permission(a, &mut current, "Bash(/opt/verdict hook --commit *)", false);
+        assert_eq!(stale_in(a, dir, &current.to_string(), false), None);
         // An installed skill that's older than this version's.
-        crate::store::write_atomic(&skill_path(dir), "old skill").unwrap();
-        let s = stale_in(dir, &current.to_string(), false).expect("stale skill");
+        crate::store::write_atomic(&skill_path(a, dir).unwrap(), "old skill").unwrap();
+        let s = stale_in(a, dir, &current.to_string(), false).expect("stale skill");
         assert_eq!(s.missing, ["the newer skill"]);
         assert!(s.skill);
     }
@@ -875,18 +1056,23 @@ mod tests {
 
     #[test]
     fn commit_rule_names_the_hooks_binary() {
-        assert_eq!(commit_rule("verdict hook"), "Bash(verdict hook --commit *)");
+        let a = claude();
         assert_eq!(
-            commit_rule("\"C:\\Program Files\\verdict.exe\" hook"),
-            "Bash(C:\\Program Files\\verdict.exe hook --commit *)"
+            commit_rule(a, "verdict hook").as_deref(),
+            Some("Bash(verdict hook --commit *)")
+        );
+        assert_eq!(
+            commit_rule(a, "\"C:\\Program Files\\verdict.exe\" hook").as_deref(),
+            Some("Bash(C:\\Program Files\\verdict.exe hook --commit *)")
         );
     }
 
     #[test]
     fn removing_everything_leaves_no_empty_hooks() {
+        let a = claude();
         let mut s = json!({});
-        edit_settings(&mut s, "verdict hook", false);
-        edit_settings(&mut s, "verdict hook", true);
+        edit_settings(a, &mut s, "verdict hook", false);
+        edit_settings(a, &mut s, "verdict hook", true);
         assert_eq!(s, json!({}));
     }
 }
