@@ -11,13 +11,14 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Nobody attaches a debugger in CI: line tables keep backtraces readable and
-  # make the test binaries much quicker to build and link.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Nobody attaches a debugger in CI: disabling debuginfo skips DWARF/PDB
+  # generation, shrinks the rust-cache, and makes test binaries much quicker to
+  # compile and link (panics still report file and line).
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  check:
-    name: fmt, clippy, test
+  lint:
+    name: fmt, clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -35,6 +36,16 @@ jobs:
         run: cargo clippy --all-targets --locked --no-default-features --features tui -- -D warnings
       - name: Clippy (window only)
         run: cargo clippy --all-targets --locked --no-default-features --features gui -- -D warnings
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2.9.3
+
       - name: Test
         run: cargo test --locked --no-fail-fast
 
@@ -55,17 +66,39 @@ jobs:
 
   # Catches Unix-only code, and git behaving differently there: Git for Windows
   # converts line endings by default, and command lines are capped at 32K.
-  windows:
-    name: clippy, test (Windows)
+  windows-clippy:
+    name: clippy (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Disable Windows Defender
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
       - uses: Swatinem/rust-cache@v2.9.3
 
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+
+  windows-test:
+    name: test (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Disable Windows Defender
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
+      - name: Use lld-link if available
+        shell: pwsh
+        run: |
+          if (Get-Command lld-link -ErrorAction SilentlyContinue) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> $env:GITHUB_ENV
+          }
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2.9.3
+
       - name: Test
         run: cargo test --locked --no-fail-fast
 

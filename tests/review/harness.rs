@@ -3,11 +3,12 @@
 //! scripted review of the built binary, and a simulated Claude Code session.
 
 pub use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------- the world
@@ -52,6 +53,7 @@ impl World {
             .env("GIT_AUTHOR_EMAIL", "t@t")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@t")
+            .env("VERDICT_WATCH_MS", "50")
             .env_remove("VERDICT_DISABLE")
             .env_remove("VERDICT_UI")
             .env_remove("CLAUDECODE")
@@ -93,14 +95,34 @@ impl World {
         self.git(&["commit", "-qm", msg]);
     }
 
-    /// A repository with `files` committed.
+    /// A repository with `files` committed. Cached per unique file set so tests
+    /// starting from the same initial tree copy a committed repo instead of
+    /// spawning `git add` + `git commit` every time.
     pub fn with(name: &str, files: &[(&str, &str)]) -> World {
-        let w = World::new(name);
-        for (p, t) in files {
-            w.write(p, t);
-        }
-        w.commit_all("init");
+        let src = committed_template(files);
+        let w = World::empty(name);
+        copy_tree(&src, &w.repo);
         w
+    }
+
+    /// An empty `World` directory with no `.git` copied in yet.
+    fn empty(name: &str) -> World {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "verdict-it-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("repo")).unwrap();
+        std::fs::create_dir_all(root.join("home/.config")).unwrap();
+        // Canonical, so paths in transcripts match what verdict resolves.
+        let root = std::fs::canonicalize(&root).unwrap();
+        World {
+            repo: root.join("repo"),
+            home: root.join("home"),
+            root,
+        }
     }
 
     pub fn verdict(&self, args: &[&str]) -> Command {
@@ -151,6 +173,68 @@ fn template() -> &'static World {
         w.git(&["config", "core.autocrlf", "false"]);
         w
     })
+}
+
+/// A committed repository holding `files`, built once per unique file set and
+/// kept alive for the test binary's lifetime.
+fn committed_template(files: &[(&str, &str)]) -> PathBuf {
+    type TemplateKey = Vec<(String, String)>;
+    static CACHE: OnceLock<Mutex<HashMap<TemplateKey, PathBuf>>> = OnceLock::new();
+    let key: Vec<(String, String)> = files
+        .iter()
+        .map(|(p, t)| ((*p).to_owned(), (*t).to_owned()))
+        .collect();
+    let mut cache = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if let Some(dir) = cache.get(&key) {
+        return dir.clone();
+    }
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "verdict-it-tpl-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let w = World {
+        repo: root.join("repo"),
+        home: root.join("home"),
+        root,
+    };
+    std::fs::create_dir_all(&w.repo).unwrap();
+    std::fs::create_dir_all(&w.home).unwrap();
+    copy_git_dir(&template().repo.join(".git"), &w.repo.join(".git"));
+    for (p, t) in files {
+        w.write(p, t);
+    }
+    w.commit_all("init");
+    let repo = w.repo.clone();
+    // Leak the World so Drop doesn't remove the cached template directory.
+    std::mem::forget(w);
+    cache.insert(key, repo.clone());
+    repo
+}
+
+/// Copy a directory tree `from` to `to`, skipping `.git/hooks`.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            if e.file_name() == ".git" {
+                copy_git_dir(&e.path(), &dest);
+            } else {
+                copy_tree(&e.path(), &dest);
+            }
+        } else {
+            std::fs::copy(e.path(), &dest).unwrap_or_else(|err| {
+                panic!("copy {} to {}: {err}", e.path().display(), dest.display())
+            });
+        }
+    }
 }
 
 /// Copy the `.git` directory `from` to `to`, without the sample hooks.
@@ -231,6 +315,7 @@ impl Review {
 
     fn next_any(&mut self) -> Option<Value> {
         let start = Instant::now();
+        let mut poll_ms = 1u64;
         loop {
             let shown = self.shown();
             if let Some(v) = shown.get(self.seen) {
@@ -252,7 +337,8 @@ impl Review {
                 start.elapsed() < Duration::from_secs(30),
                 "the review showed nothing new in 30s"
             );
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(poll_ms));
+            poll_ms = (poll_ms * 2).min(5);
         }
     }
 

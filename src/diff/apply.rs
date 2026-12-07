@@ -357,13 +357,15 @@ mod tests {
     #[test]
     fn many_files_load_and_approve() {
         let dir = testutil::repo("many");
-        // Long paths, so the paths sent to git outgrow a pipe too (64 KiB on Linux).
-        let sub = "a_long_directory_name_so_that_every_path_sent_to_git_is_long";
+        // Long paths, so the paths sent to git outgrow a pipe too (64 KiB on Linux)
+        // and span several 24 KiB pathspec batches without creating thousands of files.
+        let sub = "a_long_directory_name_so_that_every_path_sent_to_git_outgrows_the_pipe_buffer_and_pathspec_batch_limit_quickly_here";
         std::fs::create_dir(dir.join(sub)).unwrap();
         let name = |i: usize| format!("{sub}/file_number_{i:04}.txt");
-        let n = 3_000;
+        let old = "old content padded so git's batch output also exceeds the 64 KiB pipe buffer across all files\n";
+        let n = 600;
         for i in 0..n {
-            std::fs::write(dir.join(name(i)), "old\n").unwrap();
+            std::fs::write(dir.join(name(i)), old).unwrap();
         }
         git(&dir, &["add", "."]);
         git(&dir, &["commit", "-qm", "init"]);
@@ -373,7 +375,7 @@ mod tests {
         assert_eq!(crate::session::snapshot(&dir).unwrap().len(), n);
         let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
         assert_eq!(files.len(), n);
-        assert_eq!(files[7].old, ["old\n"]);
+        assert_eq!(files[7].old, [old]);
         assert_eq!(files[7].new, ["new 7\n"]);
         for f in &mut files {
             f.hunks[0].decision = Decision::Approve;

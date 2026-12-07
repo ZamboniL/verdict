@@ -38,10 +38,21 @@ pub fn watchable(source: &Source) -> bool {
     matches!(source, Source::Worktree | Source::Staged)
 }
 
+/// How often watch mode checks the repository for changes. Tests can shorten it
+/// via `VERDICT_WATCH_MS` so they don't wait whole seconds per reload.
+fn poll_interval() -> Duration {
+    std::env::var("VERDICT_WATCH_MS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(|ms| Duration::from_millis(ms.max(10)))
+        .unwrap_or_else(|| Duration::from_secs(1))
+}
+
 /// Follows a review's diff.
 pub struct Watch {
     repo: PathBuf,
     last: Option<Print>,
+    interval: Duration,
     next: Instant,
     /// Only these files (a session's), when set.
     pub only: Option<HashSet<String>>,
@@ -57,10 +68,12 @@ impl Watch {
         only: Option<HashSet<String>>,
         pathspec: Vec<String>,
     ) -> Watch {
+        let interval = poll_interval();
         let mut w = Watch {
             repo: repo.to_path_buf(),
             last: None,
-            next: Instant::now() + Duration::from_secs(1),
+            interval,
+            next: Instant::now() + interval,
             only,
             pathspec,
         };
@@ -71,10 +84,12 @@ impl Watch {
     /// Like [`Watch::new`], without taking an initial snapshot. Use when
     /// `auto_reload` is off and `Watch` only serves manual `Ctrl+R` reloads.
     pub fn lazy(repo: &Path, only: Option<HashSet<String>>, pathspec: Vec<String>) -> Watch {
+        let interval = poll_interval();
         Watch {
             repo: repo.to_path_buf(),
             last: None,
-            next: Instant::now() + Duration::from_secs(1),
+            interval,
+            next: Instant::now() + interval,
             only,
             pathspec,
         }
@@ -91,13 +106,14 @@ impl Watch {
         }
     }
 
-    /// Whether the diff changed since the last look. Looks at most once a second.
+    /// Whether the diff changed since the last look. Looks at most once per
+    /// `interval` (1s by default).
     pub fn changed(&mut self, source: &Source) -> bool {
         let now = Instant::now();
         if now < self.next {
             return false;
         }
-        self.next = now + Duration::from_secs(1);
+        self.next = now + self.interval;
         let p = self.print(source);
         if p.is_none() || p == self.last {
             return false;
@@ -164,6 +180,7 @@ mod tests {
         let w = Watch {
             repo: PathBuf::new(),
             last: None,
+            interval: Duration::from_secs(1),
             next: Instant::now(),
             only: Some(["src/a.rs".to_owned()].into()),
             pathspec: vec!["src/".into()],

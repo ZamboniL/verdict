@@ -163,12 +163,14 @@ pub fn run(
     let mut idle = Instant::now();
     let mut waiting: Option<Instant> = None;
     let mut queue: std::collections::VecDeque<Value> = Default::default();
+    let mut poll_ms = 1u64;
     loop {
         // Watch mode reloads on its own, as the interfaces do every frame.
         match reload(&repo, &mut review, &mut drafts, false) {
             Ok(Some(msg)) => {
                 run.emit("reload", &review, json!({ "message": msg }));
                 waiting = None;
+                poll_ms = 1;
             }
             Ok(None) => {}
             Err(e) => run.emit("error", &review, json!({ "error": e })),
@@ -177,8 +179,9 @@ pub fn run(
             if Instant::now() > until {
                 run.emit("timeout", &review, json!({}));
                 waiting = None;
+                poll_ms = 1;
             } else {
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
         }
@@ -188,10 +191,12 @@ pub fn run(
                 run.emit("closed", &review, json!({ "reason": "no command for 30s" }));
                 return Ok(None);
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(poll_ms));
+            poll_ms = (poll_ms * 2).min(5);
             continue;
         };
         idle = Instant::now();
+        poll_ms = 1;
         let action = c["do"].as_str().unwrap_or_default();
         let note = c["note"].as_str().unwrap_or_default().to_owned();
         let decision = match action {
@@ -289,7 +294,7 @@ fn peek(repo: &Path, r: &mut Review, c: &Value) -> Result<Value, String> {
         if Instant::now() > until {
             return Err("symbol search took over 20s".into());
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(2));
     }
     if let Some(i) = c["select"].as_u64() {
         p.select(i as usize);

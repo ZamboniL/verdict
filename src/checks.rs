@@ -267,10 +267,18 @@ mod tests {
     #[test]
     fn checks_stop_when_the_review_ends() {
         let dir = crate::testutil::temp_dir("checks-stop");
-        let c = Checks::start(&dir, &["sleep 1; touch late".into()], || {});
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let c = Checks::start(
+            &dir,
+            &["touch started; sleep 0.25; touch late".into()],
+            || {},
+        );
+        let t = Instant::now();
+        while !dir.join("started").exists() && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(dir.join("started").exists(), "the check didn't start");
         drop(c);
-        std::thread::sleep(std::time::Duration::from_millis(1800));
+        std::thread::sleep(std::time::Duration::from_millis(400));
         assert!(
             !dir.join("late").exists(),
             "the check ran on after the review"
@@ -288,7 +296,7 @@ mod tests {
         };
         let _c = Checks::start(
             Path::new(&dir),
-            &["touch started; sleep 1; touch late".into()],
+            &["touch started; sleep 0.25; touch late".into()],
             || {},
         );
         std::thread::sleep(std::time::Duration::from_secs(10));
@@ -314,13 +322,13 @@ mod tests {
             .unwrap();
         let t = Instant::now();
         while !dir.join("started").exists() && t.elapsed().as_secs() < 10 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(dir.join("started").exists(), "the check didn't start");
         let group = format!("-{}", child.id());
         quiet("kill", &["-INT", "--", &group]);
         let _ = child.wait();
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::thread::sleep(std::time::Duration::from_millis(400));
         let late = dir.join("late").exists();
         quiet("kill", &["-KILL", "--", &group]);
         assert!(!late, "the check ran on after verdict was interrupted");

@@ -51,7 +51,7 @@ fn watch_ignores_staging_and_drops_committed_files() {
     let mut r = w.review(&["--watch"]);
     r.open().unwrap();
     w.git(&["add", "a.txt"]);
-    r.send(json!({ "do": "wait_reload", "timeout_ms": 2500 }));
+    r.send(json!({ "do": "wait_reload", "timeout_ms": 400 }));
     let s = r.expect("timeout");
     assert_eq!(s.changes("a.txt"), ["-a", "+a2"]);
     w.git(&["commit", "-qm", "agent"]);
@@ -114,7 +114,7 @@ fn watch_ignores_ignored_files() {
     let mut r = w.review(&["--watch"]);
     r.open().unwrap();
     w.write("build.log", "noise\n");
-    r.send(json!({ "do": "wait_reload", "timeout_ms": 2500 }));
+    r.send(json!({ "do": "wait_reload", "timeout_ms": 400 }));
     r.expect("timeout");
     r.quit();
     r.finish();
@@ -129,7 +129,7 @@ fn watch_keeps_to_its_pathspec() {
     let mut r = w.review(&["--watch", "--", "src"]);
     assert!(r.open().unwrap().files().is_empty());
     w.write("docs/b.md", "b2\n");
-    r.send(json!({ "do": "wait_reload", "timeout_ms": 2500 }));
+    r.send(json!({ "do": "wait_reload", "timeout_ms": 400 }));
     assert!(r.expect("timeout").files().is_empty());
     w.write("src/a.rs", "a2\n");
     let s = r.expect("reload");
@@ -165,7 +165,7 @@ fn watch_settles_on_the_last_of_quick_edits() {
     // However many reloads the burst caused, the last one shows the last edit.
     let mut last = r.expect("reload");
     loop {
-        r.send(json!({ "do": "wait_reload", "timeout_ms": 1500 }));
+        r.send(json!({ "do": "wait_reload", "timeout_ms": 300 }));
         let v = r.next().unwrap();
         if v["event"] == "timeout" {
             break;

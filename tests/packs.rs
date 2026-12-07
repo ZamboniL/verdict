@@ -8,9 +8,10 @@
 //! `[[output]]` to `verdict pack output`. See tests/packs/README.md for the format.
 //!
 //! Starting processes is most of what this costs, on Windows above all, so the
-//! cases run in batches before the tests report: one `git fast-import` commits
-//! every case to a shared repository, each case's repository is a clone of it, and
-//! each `verdict` run takes a whole batch. The tests then compare what came back.
+//! cases run in batches before the tests report: cases with non-overlapping paths
+//! share a repository, one `git fast-import` commits every bucket to a shared
+//! repository, each bucket's repository is a clone of it, and each `verdict` run
+//! takes a whole batch. The tests then compare what came back.
 
 use libtest_mimic::{Arguments, Trial};
 use std::collections::HashMap;
@@ -180,20 +181,49 @@ fn all_flags(cases: &[&Case], threads: usize) -> Vec<Result<String, String>> {
     // No user or system git config, and no verdict config, so only the pack decides.
     std::fs::write(root.join("gitconfig"), "[core]\n\tautocrlf = false\n").unwrap();
 
-    // Every case's commit, each on a branch of its own, in one shared repository.
+    // Pack cases with non-overlapping paths into the same repository so we clone
+    // and diff a handful of repositories instead of hundreds.
+    let mut buckets: Vec<Vec<usize>> = Vec::new();
+    let mut bucket_paths: Vec<Vec<String>> = Vec::new();
+    let mut bucket_of = vec![0usize; cases.len()];
+    for (i, c) in cases.iter().enumerate() {
+        let low = c.path.to_ascii_lowercase();
+        let pos = bucket_paths.iter().position(|paths| {
+            !paths
+                .iter()
+                .any(|p| p == &low || path_prefix(p, &low) || path_prefix(&low, p))
+        });
+        let bi = match pos {
+            Some(bi) => {
+                buckets[bi].push(i);
+                bucket_paths[bi].push(low);
+                bi
+            }
+            None => {
+                let bi = buckets.len();
+                buckets.push(vec![i]);
+                bucket_paths.push(vec![low]);
+                bi
+            }
+        };
+        bucket_of[i] = bi;
+    }
+
+    // Every bucket's commit, each on a branch of its own, in one shared repository.
     git(&root, &["init", "-q", "--bare", "cases.git"], None).unwrap();
     let mut stream = Vec::new();
-    for (i, c) in cases.iter().enumerate() {
+    for (bi, bucket) in buckets.iter().enumerate() {
         stream.extend(
-            format!(
-                "commit refs/heads/c{i}\ncommitter t <t@t> 0 +0000\ndata 3\nold\nM 100644 inline {}\ndata {}\n",
-                quote(&c.path),
-                c.old.len()
-            )
-            .bytes(),
+            format!("commit refs/heads/b{bi}\ncommitter t <t@t> 0 +0000\ndata 3\nold\n").bytes(),
         );
-        stream.extend(c.old.bytes());
-        stream.push(b'\n');
+        for &i in bucket {
+            let c = cases[i];
+            stream.extend(
+                format!("M 100644 inline {}\ndata {}\n", quote(&c.path), c.old.len()).bytes(),
+            );
+            stream.extend(c.old.bytes());
+            stream.push(b'\n');
+        }
     }
     git(
         &root.join("cases.git"),
@@ -202,22 +232,24 @@ fn all_flags(cases: &[&Case], threads: usize) -> Vec<Result<String, String>> {
     )
     .unwrap();
 
-    // A clone per case, with the change made.
-    let ids: Vec<usize> = (0..cases.len()).collect();
+    // A clone per bucket, with each case's change made.
+    let ids: Vec<usize> = (0..buckets.len()).collect();
     let made: Vec<Result<(), String>> = in_parallel(&ids, threads, |chunk| {
-        for &i in chunk {
-            let repo = format!("c{i}");
+        for &bi in chunk {
+            let repo = format!("b{bi}");
             git(
                 &root,
                 &["clone", "-q", "-b", &repo, "cases.git", &repo],
                 None,
             )?;
-            let c = cases[i];
-            let file = root.join(&repo).join(&c.path);
-            if c.deleted {
-                std::fs::remove_file(&file).map_err(|e| e.to_string())?;
-            } else {
-                std::fs::write(&file, &c.new).map_err(|e| e.to_string())?;
+            for &i in &buckets[bi] {
+                let c = cases[i];
+                let file = root.join(&repo).join(&c.path);
+                if c.deleted {
+                    std::fs::remove_file(&file).map_err(|e| e.to_string())?;
+                } else {
+                    std::fs::write(&file, &c.new).map_err(|e| e.to_string())?;
+                }
             }
         }
         Ok(())
@@ -230,9 +262,9 @@ fn all_flags(cases: &[&Case], threads: usize) -> Vec<Result<String, String>> {
     let printed = in_parallel(&ids, threads, |chunk| {
         let mut args = vec!["pack".to_string(), "flags".to_string()];
         // Two at least, so every line names its repository.
-        args.extend(chunk.iter().map(|i| format!("c{i}")));
+        args.extend(chunk.iter().map(|bi| format!("b{bi}")));
         if chunk.len() == 1 {
-            args.push(format!("c{}", chunk[0]));
+            args.push(format!("b{}", chunk[0]));
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         verdict(&args, Some(&root), "")
@@ -261,7 +293,8 @@ fn all_flags(cases: &[&Case], threads: usize) -> Vec<Result<String, String>> {
         .iter()
         .enumerate()
         .map(|(i, c)| {
-            let raised = flags.get(format!("c{i}").as_str());
+            let repo = format!("b{}", bucket_of[i]);
+            let raised = flags.get(repo.as_str());
             Ok(sorted(
                 raised
                     .into_iter()
@@ -271,6 +304,11 @@ fn all_flags(cases: &[&Case], threads: usize) -> Vec<Result<String, String>> {
             ))
         })
         .collect()
+}
+
+/// Whether `a` is a directory prefix of `b` (both lowercased, `/`-separated).
+fn path_prefix(a: &str, b: &str) -> bool {
+    b.strip_prefix(a).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// `f` on `items` split into up to `threads` chunks, one thread each; the results
