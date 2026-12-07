@@ -141,6 +141,10 @@ layout = "unified"
 # checks = ["cargo test"]
 # Where the agent is asked to add rules made with `!`, under a "Review rules" heading.
 # rules_file = "CLAUDE.md"
+# Bounce the agent back once before opening a hook review if unexplained
+# high-severity (or "medium") risk flags are present. Default "off".
+# gate = "high"
+# gate_max_bounces = 1
 
 [highlight]
 # Any builtin theme (`verdict themes` lists them) or the name of a theme you drop

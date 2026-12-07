@@ -534,4 +534,20 @@ mod tests {
         assert_eq!(trusted.checks, ["cargo test"]);
         assert!(trusted.untrusted_repo_checks.is_empty());
     }
+
+    #[test]
+    fn parses_gate_settings() {
+        assert_eq!(ReviewConfig::default().gate, GateLevel::Off);
+        assert_eq!(ReviewConfig::default().gate_max_bounces, 1);
+
+        let high = parse("[review]\ngate = true\ngate_max_bounces = 2\n");
+        assert_eq!(high.gate, GateLevel::High);
+        assert_eq!(high.gate_max_bounces, 2);
+
+        let med = parse("[review]\ngate = \"medium\"\n");
+        assert_eq!(med.gate, GateLevel::Medium);
+
+        let overlaid = overlay_repo(&med, "[review]\ngate = \"off\"\n", true);
+        assert_eq!(overlaid.gate, GateLevel::Off);
+    }
 }

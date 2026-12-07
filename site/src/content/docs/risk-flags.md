@@ -6,8 +6,9 @@ slug: docs/risk-flags
 Risk flags highlight hunks and files that deserve a closer look: a deleted
 test, a swallowed error, or a possible secret. Because verdict finds them with
 pattern matching, treat them as pointers rather than proof: they can miss
-issues or flag harmless code. Risk flags are only for you and are never sent to
-the agent.
+issues or flag harmless code. Risk flags are only for you and aren't sent to
+the agent unless you enable the [`gate`](configuration.md#gate) option for hook
+reviews.
 
 Flags appear in the file heading, the file rail, and above the flagged hunk,
 colored by severity. Flagged files sort to the top of the review. To list flags

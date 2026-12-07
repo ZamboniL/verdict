@@ -11,6 +11,14 @@ use toml_edit::{DocumentMut, Item, Value};
 /// Default syntax theme for the Stone Light window palette.
 pub const DEFAULT_LIGHT_THEME: &str = "light-plus";
 
+fn gate_str(g: crate::config::GateLevel) -> &'static str {
+    match g {
+        crate::config::GateLevel::Off => "off",
+        crate::config::GateLevel::High => "high",
+        crate::config::GateLevel::Medium => "medium",
+    }
+}
+
 /// All user-configurable settings from `config.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -34,6 +42,10 @@ pub struct Settings {
     pub rules_file: String,
     /// `[review] commit_when_approved`: ask agent to commit when all approved.
     pub commit_when_approved: bool,
+    /// `[review] gate`: `"off"`, `"high"`, or `"medium"`.
+    pub gate: String,
+    /// `[review] gate_max_bounces`: max automatic bounces per turn.
+    pub gate_max_bounces: u8,
     /// `[review] noise_defaults`: include built-in lockfile/generated globs.
     pub noise_defaults: bool,
     /// `[review] noise`: extra noise globs.
@@ -62,6 +74,8 @@ impl Default for Settings {
             order: if review.risk_order { "risk" } else { "path" }.into(),
             rules_file: review.rules_file,
             commit_when_approved: review.commit_when_approved,
+            gate: gate_str(review.gate).into(),
+            gate_max_bounces: review.gate_max_bounces,
             noise_defaults: review.noise_defaults,
             noise: review.noise,
             checks: review.checks,
@@ -154,6 +168,8 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         order: if review.risk_order { "risk" } else { "path" }.into(),
         rules_file: review.rules_file,
         commit_when_approved: review.commit_when_approved,
+        gate: gate_str(review.gate).into(),
+        gate_max_bounces: review.gate_max_bounces,
         noise_defaults: review.noise_defaults,
         noise: review.noise,
         checks: review.checks,
@@ -245,6 +261,7 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
         ),
         ("review", "order", &old.order, &new.order),
         ("review", "rules_file", &old.rules_file, &new.rules_file),
+        ("review", "gate", &old.gate, &new.gate),
     ];
     for (table, key, o, n) in strs {
         if o != n {
@@ -275,6 +292,15 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
             "review",
             "commit_when_approved",
             new.commit_when_approved.into(),
+        )?;
+    }
+
+    if old.gate_max_bounces != new.gate_max_bounces {
+        set(
+            &mut doc,
+            "review",
+            "gate_max_bounces",
+            i64::from(new.gate_max_bounces).into(),
         )?;
     }
 

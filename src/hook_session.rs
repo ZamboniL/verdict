@@ -111,6 +111,9 @@ pub struct SessionState {
     /// starts with the commit asked for, so approving the fixes grants it.
     #[serde(default)]
     pub commit_next: bool,
+    /// Number of times the pre-stop gate has bounced this turn back to the agent.
+    #[serde(default)]
+    pub gate_bounces: u8,
 }
 
 impl SessionState {
@@ -393,6 +396,7 @@ pub fn prompt_submit(
     state.note_repo(cwd);
     if !continuing {
         state.open = true;
+        state.gate_bounces = 0;
         state.turn_from = transcript.and_then(|t| std::fs::metadata(t).ok().map(|m| m.len()));
         state.turn_touched.clear();
         state.bash_pre.clear();
@@ -615,11 +619,26 @@ pub fn finish_stop(id: &str, blocked: bool, asked: Option<Vec<Asked>>, turn_to: 
     }
     state.turn_touched.clear();
     state.bash_pre.clear();
+    state.gate_bounces = 0;
     state.open = blocked;
     if let Some(a) = asked {
         state.asked = a;
     }
     gc_blobs(&sdir, &state);
+    save(&sdir, &state);
+}
+
+/// Record that the pre-stop gate bounced the agent back for this turn, keeping
+/// `open` and `turn_touched` intact so the next `Stop` reviews the same files.
+pub fn record_gate_bounce(id: &str) {
+    let Some(sdir) = session_dir(id) else {
+        return;
+    };
+    let Some(mut state) = load(id) else {
+        return;
+    };
+    state.gate_bounces = state.gate_bounces.saturating_add(1);
+    state.open = true;
     save(&sdir, &state);
 }
 

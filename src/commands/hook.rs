@@ -211,6 +211,14 @@ impl Hook {
             self.allow(Event::Stop);
             return;
         }
+        let review_cfg = config::load_for(&review_root);
+        if state.gate_bounces < review_cfg.gate_max_bounces
+            && let Some(msg) = gate_message(&review_root, &files, &review_cfg)
+        {
+            hook_session::record_gate_bounce(sess);
+            println!("{}", self.agent.block_reply(&msg));
+            return;
+        }
         let shown: HashSet<String> = files
             .iter()
             .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
@@ -231,7 +239,7 @@ impl Hook {
             .transcript_path()
             .and_then(|t| self.agent.turn(t, &review_root, state.turn_from, turn_to));
         review.prior = state.asked;
-        review.cfg = config::load_for(&review_root);
+        review.cfg = review_cfg;
         // Ctrl+R reads this session's files again, e.g. after you fixed one by hand.
         review.watch = Some(crate::watch::Watch::lazy(
             &review_root,
@@ -390,6 +398,90 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
         done.push("nothing to commit: the reviewed files already match HEAD".into());
     }
     Ok(done)
+}
+
+/// Build the pre-stop gate message when `cfg.gate` is enabled and at least one
+/// flag at or above its threshold has no agent note explaining it.
+fn gate_message(
+    repo: &Path,
+    files: &[crate::diff::FileDiff],
+    cfg: &config::ReviewConfig,
+) -> Option<String> {
+    let min_sev = match cfg.gate {
+        config::GateLevel::Off => return None,
+        config::GateLevel::High => crate::risk::Severity::High,
+        config::GateLevel::Medium => crate::risk::Severity::Medium,
+    };
+    if cfg.gate_max_bounces == 0 {
+        return None;
+    }
+    let insights = crate::risk::analyze(Some(repo), files, cfg);
+    let placed = crate::notes::place(
+        &crate::notes::Live::new(repo, crate::notes::NoteFile::default()).read(),
+        files,
+    );
+
+    let mut items = Vec::new();
+    for (fi, (file, insight)) in files.iter().zip(&insights).enumerate() {
+        let has_file_note = placed.summary_of(fi).is_some() || placed.on_file(fi).next().is_some();
+        let has_any_note =
+            has_file_note || placed.by_file.get(fi).is_some_and(|list| !list.is_empty());
+
+        for flag in &insight.flags {
+            if flag.kind.severity() < min_sev {
+                continue;
+            }
+            let explained = match flag.hunk {
+                Some(hi) => has_file_note || placed.on_hunk(fi, hi).next().is_some(),
+                None => has_any_note,
+            };
+            if explained {
+                continue;
+            }
+            let location = match (flag.hunk, flag.line) {
+                (Some(hi), Some(li)) => {
+                    let line_no = file
+                        .hunks
+                        .get(hi)
+                        .and_then(|h| h.lines.get(li))
+                        .and_then(|l| l.new_no.or(l.old_no));
+                    match line_no {
+                        Some(n) => format!("`{}:{n}` (hunk {})", file.path, hi + 1),
+                        None => format!("`{}` (hunk {})", file.path, hi + 1),
+                    }
+                }
+                (Some(hi), None) => format!("`{}` (hunk {})", file.path, hi + 1),
+                (None, _) => format!("`{}`", file.path),
+            };
+            // Never echo a possible secret value back into the agent transcript.
+            let detail = if flag.kind == crate::risk::FlagKind::Secret || flag.detail.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", flag.detail.trim())
+            };
+            items.push(format!("- {location}: {}{detail}", flag.kind.label()));
+        }
+    }
+
+    if items.is_empty() {
+        return None;
+    }
+
+    let severity_word = match cfg.gate {
+        config::GateLevel::High => "high-severity",
+        config::GateLevel::Medium => "medium- or high-severity",
+        config::GateLevel::Off => unreachable!(),
+    };
+    Some(format!(
+        "# Pre-review check\n\n\
+         Before opening the review for the user, verdict flagged {severity_word} changes \
+         with no explanation:\n\n\
+         {}\n\n\
+         Fix any unintended issues, or explain why each change is intentional with \
+         `verdict note PATH:LINE \"reason\"` (or `verdict note --file PATH \"reason\"`), \
+         then finish your turn.",
+        items.join("\n")
+    ))
 }
 
 #[cfg(test)]

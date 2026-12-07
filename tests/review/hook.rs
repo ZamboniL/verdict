@@ -1091,3 +1091,70 @@ fn hook_relays_the_commit_a_review_asked_for() {
     assert_eq!(w.git(&["log", "-1", "--format=%s"]).trim(), "Change a");
     assert_eq!(w.git(&["status", "--porcelain"]).trim(), "");
 }
+
+#[test]
+fn hook_pre_stop_gate_bounces_once_and_respects_notes() {
+    let w = World::with(
+        "hook-gate",
+        &[
+            (".verdict.toml", "version = 1\n[review]\ngate = \"high\"\n"),
+            (
+                "src/lib.rs",
+                "pub fn add(a: i32, b: i32) -> i32 { a + b }\n\n#[test]\nfn keeps_working() {\n    assert_eq!(add(1, 2), 3);\n}\n",
+            ),
+        ],
+    );
+    let agent = Agent::new(&w, "s1");
+    agent.prompt("clean up lib.rs");
+    // Remove the test without leaving an agent note.
+    agent.edit(
+        "src/lib.rs",
+        "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+    );
+
+    // First Stop: pre-stop gate bounces the agent back without opening the review.
+    let bounced = agent.fire_hook("Stop", json!({}));
+    let reply: serde_json::Value = serde_json::from_str(&bounced).unwrap();
+    assert_eq!(reply["decision"], "block", "{bounced}");
+    let reason = reply["reason"].as_str().unwrap_or("");
+    assert!(reason.contains("# Pre-review check"), "{reason}");
+    assert!(reason.contains("test removed"), "{reason}");
+
+    // Second Stop (even without a new edit): max bounces (1) reached, so the review opens
+    // with the same file still tracked.
+    let mut r = agent.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["src/lib.rs"]);
+    r.approve_all();
+    r.submit();
+    r.finish();
+
+    // New turn: removing a test WITH a `verdict note` passes the gate immediately.
+    let agent2 = Agent::new(&w, "s2");
+    w.write(
+        "src/lib.rs",
+        "pub fn add(a: i32, b: i32) -> i32 { a + b }\n\n#[test]\nfn another() {\n    assert_eq!(add(2, 2), 4);\n}\n",
+    );
+    w.git(&["add", "-A"]);
+    w.git(&["commit", "-qm", "add another test"]);
+
+    agent2.prompt("move test elsewhere");
+    agent2.edit(
+        "src/lib.rs",
+        "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+    );
+    let note_out = w.verdict_quiet(&[
+        "note",
+        "--file",
+        "src/lib.rs",
+        "Moved test into integration suite",
+    ]);
+    assert!(note_out.status.success());
+
+    let mut r2 = agent2.stop();
+    let s2 = r2.open().unwrap();
+    assert_eq!(s2.files(), ["src/lib.rs"]);
+    r2.approve_all();
+    r2.submit();
+    r2.finish();
+}

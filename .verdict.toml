@@ -1,0 +1,5 @@
+version = 1
+
+[review]
+gate = "high"
+gate_max_bounces = 3

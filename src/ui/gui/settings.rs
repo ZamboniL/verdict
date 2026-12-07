@@ -387,6 +387,12 @@ impl App {
             s.rules_file.clone()
         };
         self.r.cfg.commit_when_approved = s.commit_when_approved;
+        self.r.cfg.gate = match s.gate.as_str() {
+            "high" => crate::config::GateLevel::High,
+            "medium" => crate::config::GateLevel::Medium,
+            _ => crate::config::GateLevel::Off,
+        };
+        self.r.cfg.gate_max_bounces = s.gate_max_bounces;
         self.r.cfg.noise_defaults = s.noise_defaults;
         self.r.cfg.noise = s.noise.clone();
         self.r.cfg.checks = s.checks.clone();
@@ -1108,6 +1114,40 @@ fn draw_review(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette) {
                 text_input(ui, &mut modal.draft.rules_file, "CLAUDE.md", 200.0, pal);
             },
         );
+        setting_row(
+            ui,
+            "Pre-stop gate",
+            "Bounce the agent back before opening a hook review when unexplained risk flags appear.",
+            pal,
+            true,
+            |ui| {
+                segmented_control(
+                    ui,
+                    &mut modal.draft.gate,
+                    &[("off", "Off"), ("high", "High"), ("medium", "Medium")],
+                    pal,
+                );
+            },
+        );
+        if modal.draft.gate != "off" {
+            setting_row(
+                ui,
+                "Max gate bounces",
+                "How many times the pre-stop gate can bounce a turn before opening the review anyway.",
+                pal,
+                true,
+                |ui| {
+                    let prev = modal.draft.gate_max_bounces.clamp(1, 3).to_string();
+                    let mut val = prev.clone();
+                    segmented_control(ui, &mut val, &[("1", "1"), ("2", "2"), ("3", "3")], pal);
+                    if val != prev
+                        && let Ok(n) = val.parse::<u8>()
+                    {
+                        modal.draft.gate_max_bounces = n;
+                    }
+                },
+            );
+        }
     });
 
     group_heading(
@@ -1390,6 +1430,10 @@ fn draw_search_results(
         "approved",
         "rules",
         "claude.md",
+        "gate",
+        "bounce",
+        "flag",
+        "stop",
         "noise",
         "lockfile",
         "glob",

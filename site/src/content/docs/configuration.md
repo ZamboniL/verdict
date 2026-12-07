@@ -183,6 +183,24 @@ Automatically turns on the [commit request](reviewing.md#asking-for-a-commit)
 questions, messages, or rules. Default `false`. Pressing `o` overrides it for
 the rest of the review.
 
+### `gate`
+
+Controls the pre-stop gate for hook reviews. Default `"off"`.
+
+| Value | Behavior |
+|---|---|
+| `"off"` or `false` | open the review immediately |
+| `"high"` or `true` | bounce the agent back before opening the review when an unexplained high-severity [risk flag](risk-flags.md) is found |
+| `"medium"` | bounce on unexplained medium- or high-severity risk flags |
+
+A flag counts as explained once the agent adds a [`verdict note`](agent-notes.md)
+on that hunk or file.
+
+### `gate_max_bounces`
+
+Maximum number of automatic pre-stop gate bounces per turn before verdict opens
+the review anyway. Default `1`. Set to `0` to disable bouncing.
+
 ## `[highlight]`
 
 ### `theme`
