@@ -324,18 +324,40 @@ pub fn commit(session: &str, message: &str) -> ExitCode {
     }
 }
 
-/// The paths git can commit: those on disk, and deleted ones git knows. A file
-/// the session made and deleted again is neither, and naming it fails `git add`.
-fn known_paths<'a>(repo: &Path, paths: &'a [String]) -> Result<Vec<&'a str>, String> {
+/// Split `paths` into:
+/// - `to_add`: paths on disk or currently in the index (safe to pass to `git add -A --`);
+/// - `to_commit`: `to_add` plus paths present in `HEAD` whose deletion is already staged
+///   (e.g. from `git mv` or `git rm`), which `git commit --` must name so the removal
+///   isn't left staged behind.
+///
+/// A file the session created and deleted again is in none of those and is left out.
+fn known_paths<'a>(repo: &Path, paths: &'a [String]) -> Result<(Vec<&'a str>, Vec<&'a str>), String> {
     let mut ls = vec!["ls-files", "-z", "--"];
     ls.extend(paths.iter().map(String::as_str));
     let out = git::run(repo, &ls).map_err(|e| e.to_string())?;
-    let tracked: std::collections::HashSet<&[u8]> = out.split(|&b| b == 0).collect();
-    Ok(paths
-        .iter()
-        .filter(|p| repo.join(p).exists() || tracked.contains(p.as_bytes()))
-        .map(String::as_str)
-        .collect())
+    let indexed: std::collections::HashSet<&[u8]> =
+        out.split(|&b| b == 0).filter(|s| !s.is_empty()).collect();
+
+    let mut head_ls = vec!["ls-tree", "-r", "--name-only", "-z", "HEAD", "--"];
+    head_ls.extend(paths.iter().map(String::as_str));
+    let head_out = git::run(repo, &head_ls).unwrap_or_default();
+    let in_head: std::collections::HashSet<&[u8]> = head_out
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut to_add = Vec::new();
+    let mut to_commit = Vec::new();
+    for p in paths {
+        let on_disk_or_index = repo.join(p).exists() || indexed.contains(p.as_bytes());
+        if on_disk_or_index {
+            to_add.push(p.as_str());
+            to_commit.push(p.as_str());
+        } else if in_head.contains(p.as_bytes()) {
+            to_commit.push(p.as_str());
+        }
+    }
+    Ok((to_add, to_commit))
 }
 
 fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
@@ -372,7 +394,7 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
     }
     let mut any = false;
     for (repo, paths) in &repos {
-        let refs = known_paths(repo, paths)?;
+        let (to_add, refs) = known_paths(repo, paths)?;
         if refs.is_empty() {
             continue;
         }
@@ -382,9 +404,11 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
         if st.trim_ascii().is_empty() {
             continue;
         }
-        let mut add = vec!["add", "-A", "--"];
-        add.extend(&refs);
-        git::run(repo, &add).map_err(|e| e.to_string())?;
+        if !to_add.is_empty() {
+            let mut add = vec!["add", "-A", "--"];
+            add.extend(&to_add);
+            git::run(repo, &add).map_err(|e| e.to_string())?;
+        }
         // Only these paths: whatever else is staged stays staged. Git's own hooks run.
         let out = std::process::Command::new("git")
             .arg("-C")
@@ -528,9 +552,37 @@ mod tests {
             .into();
         // A deleted tracked file stays, so its deletion is committed; a file made and
         // deleted again is left out.
-        assert_eq!(
-            known_paths(&dir, &paths).unwrap(),
-            ["kept.rs", "gone.rs", "new.rs"]
+        let (to_add, to_commit) = known_paths(&dir, &paths).unwrap();
+        assert_eq!(to_add, ["kept.rs", "gone.rs", "new.rs"]);
+        assert_eq!(to_commit, ["kept.rs", "gone.rs", "new.rs"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commits_git_mv_without_leaving_staged_deletion() {
+        let dir = repo("hook_git_mv");
+        std::fs::write(dir.join("old.rs"), "fn main() {}\n").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "base"]);
+
+        git(&dir, &["mv", "old.rs", "new.rs"]);
+        let paths: Vec<String> = ["old.rs", "new.rs"].map(String::from).into();
+        let (to_add, to_commit) = known_paths(&dir, &paths).unwrap();
+        assert_eq!(to_add, ["new.rs"]);
+        assert_eq!(to_commit, ["old.rs", "new.rs"]);
+
+        let mut add = vec!["add", "-A", "--"];
+        add.extend(&to_add);
+        git(&dir, &add);
+        let mut commit = vec!["commit", "-qm", "move file", "--"];
+        commit.extend(&to_commit);
+        git(&dir, &commit);
+
+        let st = crate::git::run(&dir, &["status", "--porcelain"]).unwrap();
+        assert!(
+            st.trim_ascii().is_empty(),
+            "expected clean status after committing git mv, got: {}",
+            String::from_utf8_lossy(&st)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
