@@ -3,7 +3,7 @@
 //! and the help and agent-message boxes over the review.
 
 use super::theme::{fg, pal, severity_color, status_color, tone_color};
-use super::{App, CommandPalette, Input, QuickOpen, State, Target, cells};
+use super::{App, CommandPalette, Input, QuickOpen, State, SuggestEditor, Target, cells};
 use crate::brief;
 use crate::diff::Decision;
 use crate::nav::{Peek, PeekHit, PeekPicker, PeekResult, PeekTab};
@@ -82,6 +82,9 @@ impl App {
         }
         if let State::Peek(peek) = &self.state {
             peek_box(f, area, peek);
+        }
+        if let State::SuggestEdit(ed) = &mut self.state {
+            suggest_box(f, area, ed);
         }
     }
 
@@ -405,6 +408,13 @@ impl App {
             State::ConfirmSubmit => {
                 f.render_widget(question(self.submit_question(), pal::ACCENT), status);
             }
+            State::SuggestEdit(_) => {
+                f.render_widget(self.status_line(), status);
+                f.render_widget(
+                    hint(" Ctrl+D / F2 save diff · Ctrl+O $EDITOR · Ctrl+R reset · Esc cancel"),
+                    keys,
+                );
+            }
             State::Normal
             | State::Help
             | State::Agent(_)
@@ -585,7 +595,7 @@ impl App {
     fn key_line(&self) -> Line<'static> {
         let Some(l) = self.r.lines else {
             return hint(
-                " j/k move · / find · Ctrl+P jump · Ctrl+Shift+P cmds · T tree · U/F/\\ filter · a/r/c/w hunk · ? help · S submit",
+                " j/k move · / find · Ctrl+P jump · a/r/c/w decide · p split · E suggest · ? help · S submit",
             );
         };
         let (a, b) = l.range();
@@ -596,7 +606,7 @@ impl App {
                 Style::new().fg(Color::Black).bg(pal::ACCENT),
             ),
             Span::styled(
-                " j/k move · J/K extend · c/Enter comment · Esc done · a/r hunk",
+                " j/k move · J/K extend · a/r/x lines · c/Enter comment · E suggest · Esc done",
                 fg(pal::DIM),
             ),
         ])
@@ -747,6 +757,9 @@ fn help(f: &mut Frame, area: Rect) {
         ("Enter / Esc", "save / cancel"),
         ("Alt+Enter, Ctrl+J", "new line"),
         ("Ctrl+O", "write it in $EDITOR instead"),
+        ("In suggest edit:", ""),
+        ("Ctrl+D, F2 / Esc", "save diff / cancel"),
+        ("Ctrl+O / Ctrl+R", "open in $EDITOR / reset to original"),
     ];
     let keys = HELP
         .iter()
@@ -1150,6 +1163,97 @@ fn peek_preview(f: &mut Frame, area: Rect, hit: &PeekHit) {
         ),
         area,
     );
+}
+
+fn suggest_box(f: &mut Frame, area: Rect, ed: &mut SuggestEditor) {
+    let w = area.width.saturating_sub(4).clamp(40, 100).min(area.width);
+    let h = area.height.saturating_sub(4).clamp(8, 28).min(area.height);
+    if w < 10 || h < 4 {
+        return;
+    }
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(" Suggest edit (Ctrl+D/F2 save · Ctrl+O $EDITOR · Ctrl+R reset · Esc cancel) ")
+        .border_style(fg(pal::ACCENT))
+        .style(Style::new().bg(pal::PANEL));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    let body_h = inner.height.saturating_sub(1) as usize;
+    if body_h == 0 {
+        return;
+    }
+    if ed.row < ed.scroll {
+        ed.scroll = ed.row;
+    } else if ed.row >= ed.scroll + body_h {
+        ed.scroll = ed.row + 1 - body_h;
+    }
+    let [code_area, foot_area] =
+        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+
+    let gutter_w = 5usize; // "123  "
+    let text_w = usize::from(code_area.width).saturating_sub(gutter_w).max(1);
+    let cur_prefix: String = ed.lines[ed.row].chars().take(ed.col).collect();
+    let cur_disp_x = cur_prefix.width();
+    let h_off = cur_disp_x.saturating_sub(text_w.saturating_sub(1));
+
+    let rows: Vec<Line> = ed
+        .lines
+        .iter()
+        .enumerate()
+        .skip(ed.scroll)
+        .take(body_h)
+        .map(|(idx, line)| {
+            let sliced = slice_cols(line, h_off, text_w);
+            let num_col = if idx == ed.row { pal::ACCENT } else { pal::DIM };
+            Line::from(vec![
+                Span::styled(format!("{:>3}  ", idx + 1), fg(num_col)),
+                Span::styled(sliced, fg(pal::TEXT)),
+            ])
+        })
+        .collect();
+    f.render_widget(Paragraph::new(rows), code_area);
+    f.render_widget(
+        Line::from(Span::styled(
+            " Does not edit files on disk — emits a Suggested edit diff block in feedback.",
+            fg(pal::DIM),
+        )),
+        foot_area,
+    );
+
+    let cy = ed.row - ed.scroll;
+    let cx = cur_disp_x - h_off;
+    f.set_cursor_position(Position {
+        x: code_area.x + cells(gutter_w + cx).min(code_area.width.saturating_sub(1)),
+        y: code_area.y + cells(cy).min(code_area.height.saturating_sub(1)),
+    });
+}
+
+/// Extract display columns `[skip .. skip + width]` from `s`.
+fn slice_cols(s: &str, skip: usize, width: usize) -> String {
+    let mut out = String::new();
+    let mut col = 0usize;
+    for ch in s.chars() {
+        let cw = ch.width().unwrap_or(0);
+        if col + cw <= skip {
+            col += cw;
+            continue;
+        }
+        if col >= skip + width {
+            break;
+        }
+        if col >= skip && col + cw <= skip + width {
+            out.push(ch);
+        }
+        col += cw;
+    }
+    out
 }
 
 #[cfg(test)]

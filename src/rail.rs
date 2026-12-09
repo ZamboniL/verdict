@@ -357,11 +357,13 @@ mod tests {
                     decision: d,
                     note: String::new(),
                     comments: Vec::new(),
+                    suggestions: Vec::new(),
                     mechanical: None,
                 })
                 .collect(),
             file_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
             hl: None,
             mode: crate::git::Mode::Regular,
             old_mode: None,

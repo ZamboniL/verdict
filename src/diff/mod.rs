@@ -20,7 +20,10 @@ pub(crate) use apply::versions as approved_versions;
 #[cfg(test)]
 pub use feedback::feedback;
 pub use feedback::{Extra, feedback_with};
-pub use hunks::{Pair, compute_hunks, compute_hunks_ignore_ws, cut_emph, split_pairs};
+pub use hunks::{
+    Pair, can_split_hunk, compute_hunks, compute_hunks_ignore_ws, cut_emph, format_suggested_diff,
+    split_hunk, split_pairs,
+};
 pub use load::load;
 pub(crate) use load::{Versions, build as build_file, pair_renames};
 pub use moves::Mechanical;
@@ -52,6 +55,8 @@ pub struct DLine {
     /// with (a removed line with the added line that replaces it). Empty when there's
     /// no pair or the two have too little in common for it to help.
     pub emph: Vec<Range<usize>>,
+    /// Per-line decision (`Approve` or `Reject`) when decided in line mode.
+    pub decision: Option<Decision>,
 }
 
 impl DLine {
@@ -63,6 +68,7 @@ impl DLine {
             new_no,
             text,
             emph: Vec::new(),
+            decision: None,
         }
     }
 
@@ -94,6 +100,17 @@ pub struct LineComment {
     pub text: String,
 }
 
+/// A non-destructive code edit suggested by the reviewer for a hunk or line range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuggestedEdit {
+    /// Line range in `Hunk::lines` this suggestion replaces (`None` = whole hunk).
+    pub range: Option<(usize, usize)>,
+    /// Original text that was replaced (empty when inserting at removed-only lines).
+    pub original: String,
+    /// Replacement code written by the reviewer.
+    pub edited: String,
+}
+
 /// One hunk: a changed span, its lines with context, and the reviewer's decision
 /// and notes on it.
 #[derive(Clone)]
@@ -110,6 +127,8 @@ pub struct Hunk {
     pub note: String,
     /// Comments on single lines or line ranges, kept in the order they were added.
     pub comments: Vec<LineComment>,
+    /// Suggested code edits attached to the hunk or selected lines.
+    pub suggestions: Vec<SuggestedEdit>,
     /// Set when this hunk is a moved block, formatting-only change, or import reorder.
     pub mechanical: Option<Mechanical>,
 }
@@ -128,6 +147,7 @@ impl Hunk {
             decision: Decision::Pending,
             note: String::new(),
             comments: Vec::new(),
+            suggestions: Vec::new(),
             mechanical: None,
         }
     }
@@ -135,6 +155,144 @@ impl Hunk {
     /// Line comments that have something written in them.
     pub fn written_comments(&self) -> impl Iterator<Item = &LineComment> {
         self.comments.iter().filter(|c| !c.text.trim().is_empty())
+    }
+
+    /// Whether any line inside this hunk has an individual line-level decision.
+    pub fn has_line_decisions(&self) -> bool {
+        self.lines.iter().any(|l| l.decision.is_some())
+    }
+
+    /// Whether the hunk or any changed line inside it is approved.
+    pub fn any_line_approved(&self) -> bool {
+        self.decision == Decision::Approve
+            || self.lines.iter().any(|l| {
+                l.kind != Kind::Ctx && l.is_code() && l.decision == Some(Decision::Approve)
+            })
+    }
+
+    /// Whether the hunk or any changed line inside it is rejected.
+    pub fn any_line_rejected(&self) -> bool {
+        self.decision == Decision::Reject
+            || self
+                .lines
+                .iter()
+                .any(|l| l.kind != Kind::Ctx && l.is_code() && l.decision == Some(Decision::Reject))
+    }
+
+    /// Counts `(approved, rejected, pending)` among changed code lines.
+    pub fn line_decision_counts(&self) -> (usize, usize, usize) {
+        let (mut app, mut rej, mut pen) = (0, 0, 0);
+        for l in &self.lines {
+            if l.kind == Kind::Ctx || !l.is_code() {
+                continue;
+            }
+            match l.decision.unwrap_or(self.decision) {
+                Decision::Approve => app += 1,
+                Decision::Reject => rej += 1,
+                _ => pen += 1,
+            }
+        }
+        (app, rej, pen)
+    }
+
+    /// Reconcile `self.decision` with per-line decisions: collapse uniform
+    /// approvals/rejections into `self.decision`, keep `Pending` while lines remain
+    /// undecided, and mark `Reject` when all lines are decided with at least one
+    /// rejection.
+    pub fn sync_decision_from_lines(&mut self) {
+        if !self.has_line_decisions() {
+            return;
+        }
+        let (app, rej, pen) = self.line_decision_counts();
+        let total = app + rej + pen;
+        if total == 0 {
+            for l in &mut self.lines {
+                l.decision = None;
+            }
+            return;
+        }
+        if app == total {
+            self.decision = Decision::Approve;
+            for l in &mut self.lines {
+                l.decision = None;
+            }
+        } else if rej == total {
+            self.decision = Decision::Reject;
+            for l in &mut self.lines {
+                l.decision = None;
+            }
+        } else if pen == total {
+            if matches!(self.decision, Decision::Approve | Decision::Reject) {
+                self.decision = Decision::Pending;
+            }
+            for l in &mut self.lines {
+                l.decision = None;
+            }
+        } else if pen == 0 && rej > 0 {
+            self.decision = Decision::Reject;
+        } else if matches!(self.decision, Decision::Approve | Decision::Reject) {
+            self.decision = Decision::Pending;
+        }
+    }
+
+    /// Whether this hunk has any suggested edit that changes code.
+    pub fn has_suggestions(&self) -> bool {
+        self.suggestions
+            .iter()
+            .any(|s| !format_suggested_diff(self, s).is_empty())
+    }
+
+    /// `(original, prefill)` for opening an inline suggested-edit buffer on this
+    /// hunk or `range`. `None` for non-code placeholder hunks.
+    pub fn suggest_prefill(&self, range: Option<(usize, usize)>) -> Option<(String, String)> {
+        if !self.lines.iter().any(DLine::is_code) {
+            return None;
+        }
+        match range {
+            None => {
+                let text = self
+                    .lines
+                    .iter()
+                    .filter(|l| l.kind != Kind::Del && l.is_code())
+                    .map(|l| l.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some((text.clone(), text))
+            }
+            Some((first, last)) => {
+                let last = last.min(self.lines.len().saturating_sub(1));
+                if first > last {
+                    return None;
+                }
+                let span = &self.lines[first..=last];
+                let new_lines: Vec<&str> = span
+                    .iter()
+                    .filter(|l| l.kind != Kind::Del && l.is_code())
+                    .map(|l| l.text.as_str())
+                    .collect();
+                if !new_lines.is_empty() {
+                    let text = new_lines.join("\n");
+                    return Some((text.clone(), text));
+                }
+                let del_lines: Vec<&str> = span
+                    .iter()
+                    .filter(|l| l.kind == Kind::Del && l.is_code())
+                    .map(|l| l.text.as_str())
+                    .collect();
+                if del_lines.is_empty() {
+                    return None;
+                }
+                Some((String::new(), del_lines.join("\n")))
+            }
+        }
+    }
+
+    /// Human-readable scope label for a suggested edit (`"lines 12-14"` or `"hunk"`).
+    pub fn suggest_scope(&self, range: Option<(usize, usize)>) -> String {
+        match range {
+            Some((a, b)) => self.lines_label(a, b),
+            None => "hunk".to_owned(),
+        }
     }
 
     /// "line 12", "lines 12-14", or "removed line 7" when the lines exist only on the
@@ -179,6 +337,8 @@ pub struct FileDiff {
     pub file_mode: Option<Decision>,
     /// The reason / comment for the whole file.
     pub note: String,
+    /// Ordered hunk indices split during review (so drafts and reloads can replay them).
+    pub split_ops: Vec<usize>,
 }
 
 impl FileDiff {
@@ -201,6 +361,7 @@ impl FileDiff {
             hl: None,
             file_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
         }
     }
 }
@@ -375,6 +536,22 @@ pub fn has_line_comments(files: &[FileDiff]) -> bool {
         .any(|h| h.written_comments().next().is_some())
 }
 
+/// Some hunk has a suggested edit with changes.
+pub fn has_suggestions(files: &[FileDiff]) -> bool {
+    files
+        .iter()
+        .flat_map(|f| &f.hunks)
+        .any(Hunk::has_suggestions)
+}
+
+/// Some hunk has a whole-hunk or per-line rejection.
+pub fn has_line_rejections(files: &[FileDiff]) -> bool {
+    files
+        .iter()
+        .flat_map(|f| &f.hunks)
+        .any(Hunk::any_line_rejected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +573,7 @@ mod tests {
             hl: None,
             file_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
             old: o,
             new: n,
         }

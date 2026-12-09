@@ -274,7 +274,8 @@ impl App {
         if let Some(l) = self.r.lines {
             let (a, b) = l.range();
             let what = self.r.files[l.fi].hunks[l.hi].lines_label(a, b);
-            let (mut comment, mut done) = (false, false);
+            let (mut approve, mut reject, mut clear_lines, mut comment, mut suggest, mut done) =
+                (false, false, false, false, false, false);
             egui::Frame::new()
                 .fill(pal.sidebar)
                 .inner_margin(egui::Margin::symmetric(16, 6))
@@ -290,18 +291,41 @@ impl App {
                             pal.amber_bd,
                         )
                         .on_hover_text("Picked lines: j k move, J K, drag, or Shift+click extend");
+                        if toggle_button(ui, "Approve lines", Some("a"), false, true, pal).clicked()
+                        {
+                            approve = true;
+                        }
+                        if toggle_button(ui, "Reject lines", Some("r"), false, true, pal).clicked()
+                        {
+                            reject = true;
+                        }
+                        if toggle_button(ui, "Clear", Some("x"), false, true, pal).clicked() {
+                            clear_lines = true;
+                        }
                         if toggle_button(ui, "Comment lines", Some("c"), false, true, pal).clicked()
                         {
                             comment = true;
+                        }
+                        if toggle_button(ui, "Suggest edit", Some("E"), false, true, pal).clicked()
+                        {
+                            suggest = true;
                         }
                         if text_link(ui, "Cancel (Esc)", pal.muted, pal.text).clicked() {
                             done = true;
                         }
                     });
                 });
-            if comment {
+            if approve {
+                self.set_decision(Decision::Approve);
+            } else if reject {
+                self.set_decision(Decision::Reject);
+            } else if clear_lines {
+                self.r.clear();
+            } else if comment {
                 let e = self.r.comment_lines();
                 self.effect(e);
+            } else if suggest {
+                self.open_suggest_edit();
             } else if done {
                 self.r.lines = None;
             }

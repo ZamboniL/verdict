@@ -306,7 +306,7 @@ impl App {
         }
     }
 
-    /// Shade lines picked for a comment; color the line numbers of commented lines.
+    /// Shade lines picked for a comment; color per-line decisions (`✓`/`✗`) and comments (`●`).
     fn mark_line(&self, buf: &mut Buffer, rect: Rect, fi: usize, hi: usize, lis: &[usize]) {
         let rest = after_bar(rect);
         if self
@@ -317,12 +317,24 @@ impl App {
             buf.set_style(rest, Style::new().bg(pal::PICKED));
         }
         let h = &self.r.files[fi].hunks[hi];
-        if h.comments
-            .iter()
-            .any(|c| lis.iter().any(|li| (c.first..=c.last).contains(li)))
-            && rest.width > 0
-        {
-            buf.set_string(rest.x, rest.y, "●", fg(pal::AMBER));
+        if rest.width > 0 {
+            let line_dec = lis
+                .iter()
+                .filter_map(|&li| h.lines.get(li)?.decision)
+                .find(|d| matches!(d, Decision::Approve | Decision::Reject));
+            if let Some(d) = line_dec {
+                let (sym, col) = match d {
+                    Decision::Approve => ("✓", pal::GREEN),
+                    _ => ("✗", pal::RED),
+                };
+                buf.set_string(rest.x, rest.y, sym, fg(col));
+            } else if h
+                .comments
+                .iter()
+                .any(|c| lis.iter().any(|li| (c.first..=c.last).contains(li)))
+            {
+                buf.set_string(rest.x, rest.y, "●", fg(pal::AMBER));
+            }
         }
     }
 
@@ -505,7 +517,9 @@ fn hunk_header(buf: &mut Buffer, rect: Rect, bar: Span<'static>, f: &FileDiff, h
     }
     spans.push(Span::styled(h.header.clone(), fg(pal::DIM)));
     Line::from(spans).render(rect, buf);
-    let badge = if h.decision == Decision::Pending {
+    let badge = if h.has_line_decisions() {
+        Span::styled(" partial ", Style::new().fg(Color::Black).bg(pal::AMBER))
+    } else if h.decision == Decision::Pending {
         Span::styled(" pending ", fg(pal::DIM))
     } else {
         Span::styled(

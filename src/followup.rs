@@ -16,6 +16,8 @@ pub enum AskKind {
     /// An edited hunk, from a review made when the reviewer could still edit.
     Edit,
     Ask,
+    /// A suggested edit attached to a hunk or line range.
+    Suggest,
     /// A note on the whole file.
     File,
     /// The general message.
@@ -29,6 +31,7 @@ impl AskKind {
             AskKind::Reject => "You rejected",
             AskKind::Comment => "You commented",
             AskKind::Edit => "You edited",
+            AskKind::Suggest => "You suggested an edit",
             AskKind::Ask => "You asked",
             AskKind::File => "About the file",
             AskKind::General => "You said",
@@ -38,7 +41,10 @@ impl AskKind {
     /// The agent was meant to change the code for it, so leaving its file alone
     /// means it wasn't addressed. (A question only needs an answer.)
     pub fn expects_change(self) -> bool {
-        matches!(self, AskKind::Reject | AskKind::Comment | AskKind::File)
+        matches!(
+            self,
+            AskKind::Reject | AskKind::Comment | AskKind::Suggest | AskKind::File
+        )
     }
 }
 
@@ -86,10 +92,12 @@ pub fn collect(files: &[FileDiff], general: &str) -> Vec<Asked> {
         }
         let file_reject = f.file_mode == Some(Decision::Reject) && f.file_note().is_some();
         for h in &f.hunks {
+            let line_reject = h.decision != Decision::Reject && h.any_line_rejected();
             let note = h.note.trim();
             let kind = match h.decision {
                 Decision::Reject if file_reject && note.is_empty() => None,
                 Decision::Reject => Some(AskKind::Reject),
+                _ if line_reject => Some(AskKind::Reject),
                 Decision::Comment if !note.is_empty() => Some(AskKind::Comment),
                 Decision::Ask => Some(AskKind::Ask),
                 _ => None,
@@ -97,17 +105,57 @@ pub fn collect(files: &[FileDiff], general: &str) -> Vec<Asked> {
             if let Some(kind) = kind
                 && !(kind == AskKind::Reject
                     && note.is_empty()
-                    && h.written_comments().next().is_some())
+                    && (h.written_comments().next().is_some() || h.has_suggestions()))
             {
+                let first_rej_line = if line_reject {
+                    h.lines
+                        .iter()
+                        .find(|l| l.decision == Some(Decision::Reject))
+                        .and_then(|l| l.new_no.or(l.old_no))
+                } else {
+                    None
+                };
                 out.push(Asked {
                     path: f.path.clone(),
                     kind,
                     note: if note.is_empty() {
-                        "(no reason given)".into()
+                        if line_reject {
+                            "rejected selected lines".into()
+                        } else {
+                            "(no reason given)".into()
+                        }
                     } else {
                         note.to_owned()
                     },
-                    line: Some(hunk_line(h)),
+                    line: first_rej_line.or_else(|| Some(hunk_line(h))),
+                });
+            }
+            for s in &h.suggestions {
+                let diff = crate::diff::format_suggested_diff(h, s);
+                if diff.is_empty() {
+                    continue;
+                }
+                let span = match s.range {
+                    Some((first, last)) => h
+                        .lines
+                        .get(first..=last.min(h.lines.len().saturating_sub(1)))
+                        .unwrap_or_default(),
+                    None => h.lines.as_slice(),
+                };
+                let line = span
+                    .iter()
+                    .find_map(|l| l.new_no)
+                    .or_else(|| span.iter().find_map(|l| l.old_no))
+                    .or_else(|| Some(hunk_line(h)));
+                let scope = match s.range {
+                    Some((first, last)) => h.lines_label(first, last),
+                    None => h.header.clone(),
+                };
+                out.push(Asked {
+                    path: f.path.clone(),
+                    kind: AskKind::Suggest,
+                    note: format!("{scope}: {}", s.edited.trim()),
+                    line,
                 });
             }
             for c in h.written_comments() {
@@ -231,6 +279,7 @@ mod tests {
             hl: None,
             file_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
             old: o,
             new: n,
         }
@@ -273,5 +322,20 @@ mod tests {
         assert_eq!(l.on_hunk(0, 0).collect::<Vec<_>>(), [1, 2]);
         // b.txt's comment wasn't addressed; the general note is never "unaddressed".
         assert_eq!(l.unaddressed, [3]);
+    }
+
+    #[test]
+    fn collects_suggested_edits_and_line_rejections() {
+        let mut f = file("a.txt", "a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\n");
+        let h = &mut f.hunks[0];
+        h.lines[1].decision = Some(Decision::Reject);
+        h.suggestions.push(crate::diff::SuggestedEdit {
+            range: None,
+            original: "a\nB\nc\nd\ne".into(),
+            edited: "a\nB2\nc\nd\ne".into(),
+        });
+        let asked = collect(&[f], "");
+        assert!(asked.iter().any(|a| a.kind == AskKind::Suggest));
+        assert!(AskKind::Suggest.expects_change());
     }
 }

@@ -81,6 +81,14 @@ pub(super) struct HunkCtx<'a> {
     pub collapsed: bool,
     /// Optional mechanical/move banner label (`↔ moved from ...`, `≈ formatting only`).
     pub mechanical_banner: Option<String>,
+    /// Whether this multi-change hunk can be split at internal context lines (`p`).
+    pub can_split: bool,
+    /// Scope label while the inline suggested-edit buffer is open on this hunk.
+    pub suggest_label: Option<String>,
+    /// Index in `h.suggestions` currently open inside the inline editor.
+    pub suggest_editing: Option<usize>,
+    /// Focus the inline suggested-edit box on this frame.
+    pub focus_suggest: bool,
 }
 
 /// A piece of context attached to a hunk or file (agent note, flag, prior feedback).
@@ -113,6 +121,16 @@ pub(super) struct HunkOut {
     pub line_click: Option<(usize, bool)>,
     /// A line comment's Delete button was clicked.
     pub remove_comment: Option<usize>,
+    /// Clicked `Split` in the hunk header.
+    pub split: bool,
+    /// Open the inline suggested-edit buffer (`None` = new/hunk-level, `Some(si)` = edit `si`).
+    pub suggest_open: Option<Option<usize>>,
+    /// Apply/commit the active suggested edit on this hunk.
+    pub suggest_commit: bool,
+    /// Discard edits in the active suggested-edit buffer without saving.
+    pub suggest_discard: bool,
+    /// Delete saved suggestion `si`.
+    pub suggest_remove: Option<usize>,
     /// Dragged or double-clicked the split-view divider to a new left-pane ratio.
     pub split_ratio: Option<f32>,
     /// Exact vertical spans of changed/accented rows for the overview ruler.
@@ -128,6 +146,16 @@ pub(super) struct PinnedOut {
     pub action: Option<Decision>,
     pub clear: bool,
     pub toggle_note_hide: bool,
+    pub split: bool,
+    pub suggest_open: bool,
+}
+
+#[derive(Default)]
+struct HeaderOut {
+    action: Option<Decision>,
+    toggle_note_hide: bool,
+    split: bool,
+    suggest_open: bool,
 }
 
 fn note_height_id(salt: (usize, usize)) -> egui::Id {
@@ -138,7 +166,12 @@ fn has_hunk_note(d: Decision) -> bool {
     !matches!(d, Decision::Pending | Decision::Approve)
 }
 
-pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
+pub(super) fn hunk_ui(
+    ui: &mut egui::Ui,
+    h: &mut Hunk,
+    suggest_buf: Option<&mut String>,
+    c: HunkCtx,
+) -> HunkOut {
     let pal = c.pal;
     let mut out = HunkOut {
         rect: Rect::NOTHING,
@@ -151,6 +184,11 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
         toggle_fold: false,
         line_click: None,
         remove_comment: None,
+        split: false,
+        suggest_open: None,
+        suggest_commit: false,
+        suggest_discard: false,
+        suggest_remove: None,
         split_ratio: None,
         ruler_marks: Vec::new(),
         scroll_target: None,
@@ -160,7 +198,14 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
         ui.spacing_mut().item_spacing.y = 8.0;
 
         // 1. Quiet single-line header sitting directly on the canvas
-        let head = hunk_header(ui, h, &c, &mut out.action, &mut out.toggle_note_hide);
+        let mut hdr = HeaderOut::default();
+        let head = hunk_header(ui, h, &c, &mut hdr);
+        out.action = hdr.action;
+        out.toggle_note_hide = hdr.toggle_note_hide;
+        out.split = hdr.split;
+        if hdr.suggest_open {
+            out.suggest_open = Some(None);
+        }
 
         let show_note = has_hunk_note(h.decision) && !c.note_hidden;
         let will_pin = head.top() < c.pin_y + 8.0;
@@ -265,6 +310,22 @@ pub(super) fn hunk_ui(ui: &mut egui::Ui, h: &mut Hunk, c: HunkCtx) -> HunkOut {
                 }
                 ui.add_space(5.0);
             });
+
+        // 5. Saved suggested-edit diff cards and optional active inline buffer
+        for (si, sug) in h.suggestions.iter().enumerate() {
+            if c.suggest_editing == Some(si) {
+                continue;
+            }
+            let diff_text = diff::format_suggested_diff(h, sug);
+            if diff_text.is_empty() {
+                continue;
+            }
+            let scope = h.suggest_scope(sug.range);
+            suggested_card_ui(ui, &scope, &diff_text, si, c.content_w, pal, &mut out);
+        }
+        if let (Some(label), Some(buf)) = (&c.suggest_label, suggest_buf) {
+            suggest_editor_ui(ui, buf, label, &c, &mut out);
+        }
         head
     });
 
@@ -318,7 +379,12 @@ pub(super) fn pinned_hunk_header(
 
     pui.spacing_mut().item_spacing.y = 8.0;
     pui.add_space(8.0);
-    hunk_header(&mut pui, h, c, &mut out.action, &mut out.toggle_note_hide);
+    let mut hdr = HeaderOut::default();
+    hunk_header(&mut pui, h, c, &mut hdr);
+    out.action = hdr.action;
+    out.toggle_note_hide = hdr.toggle_note_hide;
+    out.split = hdr.split;
+    out.suggest_open = hdr.suggest_open;
     if show_note {
         let nr = hunk_note(&mut pui, h, c, &mut out.clear, &mut out.toggle_note_hide);
         ui.ctx().data_mut(|d| d.insert_temp(h_id, nr.height()));
@@ -328,14 +394,9 @@ pub(super) fn pinned_hunk_header(
 
 /// Quiet single-line header on the canvas: hunk counter (and function context, if
 /// any) on the left; always-visible `Approve | Reject | Comment | Ask` bar on right.
-fn hunk_header(
-    ui: &mut egui::Ui,
-    h: &Hunk,
-    c: &HunkCtx,
-    action: &mut Option<Decision>,
-    toggle_note_hide: &mut bool,
-) -> Rect {
+fn hunk_header(ui: &mut egui::Ui, h: &Hunk, c: &HunkCtx, hdr: &mut HeaderOut) -> Rect {
     let pal = c.pal;
+    let has_code = h.lines.iter().any(diff::DLine::is_code);
     ui.allocate_ui_with_layout(
         vec2(c.content_w, 28.0),
         egui::Layout::left_to_right(Align::Center),
@@ -346,7 +407,7 @@ fn hunk_header(
             // context gets only the room it leaves.
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 if let Some(d) = decision_bar(ui, h.decision, pal) {
-                    *action = Some(d);
+                    hdr.action = Some(d);
                 }
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
@@ -371,11 +432,45 @@ fn hunk_header(
                             .clicked()
                     };
 
+                    let action_links = |ui: &mut egui::Ui| -> (bool, bool, bool) {
+                        let mut note_clicked = false;
+                        let mut split_clicked = false;
+                        let mut suggest_clicked = false;
+                        if h.has_line_decisions() {
+                            ui.label(
+                                RichText::new("partial")
+                                    .font(mono_medium(11.0))
+                                    .color(pal.amber),
+                            )
+                            .on_hover_text(
+                                "Some lines decided individually (a/r in line mode, x clears)",
+                            );
+                        }
+                        if c.can_split
+                            && text_link(ui, "Split", pal.faint, pal.text)
+                                .on_hover_text("Split multi-change hunk at internal context  (p)")
+                                .clicked()
+                        {
+                            split_clicked = true;
+                        }
+                        if has_code
+                            && text_link(ui, "Suggest", pal.faint, pal.text)
+                                .on_hover_text("Suggest an inline edit without touching disk  (E)")
+                                .clicked()
+                        {
+                            suggest_clicked = true;
+                        }
+                        if note_link(ui) {
+                            note_clicked = true;
+                        }
+                        (note_clicked, split_clicked, suggest_clicked)
+                    };
+
                     let ctx_tail = hunk_context(&h.header);
                     if !ctx_tail.is_empty() {
-                        // Leave room for the note link after it.
+                        // Leave room for trailing action links and badges.
                         let link_w = measure_width(ui, |ui| {
-                            note_link(ui);
+                            let _ = action_links(ui);
                         });
                         let gap = if link_w > 0.0 { 8.0 } else { 0.0 };
                         let room = ui.available_width() - link_w - gap;
@@ -392,8 +487,15 @@ fn hunk_header(
                         });
                     }
 
-                    if note_link(ui) {
-                        *toggle_note_hide = true;
+                    let (note_clicked, split_clicked, suggest_clicked) = action_links(ui);
+                    if note_clicked {
+                        hdr.toggle_note_hide = true;
+                    }
+                    if split_clicked {
+                        hdr.split = true;
+                    }
+                    if suggest_clicked {
+                        hdr.suggest_open = true;
                     }
                 });
             });
@@ -643,6 +745,118 @@ fn hunk_note(
         })
         .response
         .rect
+}
+
+/// A saved suggested-edit diff card attached under a hunk.
+fn suggested_card_ui(
+    ui: &mut egui::Ui,
+    scope: &str,
+    diff_text: &str,
+    si: usize,
+    content_w: f32,
+    pal: &Palette,
+    out: &mut HunkOut,
+) {
+    egui::Frame::new()
+        .fill(pal.green_bg)
+        .stroke(Stroke::new(1.0, pal.green_bd))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width((content_w - 26.0).max(0.0));
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Suggested edit · {scope}"))
+                        .font(sans_semibold(11.5))
+                        .color(pal.green),
+                );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if icon_button(ui, Icon::Trash, "Delete this suggested edit", false, pal)
+                        .clicked()
+                    {
+                        out.suggest_remove = Some(si);
+                    }
+                    if text_link(ui, "Edit", pal.muted, pal.text)
+                        .on_hover_text("Edit this suggestion  (E)")
+                        .clicked()
+                    {
+                        out.suggest_open = Some(Some(si));
+                    }
+                });
+            });
+            for line in diff_text.lines() {
+                let col = if line.starts_with('+') {
+                    pal.green
+                } else if line.starts_with('-') {
+                    pal.red
+                } else {
+                    pal.muted
+                };
+                ui.label(RichText::new(line).font(mono_light(11.5)).color(col));
+            }
+        });
+}
+
+/// Inline multi-line buffer for drafting a suggested edit (`E`).
+fn suggest_editor_ui(
+    ui: &mut egui::Ui,
+    buf: &mut String,
+    label: &str,
+    c: &HunkCtx,
+    out: &mut HunkOut,
+) {
+    let pal = c.pal;
+    egui::Frame::new()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.blue))
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width((c.content_w - 26.0).max(0.0));
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Suggest edit · {label}  (sent as diff; files on disk unchanged)"
+                    ))
+                    .font(sans_semibold(11.5))
+                    .color(pal.blue),
+                );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if super::widgets::toggle_button(ui, "Apply", None, true, true, pal)
+                        .on_hover_text("Save this suggested edit to feedback")
+                        .clicked()
+                    {
+                        out.suggest_commit = true;
+                    }
+                    if text_link(ui, "Discard", pal.muted, pal.red)
+                        .on_hover_text("Discard edits in this buffer")
+                        .clicked()
+                    {
+                        out.suggest_discard = true;
+                    }
+                });
+            });
+            let id = egui::Id::unique(("suggest_edit_box", c.id_salt.0, c.id_salt.1));
+            let rows = buf.lines().count().max(1).clamp(3, 14);
+            let resp = ui.add(
+                egui::TextEdit::multiline(buf)
+                    .id(id)
+                    .code_editor()
+                    .font(c.mono.clone())
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(rows),
+            );
+            if c.focus_suggest {
+                resp.request_focus();
+            }
+            if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                out.suggest_commit = true;
+            }
+        });
 }
 
 /// A line comment rendered inline beneath the line it ends on.

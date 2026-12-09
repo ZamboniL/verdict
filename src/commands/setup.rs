@@ -116,8 +116,8 @@ verdict note --summary "Proportional refill, plus tracing for the next step."
 ## When the review comes back
 
 - **Approved** hunks are done. Leave them as they are.
-- **Rejected** hunks are still in your code. Undo or redo each one as its reason
-  says. If you already committed one, commit the fix too.
+- **Rejected** hunks (and **Rejected lines** inside partially decided hunks) are still in your code. Undo or redo each one as its reason says. If you already committed one, commit the fix too.
+- **Suggested edits** show a `Suggested edit:` diff block with the exact change the reviewer wants. Apply it in your code (verdict never edits files on disk).
 - **Comments**: adjust as asked.
 - **Questions**: answer in your reply, and also put the answer on the question's
   lines with `verdict note PATH:LINE "answer"`, so it shows right under the

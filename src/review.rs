@@ -6,7 +6,7 @@
 
 use crate::checks::Checks;
 use crate::config::ReviewConfig;
-use crate::diff::{self, DLine, Decision, FileDiff, Hunk, LineComment};
+use crate::diff::{self, DLine, Decision, FileDiff, Hunk, LineComment, SuggestedEdit};
 use crate::followup::{self, Asked, Linked};
 use crate::git::Source;
 use crate::notes;
@@ -54,6 +54,21 @@ pub struct LineSel {
     pub cursor: usize,
     /// Preferred side in split view (`false` = old/left, `true` = new/right).
     pub right: bool,
+}
+
+/// Context for editing a [`SuggestedEdit`] in the UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuggestTarget {
+    pub fi: usize,
+    pub hi: usize,
+    /// `None` for the whole hunk, or `Some((first, last))` for a line selection.
+    pub range: Option<(usize, usize)>,
+    /// Text the suggestion replaces (new-side code, empty for deleted-only lines).
+    pub original: String,
+    /// Buffer initial contents.
+    pub prefill: String,
+    /// Index in `h.suggestions` if updating an existing suggestion.
+    pub existing: Option<usize>,
 }
 
 impl LineSel {
@@ -650,17 +665,42 @@ impl Review {
                     .zip(&b.lines)
                     .all(|(x, y)| x.kind == y.kind && x.text == y.text)
         };
+        let mut replayed = false;
         for f in &mut self.files {
             let Some(of) = old.files.iter().find(|o| o.path == f.path) else {
                 continue;
             };
+            if !of.split_ops.is_empty()
+                && f.old_bytes == of.old_bytes
+                && f.new_bytes == of.new_bytes
+            {
+                let mut hunks = f.hunks.clone();
+                let mut ok = true;
+                for &shi in &of.split_ops {
+                    if let Some(parts) = hunks.get(shi).and_then(diff::split_hunk) {
+                        hunks.splice(shi..=shi, parts);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    f.hunks = hunks;
+                    f.split_ops.clone_from(&of.split_ops);
+                    replayed = true;
+                }
+            }
             if f.file_mode.is_none() && of.file_mode.is_some() {
                 f.file_mode = of.file_mode;
                 f.note.clone_from(&of.note);
             }
             let mut used = vec![false; of.hunks.len()];
             for h in &mut f.hunks {
-                if h.decision != Decision::Pending || !h.comments.is_empty() {
+                if h.decision != Decision::Pending
+                    || !h.comments.is_empty()
+                    || h.has_line_decisions()
+                    || !h.suggestions.is_empty()
+                {
                     continue;
                 }
                 let Some(i) = of
@@ -676,8 +716,45 @@ impl Review {
                 h.decision = oh.decision;
                 h.note.clone_from(&oh.note);
                 h.comments.clone_from(&oh.comments);
+                h.suggestions.clone_from(&oh.suggestions);
+                for (dl, ol) in h.lines.iter_mut().zip(&oh.lines) {
+                    dl.decision = ol.decision;
+                }
             }
         }
+        if replayed {
+            self.flat = flat_of(&self.files);
+        }
+    }
+
+    /// Re-sync cached indices, links, notes and gaps after restoring a draft that
+    /// replayed hunk splits.
+    pub fn sync_after_draft_restore(&mut self) {
+        self.flat = flat_of(&self.files);
+        self.linked = followup::link(&self.prior, &self.files);
+        for (&fi, gaps) in &mut self.full {
+            if let Some(f) = self.files.get(fi) {
+                *gaps = f.gaps();
+            }
+        }
+        self.collapsed_hunks = self
+            .files
+            .iter()
+            .enumerate()
+            .flat_map(|(fi, f)| {
+                f.hunks.iter().enumerate().filter_map(move |(hi, h)| {
+                    h.mechanical
+                        .as_ref()
+                        .is_some_and(diff::Mechanical::is_pure)
+                        .then_some((fi, hi))
+                })
+            })
+            .collect();
+        if let Some(live) = &self.live {
+            self.notes = notes::place(&live.read(), &self.files);
+        }
+        self.sel = self.sel.min(self.flat.len().saturating_sub(1));
+        self.touch_view();
     }
 
     // ---- selection --------------------------------------------------------
@@ -795,18 +872,27 @@ impl Review {
 
     // ---- decisions --------------------------------------------------------
 
-    /// Decide the selected hunk; deciding the same again clears it. Approving moves on
-    /// to the next undecided hunk.
+    /// Decide the selected hunk (or the picked lines when line mode is active);
+    /// deciding the same again clears it. Approving a whole hunk moves on to the
+    /// next undecided hunk.
     pub fn set_decision(&mut self, d: Decision) -> Effect {
+        if self.lines.is_some() && matches!(d, Decision::Approve | Decision::Reject) {
+            return self.set_line_decision(d);
+        }
         let Some((fi, hi)) = self.sel_pair() else {
             return Effect::None;
         };
+        self.lines = None;
         let h = &mut self.files[fi].hunks[hi];
-        h.decision = if h.decision == d {
+        let had_line_dec = h.has_line_decisions();
+        h.decision = if h.decision == d && !had_line_dec {
             Decision::Pending
         } else {
             d
         };
+        for l in &mut h.lines {
+            l.decision = None;
+        }
         let dec = h.decision;
         self.dirty = true;
         self.touch();
@@ -820,13 +906,73 @@ impl Review {
         }
     }
 
-    /// Back to undecided.
+    /// Apply `d` (`Approve` or `Reject`) to the active line selection.
+    fn set_line_decision(&mut self, d: Decision) -> Effect {
+        let Some(l) = self.lines else {
+            return Effect::None;
+        };
+        let split = self.is_file_split(l.fi);
+        let targets = line_targets(&self.files[l.fi].hunks[l.hi], l.range(), split);
+        if targets.is_empty() {
+            return Effect::None;
+        }
+        let (first, last) = l.range();
+        let h = &mut self.files[l.fi].hunks[l.hi];
+        materialize_hunk_decision(h);
+        let all_same = targets.iter().all(|&i| h.lines[i].decision == Some(d));
+        let new_dec = if all_same { None } else { Some(d) };
+        for &i in &targets {
+            h.lines[i].decision = new_dec;
+        }
+        h.sync_decision_from_lines();
+        let hunk_approved = h.decision == Decision::Approve;
+        let note_ci = if new_dec == Some(Decision::Reject) {
+            let ci = ensure_line_comment(h, first, last);
+            Some(ci)
+        } else {
+            None
+        };
+        self.lines = None;
+        self.dirty = true;
+        self.touch();
+        if let Some(ci) = note_ci {
+            Effect::LineNote(l.fi, l.hi, ci)
+        } else if hunk_approved {
+            self.next_pending();
+            Effect::None
+        } else {
+            Effect::None
+        }
+    }
+
+    /// Back to undecided (or clear line decisions on the picked lines in line mode).
     pub fn clear(&mut self) {
+        if let Some(l) = self.lines {
+            let split = self.is_file_split(l.fi);
+            let targets = line_targets(&self.files[l.fi].hunks[l.hi], l.range(), split);
+            if targets.is_empty() {
+                return;
+            }
+            let h = &mut self.files[l.fi].hunks[l.hi];
+            materialize_hunk_decision(h);
+            for &i in &targets {
+                h.lines[i].decision = None;
+            }
+            h.sync_decision_from_lines();
+            self.lines = None;
+            self.dirty = true;
+            self.touch();
+            return;
+        }
         let Some((fi, hi)) = self.sel_pair() else {
             return;
         };
-        if self.files[fi].hunks[hi].decision != Decision::Pending {
-            self.files[fi].hunks[hi].decision = Decision::Pending;
+        let h = &mut self.files[fi].hunks[hi];
+        if h.decision != Decision::Pending || h.has_line_decisions() {
+            h.decision = Decision::Pending;
+            for l in &mut h.lines {
+                l.decision = None;
+            }
             self.touch();
         }
     }
@@ -847,6 +993,9 @@ impl Review {
                 let new = if undo { Decision::Pending } else { d };
                 for h in &mut f.hunks {
                     h.decision = new;
+                    for l in &mut h.lines {
+                        l.decision = None;
+                    }
                 }
                 if d == Decision::Reject {
                     f.file_mode = (!undo).then_some(Decision::Reject);
@@ -885,7 +1034,19 @@ impl Review {
     pub fn approve_all_pending(&mut self) {
         let mut any = false;
         for h in self.files.iter_mut().flat_map(|f| &mut f.hunks) {
-            if h.decision == Decision::Pending {
+            if h.has_line_decisions() {
+                let mut changed = false;
+                for l in &mut h.lines {
+                    if l.kind != diff::Kind::Ctx && l.is_code() && l.decision.is_none() {
+                        l.decision = Some(Decision::Approve);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    h.sync_decision_from_lines();
+                    any = true;
+                }
+            } else if h.decision == Decision::Pending {
                 h.decision = Decision::Approve;
                 any = true;
             }
@@ -894,6 +1055,200 @@ impl Review {
             self.dirty = true;
             self.touch();
         }
+    }
+
+    /// Split the selected hunk into smaller sub-hunks at internal context boundaries.
+    /// Returns `Some((fi, hi, part_count))` on success.
+    pub fn split_hunk(&mut self) -> Option<(usize, usize, usize)> {
+        let (fi, hi) = self.sel_pair()?;
+        let parts = diff::split_hunk(&self.files[fi].hunks[hi])?;
+        let count = parts.len();
+        let added = count.saturating_sub(1);
+        self.files[fi].hunks.splice(hi..=hi, parts);
+        self.files[fi].split_ops.push(hi);
+        self.shift_after_split(fi, hi, added);
+        self.flat = flat_of(&self.files);
+        self.select_quietly(fi, hi);
+        self.moved = true;
+        self.dirty = true;
+        self.touch();
+        Some((fi, hi, count))
+    }
+
+    /// Keep cached indices in sync when hunk `(fi, hi)` was replaced by `1 + added` hunks.
+    fn shift_after_split(&mut self, fi: usize, hi: usize, added: usize) {
+        if self.full.contains_key(&fi) {
+            self.full.insert(fi, self.files[fi].gaps());
+        }
+        shift_hunk_set(&mut self.collapsed_hunks, fi, hi, added);
+        if let Some(links) = self.linked.by_file.get_mut(fi) {
+            for (lh, _) in links.iter_mut() {
+                if let Some(h) = lh
+                    && *h > hi
+                {
+                    *h += added;
+                }
+            }
+        }
+        if let Some(notes) = self.notes.by_file.get_mut(fi) {
+            let hunks = &self.files[fi].hunks;
+            for (nh, note) in notes.iter_mut() {
+                if *nh == Some(hi) {
+                    if let Some([a, _]) = note.new_range {
+                        let at = a.saturating_sub(1);
+                        *nh =
+                            (hi..=hi + added).min_by_key(|&sub| span_dist(&hunks[sub].ctx_new, at));
+                    } else if let Some([a, _]) = note.old_range {
+                        let at = a.saturating_sub(1);
+                        *nh =
+                            (hi..=hi + added).min_by_key(|&sub| span_dist(&hunks[sub].ctx_old, at));
+                    }
+                } else if let Some(h) = nh
+                    && *h > hi
+                {
+                    *h += added;
+                }
+            }
+        }
+        for step in &mut self.notes.tour {
+            if step.file == fi
+                && let Some(h) = &mut step.hunk
+                && *h > hi
+            {
+                *h += added;
+            }
+        }
+        if let Some(l) = self.lines
+            && l.fi == fi
+        {
+            if l.hi == hi {
+                self.lines = None;
+            } else if l.hi > hi {
+                self.lines = Some(LineSel {
+                    hi: l.hi + added,
+                    ..l
+                });
+            }
+        }
+        if let Some((jfi, jhi, jli)) = self.jump_line
+            && jfi == fi
+            && jhi > hi
+        {
+            self.jump_line = Some((jfi, jhi + added, jli));
+        }
+    }
+
+    /// Build a [`SuggestTarget`] for opening the inline suggested-edit buffer on the
+    /// active line selection or selected hunk.
+    pub fn prepare_suggest_edit(&mut self) -> Option<SuggestTarget> {
+        let (fi, hi) = self.sel_pair()?;
+        let range = if let Some(l) = self.lines.filter(|l| (l.fi, l.hi) == (fi, hi)) {
+            let r = l.range();
+            if self.is_file_split(fi) {
+                Some(expand_split_range(&self.files[fi].hunks[hi], r))
+            } else {
+                Some(r)
+            }
+        } else {
+            None
+        };
+        let h = &self.files[fi].hunks[hi];
+        let existing = h.suggestions.iter().position(|s| s.range == range);
+        if let Some(idx) = existing {
+            let s = &h.suggestions[idx];
+            return Some(SuggestTarget {
+                fi,
+                hi,
+                range,
+                original: s.original.clone(),
+                prefill: s.edited.clone(),
+                existing: Some(idx),
+            });
+        }
+        let (original, prefill) = h.suggest_prefill(range)?;
+        Some(SuggestTarget {
+            fi,
+            hi,
+            range,
+            original,
+            prefill,
+            existing: None,
+        })
+    }
+
+    /// Build a [`SuggestTarget`] for editing an existing suggested edit `si`.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn prepare_existing_suggest_edit(
+        &self,
+        fi: usize,
+        hi: usize,
+        si: usize,
+    ) -> Option<SuggestTarget> {
+        let s = self.files.get(fi)?.hunks.get(hi)?.suggestions.get(si)?;
+        Some(SuggestTarget {
+            fi,
+            hi,
+            range: s.range,
+            original: s.original.clone(),
+            prefill: s.edited.clone(),
+            existing: Some(si),
+        })
+    }
+
+    /// Save (or remove, if unchanged) a suggested edit produced by the inline editor.
+    /// Returns the index of the stored suggestion if one was kept.
+    pub fn apply_suggest_edit(&mut self, target: &SuggestTarget, edited: String) -> Option<usize> {
+        let h = self.files.get_mut(target.fi)?.hunks.get_mut(target.hi)?;
+        let edited = edited.replace("\r\n", "\n");
+        let sug = SuggestedEdit {
+            range: target.range,
+            original: target.original.clone(),
+            edited,
+        };
+        let empty = sug.edited == sug.original || diff::format_suggested_diff(h, &sug).is_empty();
+        if empty {
+            if let Some(idx) = target.existing
+                && idx < h.suggestions.len()
+            {
+                h.suggestions.remove(idx);
+                self.dirty = true;
+                self.touch();
+            }
+            self.lines = None;
+            return None;
+        }
+        let idx = if let Some(idx) = target.existing
+            && idx < h.suggestions.len()
+        {
+            h.suggestions[idx] = sug;
+            idx
+        } else {
+            h.suggestions.push(sug);
+            h.suggestions.len() - 1
+        };
+        if self
+            .lines
+            .is_some_and(|l| (l.fi, l.hi) == (target.fi, target.hi))
+        {
+            self.lines = None;
+        }
+        self.dirty = true;
+        self.touch();
+        Some(idx)
+    }
+
+    /// Delete suggested edit `si` from hunk `(fi, hi)`.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn remove_suggestion(&mut self, fi: usize, hi: usize, si: usize) {
+        let Some(h) = self.files.get_mut(fi).and_then(|f| f.hunks.get_mut(hi)) else {
+            return;
+        };
+        if si >= h.suggestions.len() {
+            return;
+        }
+        h.suggestions.remove(si);
+        self.dirty = true;
+        self.touch();
     }
 
     // ---- line comments ----------------------------------------------------
@@ -1160,28 +1515,8 @@ impl Review {
         };
         let (first, last) = l.range();
         let h = &mut self.files[l.fi].hunks[l.hi];
-        // The comment on exactly these lines, or the one covering a single picked line.
-        let existing = h
-            .comments
-            .iter()
-            .position(|c| (c.first, c.last) == (first, last))
-            .or_else(|| {
-                let single = first == last;
-                h.comments
-                    .iter()
-                    .position(|c| single && (c.first..=c.last).contains(&first))
-            });
-        let ci = if let Some(ci) = existing {
-            ci
-        } else {
-            h.comments.push(LineComment {
-                first,
-                last,
-                text: String::new(),
-            });
-            h.comments.len() - 1
-        };
-        if h.decision == Decision::Pending {
+        let ci = ensure_line_comment(h, first, last);
+        if h.decision == Decision::Pending && !h.has_line_decisions() {
             h.decision = Decision::Comment;
         }
         self.dirty = true;
@@ -1199,7 +1534,11 @@ impl Review {
             return;
         }
         h.comments.remove(ci);
-        if h.decision == Decision::Comment && h.comments.is_empty() && h.note.trim().is_empty() {
+        if h.decision == Decision::Comment
+            && h.comments.is_empty()
+            && h.note.trim().is_empty()
+            && !h.has_suggestions()
+        {
             h.decision = Decision::Pending;
         }
         self.dirty = true;
@@ -1359,12 +1698,17 @@ impl Review {
                     h.decision = old_content[i].decision;
                     h.note.clone_from(&old_content[i].note);
                     h.comments.clone_from(&old_content[i].comments);
+                    h.suggestions.clone_from(&old_content[i].suggestions);
+                    for (dl, ol) in h.lines.iter_mut().zip(&old_content[i].lines) {
+                        dl.decision = ol.decision;
+                    }
                 }
             }
             if let Some(mh) = mode_hunk {
                 new_hunks.insert(0, mh);
             }
             f.hunks = new_hunks;
+            f.split_ops.clear();
             if self.full.contains_key(&fi) {
                 self.full.insert(fi, f.gaps());
             }
@@ -1443,6 +1787,8 @@ impl Review {
             || self.rules.iter().any(|r| !r.trim().is_empty())
             || self.files.iter().any(|f| f.file_note().is_some())
             || diff::has_line_comments(&self.files)
+            || diff::has_line_rejections(&self.files)
+            || diff::has_suggestions(&self.files)
     }
 
     /// Record the approvals in verdict's base (unless the review is read
@@ -1506,6 +1852,125 @@ impl Review {
     }
 }
 
+/// Shift `(file, hunk)` indices in `set` after hunk `(fi, hi)` is replaced by
+/// `1 + added` sub-hunks, dropping `(fi, hi)` itself.
+pub fn shift_hunk_set(set: &mut HashSet<(usize, usize)>, fi: usize, hi: usize, added: usize) {
+    *set = set
+        .iter()
+        .copied()
+        .filter_map(|(f, h)| {
+            if f != fi {
+                Some((f, h))
+            } else if h == hi {
+                None
+            } else if h > hi {
+                Some((f, h + added))
+            } else {
+                Some((f, h))
+            }
+        })
+        .collect();
+}
+
+/// Distance from line index `at` to `r` (0 when inside `r`).
+fn span_dist(r: &std::ops::Range<usize>, at: usize) -> usize {
+    if r.contains(&at) || r.start == at {
+        0
+    } else if at < r.start {
+        r.start - at
+    } else {
+        at + 1 - r.end
+    }
+}
+
+/// Changed code line indices within `range` (expanding paired rows in split view).
+fn line_targets(h: &Hunk, range: (usize, usize), split: bool) -> Vec<usize> {
+    let (a, b) = range;
+    let is_changed = |i: usize| {
+        h.lines
+            .get(i)
+            .is_some_and(|l| l.kind != diff::Kind::Ctx && l.is_code())
+    };
+    if !split {
+        return (a..=b).filter(|&i| is_changed(i)).collect();
+    }
+    let mut out = Vec::new();
+    for (left, right) in diff::split_pairs(&h.lines) {
+        let hits = left.is_some_and(|i| (a..=b).contains(&i))
+            || right.is_some_and(|i| (a..=b).contains(&i));
+        if !hits {
+            continue;
+        }
+        if let Some(i) = left
+            && is_changed(i)
+            && !out.contains(&i)
+        {
+            out.push(i);
+        }
+        if let Some(i) = right
+            && is_changed(i)
+            && !out.contains(&i)
+        {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Expand a split-view selection range to cover paired old/new lines on the same rows.
+fn expand_split_range(h: &Hunk, range: (usize, usize)) -> (usize, usize) {
+    let (mut first, mut last) = range;
+    for (left, right) in diff::split_pairs(&h.lines) {
+        let hits = left.is_some_and(|i| (range.0..=range.1).contains(&i))
+            || right.is_some_and(|i| (range.0..=range.1).contains(&i));
+        if hits {
+            if let Some(i) = left {
+                first = first.min(i);
+                last = last.max(i);
+            }
+            if let Some(i) = right {
+                first = first.min(i);
+                last = last.max(i);
+            }
+        }
+    }
+    (first, last)
+}
+
+/// Before mutating individual lines, push whole-hunk `Approve`/`Reject` onto every
+/// changed code line so untouched lines keep their existing decision.
+fn materialize_hunk_decision(h: &mut Hunk) {
+    if matches!(h.decision, Decision::Approve | Decision::Reject) {
+        for l in &mut h.lines {
+            if l.kind != diff::Kind::Ctx && l.is_code() && l.decision.is_none() {
+                l.decision = Some(h.decision);
+            }
+        }
+        h.decision = Decision::Pending;
+    }
+}
+
+/// Find the comment on `(first, last)` (or wrapping a single line), or append an empty one.
+fn ensure_line_comment(h: &mut Hunk, first: usize, last: usize) -> usize {
+    h.comments
+        .iter()
+        .position(|c| (c.first, c.last) == (first, last))
+        .or_else(|| {
+            let single = first == last;
+            h.comments
+                .iter()
+                .position(|c| single && (c.first..=c.last).contains(&first))
+        })
+        .unwrap_or_else(|| {
+            h.comments.push(LineComment {
+                first,
+                last,
+                text: String::new(),
+            });
+            h.comments.len() - 1
+        })
+}
+
 /// (file index, hunk index) for every hunk, in display order.
 fn flat_of(files: &[FileDiff]) -> Vec<(usize, usize)> {
     files
@@ -1538,6 +2003,7 @@ pub(crate) mod tests {
             file_mode: None,
             old_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
             old: o,
             new: n,
         }
@@ -2062,5 +2528,112 @@ pub(crate) mod tests {
         // The Turn overview includes a Guided tour section.
         let secs = crate::brief::sections(&r);
         assert!(secs.iter().any(|s| s.title == "Guided tour"));
+    }
+
+    #[test]
+    fn split_hunk_breaks_multi_change_hunk_and_shifts_indices() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n";
+        let new = "a\nB\nc\nd\ne\nf\ng\nH\ni\nj\n";
+        let mut r = Review::new(vec![file("a.rs", old, new)], false, Source::Worktree);
+        assert_eq!(r.files[0].hunks.len(), 1);
+        assert!(diff::can_split_hunk(&r.files[0].hunks[0]));
+        let res = r.split_hunk().unwrap();
+        assert_eq!(res, (0, 0, 2));
+        assert_eq!(r.files[0].hunks.len(), 2);
+        assert_eq!(r.files[0].split_ops, vec![0]);
+        assert!(!diff::can_split_hunk(&r.files[0].hunks[0]));
+        // Approving the first sub-hunk leaves the second pending and folds only B into apply.
+        r.set_decision(Approve);
+        assert_eq!(r.files[0].hunks[0].decision, Approve);
+        assert_eq!(r.files[0].hunks[1].decision, Pending);
+    }
+
+    #[test]
+    fn line_level_approve_and_reject_in_unified_and_split() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let new = "a\nB\nc\nd\ne\nF\ng\nh\n";
+        let mut r = Review::new(vec![file("a.rs", old, new)], false, Source::Worktree);
+        // Pick B (hunk line 2) and approve it; F stays pending.
+        let b_idx = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.text == "B")
+            .unwrap();
+        r.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: b_idx,
+            cursor: b_idx,
+            right: true,
+        });
+        assert_eq!(r.set_decision(Approve), Effect::None);
+        assert_eq!(r.files[0].hunks[0].decision, Pending);
+        assert!(r.files[0].hunks[0].has_line_decisions());
+
+        // Pick F in split view on its Del row and reject -> rejects paired Add too & opens note.
+        r.split = true;
+        let f_del = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.text == "f")
+            .unwrap();
+        let f_add = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.text == "F")
+            .unwrap();
+        r.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: f_del,
+            cursor: f_del,
+            right: false,
+        });
+        assert!(matches!(r.set_decision(Reject), Effect::LineNote(0, 0, 0)));
+        assert_eq!(r.files[0].hunks[0].lines[f_del].decision, Some(Reject));
+        assert_eq!(r.files[0].hunks[0].lines[f_add].decision, Some(Reject));
+        // Whole hunk was pending only because neither b/B was decided -> b is still pending!
+        assert_eq!(r.files[0].hunks[0].decision, Pending);
+        assert!(r.has_feedback());
+
+        // Approve old `b` + new `B` completely, leaving f/F rejected -> hunk decision becomes Reject,
+        // while keeping line-level partial approvals for apply/feedback!
+        let b_del = r.files[0].hunks[0]
+            .lines
+            .iter()
+            .position(|l| l.text == "b")
+            .unwrap();
+        r.lines = Some(LineSel {
+            fi: 0,
+            hi: 0,
+            anchor: b_del,
+            cursor: b_idx,
+            right: true,
+        });
+        assert_eq!(r.set_decision(Approve), Effect::None);
+        assert_eq!(r.files[0].hunks[0].decision, Reject);
+        assert!(r.files[0].hunks[0].any_line_approved());
+    }
+
+    #[test]
+    fn suggest_edit_attaches_and_removes_when_reverted() {
+        let mut r = Review::new(
+            vec![file("a.rs", "fn a() {}\n", "fn a() { 1 }\n")],
+            false,
+            Source::Worktree,
+        );
+        let t = r.prepare_suggest_edit().unwrap();
+        assert_eq!(t.original, "fn a() { 1 }");
+        let si = r.apply_suggest_edit(&t, "fn a() { 2 }".into()).unwrap();
+        assert_eq!(si, 0);
+        assert!(r.has_feedback());
+
+        // Opening again edits the existing suggestion.
+        let t2 = r.prepare_suggest_edit().unwrap();
+        assert_eq!(t2.existing, Some(0));
+        assert_eq!(t2.prefill, "fn a() { 2 }");
+        // Reverting back to original drops the suggestion.
+        assert!(r.apply_suggest_edit(&t2, t2.original.clone()).is_none());
+        assert!(r.files[0].hunks[0].suggestions.is_empty());
     }
 }

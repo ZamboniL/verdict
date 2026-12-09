@@ -3,12 +3,13 @@
 //! base (see `base.rs`). Nothing else changes. The working tree, git's index and
 //! HEAD are the agent's, and the rest of the review goes to it as feedback.
 
-use super::{BINARY, Decision, FileDiff, Hunk, MODE_CHANGED};
+use super::{BINARY, Decision, FileDiff, Hunk, Kind, MODE_CHANGED};
 use crate::git::{self, Mode};
 use std::path::Path;
 
 /// `f` with the new side of the hunks `pick` chooses and the old side of the rest.
 /// Text between hunks is identical on both sides, so it's copied from `old`.
+/// Hunks with per-line decisions fold only their approved lines into the baseline.
 fn mix(f: &FileDiff, pick: impl Fn(&Hunk) -> bool) -> Vec<String> {
     let mut out = Vec::with_capacity(f.new.len());
     let mut cur = 0;
@@ -16,6 +17,8 @@ fn mix(f: &FileDiff, pick: impl Fn(&Hunk) -> bool) -> Vec<String> {
         out.extend_from_slice(&f.old[cur..h.old.start]);
         if pick(h) {
             out.extend_from_slice(&f.new[h.new.clone()]);
+        } else if h.has_line_decisions() {
+            mix_hunk_lines(f, h, &mut out);
         } else {
             out.extend_from_slice(&f.old[h.old.clone()]);
         }
@@ -23,6 +26,47 @@ fn mix(f: &FileDiff, pick: impl Fn(&Hunk) -> bool) -> Vec<String> {
     }
     out.extend_from_slice(&f.old[cur..]);
     out
+}
+
+/// Fold only the approved lines inside a partially-decided hunk `h` into `out`.
+fn mix_hunk_lines(f: &FileDiff, h: &Hunk, out: &mut Vec<String>) {
+    let Some(first) = h
+        .lines
+        .iter()
+        .position(|l| l.kind != Kind::Ctx && l.is_code())
+    else {
+        out.extend_from_slice(&f.old[h.old.clone()]);
+        return;
+    };
+    let last = h
+        .lines
+        .iter()
+        .rposition(|l| l.kind != Kind::Ctx && l.is_code())
+        .unwrap_or(first);
+    for l in &h.lines[first..=last] {
+        let dec = l.decision.unwrap_or(h.decision);
+        match l.kind {
+            Kind::Ctx => {
+                if let Some(o) = l.old_no.and_then(|n| f.old.get(n - 1)) {
+                    out.push(o.clone());
+                }
+            }
+            Kind::Del => {
+                if dec != Decision::Approve
+                    && let Some(o) = l.old_no.and_then(|n| f.old.get(n - 1))
+                {
+                    out.push(o.clone());
+                }
+            }
+            Kind::Add => {
+                if dec == Decision::Approve
+                    && let Some(n) = l.new_no.and_then(|n| f.new.get(n - 1))
+                {
+                    out.push(n.clone());
+                }
+            }
+        }
+    }
 }
 
 /// An approved version of a file: its path and its mode and blob, or `None` when
@@ -35,16 +79,21 @@ type Pending = (String, Option<(Mode, Vec<u8>)>);
 /// The versions approving `f`'s approved hunks makes. Approving a renamed file's
 /// hunks approves the move: the old path is approved as deleted.
 pub(crate) fn versions(f: &FileDiff) -> Vec<Pending> {
-    let approved = |h: &Hunk| h.decision == Decision::Approve;
-    if !f.hunks.iter().any(approved) {
+    let whole_approved = |h: &Hunk| h.decision == Decision::Approve;
+    if !f.hunks.iter().any(Hunk::any_line_approved) {
         return Vec::new();
     }
     if !f.new_exists && f.all(Decision::Approve) {
         return vec![(f.path.clone(), None)];
     }
-    let picked = |header: &str| f.hunks.iter().find(|h| h.header == header).map(approved);
+    let picked = |header: &str| {
+        f.hunks
+            .iter()
+            .find(|h| h.header == header)
+            .map(whole_approved)
+    };
     let content = if !f.binary {
-        mix(f, approved).concat().into_bytes()
+        mix(f, whole_approved).concat().into_bytes()
     } else if picked(BINARY) == Some(false) {
         f.old_bytes.clone()
     } else {
@@ -382,6 +431,65 @@ mod tests {
         }
         apply(&dir, &files).unwrap();
         assert!(load(&dir, &git::Source::Worktree, None).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_line_decisions_fold_only_approved_lines() {
+        let dir = testutil::repo("partial-lines-apply");
+        let old = "a\nb\nc\nd\ne\nf\ng\n";
+        let new = "a\nB\nc\nd\ne\nF\ng\n";
+        std::fs::write(dir.join("t.txt"), old).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("t.txt"), new).unwrap();
+
+        let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
+        assert_eq!(files[0].hunks.len(), 1);
+        for l in &mut files[0].hunks[0].lines {
+            if matches!(l.text.as_str(), "b" | "B") {
+                l.decision = Some(Decision::Approve);
+            } else if matches!(l.text.as_str(), "f" | "F") {
+                l.decision = Some(Decision::Reject);
+            }
+        }
+        files[0].hunks[0].sync_decision_from_lines();
+        apply(&dir, &files).unwrap();
+
+        // Only b -> B was absorbed into the baseline; f -> F remains in the diff.
+        let left = load(&dir, &git::Source::Worktree, None).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].hunks.len(), 1);
+        assert!(left[0].hunks[0].lines.iter().any(|l| l.text == "f"));
+        assert!(left[0].hunks[0].lines.iter().any(|l| l.text == "F"));
+        assert!(!left[0].hunks[0].lines.iter().any(|l| l.text == "b"));
+        // Working tree on disk was never touched.
+        assert_eq!(std::fs::read_to_string(dir.join("t.txt")).unwrap(), new);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_sub_hunk_folds_independently() {
+        let dir = testutil::repo("split-hunk-apply");
+        let old = "a\nb\nc\nd\ne\nf\ng\n";
+        let new = "a\nB\nc\nd\ne\nF\ng\n";
+        std::fs::write(dir.join("t.txt"), old).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+        std::fs::write(dir.join("t.txt"), new).unwrap();
+
+        let mut files = load(&dir, &git::Source::Worktree, None).unwrap();
+        let parts = crate::diff::split_hunk(&files[0].hunks[0]).unwrap();
+        files[0].hunks.splice(0..=0, parts);
+        files[0].hunks[0].decision = Decision::Approve;
+        files[0].hunks[1].decision = Decision::Reject;
+        apply(&dir, &files).unwrap();
+
+        let left = load(&dir, &git::Source::Worktree, None).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].hunks.len(), 1);
+        assert!(left[0].hunks[0].lines.iter().any(|l| l.text == "F"));
+        assert!(!left[0].hunks[0].lines.iter().any(|l| l.text == "b"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

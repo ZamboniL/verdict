@@ -879,6 +879,16 @@ fn paint_unified_rows(
         if commented.get(li).copied().unwrap_or(false) {
             painter.circle_filled(pos2(row_rect.left() + 8.0, num_y), 3.0, pal.amber);
         }
+        if let Some(ld) = l.decision {
+            let edge = match ld {
+                diff::Decision::Approve => Some(pal.green),
+                diff::Decision::Reject => Some(pal.red),
+                _ => None,
+            };
+            if let Some(col) = edge {
+                painter.rect_filled(Rect::from_min_size(row_rect.min, vec2(3.0, rh)), 0, col);
+            }
+        }
         paint_pick(
             &painter,
             row_rect,
@@ -1148,6 +1158,16 @@ fn split_gutter(
         }
         if commented.get(li).copied().unwrap_or(false) {
             p.circle_filled(pos2(cell.left() + 8.0, num_y), 3.0, pal.amber);
+        }
+        if let Some(ld) = l.decision {
+            let edge = match ld {
+                diff::Decision::Approve => Some(pal.green),
+                diff::Decision::Reject => Some(pal.red),
+                _ => None,
+            };
+            if let Some(col) = edge {
+                p.rect_filled(Rect::from_min_size(cell.min, vec2(3.0, rh)), 0, col);
+            }
         }
         paint_pick(&p, cell, c.is_picked(li), c.cursor == Some(li), pal);
     }

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The message handed back to the agent.
 
-use super::{Counts, DLine, Decision, FileDiff, Hunk, Kind, counts, has_line_comments};
+use super::{
+    Counts, DLine, Decision, FileDiff, Hunk, Kind, counts, format_suggested_diff,
+    has_line_comments, has_line_rejections, has_suggestions,
+};
 use crate::git;
 use std::fmt::Write as _;
 
@@ -67,6 +70,8 @@ pub fn feedback_with(
     let to_address = c.reject + c.comment + c.ask + file_notes > 0
         || !general.is_empty()
         || has_line_comments(files)
+        || has_suggestions(files)
+        || has_line_rejections(files)
         || !rules.is_empty();
     if !to_address && !commit {
         return None;
@@ -214,16 +219,20 @@ fn asked(c: &Counts) -> String {
 }
 
 /// The hunks of `f` that go in the `want` section, with their indices. Line comments
-/// on a hunk that's approved or undecided go with the comments.
+/// or suggested edits on a hunk that's approved or undecided go with the comments.
 fn section_hunks(f: &FileDiff, want: Decision) -> Vec<(usize, &Hunk)> {
     f.hunks
         .iter()
         .enumerate()
-        .filter(|(_, h)| {
-            h.decision == want
-                || (want == Decision::Comment
-                    && matches!(h.decision, Decision::Approve | Decision::Pending)
-                    && h.written_comments().next().is_some())
+        .filter(|(_, h)| match want {
+            Decision::Reject => h.decision == Decision::Reject || h.any_line_rejected(),
+            Decision::Comment => {
+                h.decision == Decision::Comment
+                    || (matches!(h.decision, Decision::Approve | Decision::Pending)
+                        && !h.any_line_rejected()
+                        && (h.written_comments().next().is_some() || h.has_suggestions()))
+            }
+            _ => h.decision == want,
         })
         .collect()
 }
@@ -314,13 +323,15 @@ fn file_entry(
     }
 }
 
-/// One hunk in a section: its header, its diff, its note and its line comments.
-/// `file_note` says the file's own note already explains it.
+/// One hunk in a section: its header, its diff, its note, line comments, and
+/// suggested edits. `file_note` says the file's own note already explains it.
 fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool, want: Decision) {
     let total = f.hunks.len();
     let state = match (want, h.decision) {
         (Decision::Comment, Decision::Approve) => " (approved)",
         (Decision::Comment, Decision::Pending) => " (not reviewed yet)",
+        (Decision::Reject, Decision::Pending) if h.has_line_decisions() => " (partially rejected)",
+        (Decision::Reject, Decision::Reject) if h.has_line_decisions() => " (partially approved)",
         _ => "",
     };
     if total > 1 {
@@ -331,6 +342,19 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
     let diff = hunk_diff(h);
     let fe = fence(&diff);
     let _ = writeln!(s, "{fe}diff\n{diff}{fe}\n");
+    if want == Decision::Reject && h.has_line_decisions() {
+        let rejected_lines: Vec<DLine> = h
+            .lines
+            .iter()
+            .filter(|l| l.kind != Kind::Ctx && l.is_code() && l.decision == Some(Decision::Reject))
+            .cloned()
+            .collect();
+        if !rejected_lines.is_empty() {
+            let quote = lines_diff(&rejected_lines);
+            let fe = fence(&quote);
+            let _ = writeln!(s, "**Rejected lines:**\n{fe}diff\n{quote}{fe}\n");
+        }
+    }
     let note = h.note.trim();
     let label = match want {
         Decision::Reject => "Why it was rejected",
@@ -339,7 +363,11 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
     };
     if !note.is_empty() {
         let _ = writeln!(s, "**{label}:** {note}\n");
-    } else if want == Decision::Reject && !file_note && h.written_comments().next().is_none() {
+    } else if want == Decision::Reject
+        && !file_note
+        && h.written_comments().next().is_none()
+        && !h.has_suggestions()
+    {
         let _ = writeln!(
             s,
             "**{label}:** (no reason given; reconsider the approach)\n"
@@ -355,6 +383,18 @@ fn hunk_entry(s: &mut String, f: &FileDiff, i: usize, h: &Hunk, file_note: bool,
             h.lines_label(c.first, c.last),
             c.text.trim()
         );
+    }
+    for sug in &h.suggestions {
+        let sug_diff = format_suggested_diff(h, sug);
+        if sug_diff.is_empty() {
+            continue;
+        }
+        let fe = fence(&sug_diff);
+        let scope = sug
+            .range
+            .map(|(a, b)| format!(" (on {})", h.lines_label(a, b)))
+            .unwrap_or_default();
+        let _ = writeln!(s, "**Suggested edit:**{scope}\n{fe}diff\n{sug_diff}{fe}\n");
     }
 }
 
@@ -565,5 +605,31 @@ mod tests {
         let m = feedback_with(files, "rename it", &s1, &extra).unwrap();
         assert!(m.contains("Don't commit yet"), "{m}");
         assert!(!m.contains("hook --commit"), "{m}");
+    }
+
+    #[test]
+    fn suggested_edits_and_line_rejections_appear_in_feedback() {
+        let mut f = file("a\nb\nc\nd\ne\nf\ng\n", "a\nB\nc\nd\ne\nF\ng\n");
+        let h = &mut f.hunks[0];
+        for l in &mut h.lines {
+            if matches!(l.text.as_str(), "b" | "B") {
+                l.decision = Some(Decision::Approve);
+            } else if matches!(l.text.as_str(), "f" | "F") {
+                l.decision = Some(Decision::Reject);
+            }
+        }
+        h.sync_decision_from_lines();
+        let (orig, _) = h.suggest_prefill(None).unwrap();
+        let edited = orig.replace("\nF\n", "\nF_fixed\n");
+        h.suggestions.push(SuggestedEdit {
+            range: None,
+            original: orig,
+            edited,
+        });
+        let m = feedback(std::slice::from_ref(&f), "", &git::Source::Worktree).unwrap();
+        assert!(m.contains("**Rejected lines:**"), "{m}");
+        assert!(m.contains("+F\n"), "{m}");
+        assert!(m.contains("**Suggested edit"), "{m}");
+        assert!(m.contains("-F\n+F_fixed\n"), "{m}");
     }
 }

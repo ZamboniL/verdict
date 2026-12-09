@@ -30,6 +30,8 @@ to see the key list. On macOS, `Cmd` works in place of `Ctrl`.
 | `c` | comment on the hunk | |
 | `w` | ask a question about the hunk | |
 | `x` | clear the hunk's decision | |
+| `p` | split a multi-change hunk into smaller sub-hunks | |
+| `E` | suggest an inline edit (emits a Suggested edit diff) | |
 | `A` / `R` / `C` | approve / reject / comment on the whole file | |
 | `z` | approve all undecided hunks in noise files | |
 | `Z` | approve all undecided unchanged moved, formatting, and import-reorder hunks | |
@@ -51,7 +53,9 @@ Pressing a hunk's current decision key a second time clears it.
 | `j` / `k`, `↓` / `↑` | move line by line (across hunks) | line mode |
 | `J` / `K` | extend selection down / up | line mode |
 | `h` / `l`, `←` / `→` | switch old / new side in split view | line mode |
+| `a` / `r` / `x` | approve, reject, or clear picked lines | line mode |
 | `c`, `i`, `Enter` | comment on selected lines | line mode |
+| `E` | suggest an inline edit for selected lines | line mode |
 | `Esc` | leave line mode | line mode |
 
 ## Views and navigation
@@ -98,3 +102,5 @@ In the window, `Ctrl+Click` or right-clicking an identifier also opens Peek.
 | `Ctrl+A` / `Ctrl+E` | jump to start / end of line | terminal |
 | `Ctrl+U` / `Ctrl+K` | delete to start / end of line | terminal |
 | `Ctrl+W` | delete the previous word | terminal |
+| `Ctrl+D`, `F2` / `Esc` | save suggested edit diff / cancel | terminal (suggest) |
+| `Ctrl+O` / `Ctrl+R` | edit suggestion in `$EDITOR` / reset to original code | terminal (suggest) |

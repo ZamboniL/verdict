@@ -101,12 +101,10 @@ The message includes these sections in order, skipping any that are empty:
   forward.
 
 `## Rejected (...)`
-: Every rejected hunk with your reason (or a prompt to reconsider the approach
-  if you left the reason blank).
+: Every rejected hunk (including partially rejected hunks with a `**Rejected lines:**` block) with your reason or suggested edit, or a prompt to reconsider the approach if you left the reason blank.
 
 `## Comments (...)`
-: Commented hunks, whole-file comments, and line comments on approved or
-  undecided hunks.
+: Commented hunks, whole-file comments, line comments, and `**Suggested edit:**` diff blocks on approved or undecided hunks.
 
 `## Questions (...)`
 : Hunks you asked about. The agent is told to answer without changing the code

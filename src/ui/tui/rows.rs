@@ -250,6 +250,29 @@ impl App {
                 self.line_rows(rows, hi, h);
             }
             decision_rows(rows, hi, h, file_reason);
+            for sug in &h.suggestions {
+                let diff_text = diff::format_suggested_diff(h, sug);
+                if diff_text.is_empty() {
+                    continue;
+                }
+                let scope = h.suggest_scope(sug.range);
+                rows.text(
+                    Some(hi),
+                    4,
+                    format!("Suggested edit ({scope}):"),
+                    fg(pal::GREEN),
+                );
+                for line in diff_text.lines() {
+                    let col = if line.starts_with('+') {
+                        pal::GREEN
+                    } else if line.starts_with('-') {
+                        pal::RED
+                    } else {
+                        pal::DIM
+                    };
+                    rows.text(Some(hi), 6, line.to_owned(), fg(col));
+                }
+            }
             if gaps.is_none() && hi + 1 < total {
                 rows.push(RowKind::Blank, Some(hi));
             }

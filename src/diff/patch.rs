@@ -614,6 +614,7 @@ fn empty_file(path: &str, status: Status, mode: Mode) -> FileDiff {
         hl: None,
         file_mode: None,
         note: String::new(),
+        split_ops: Vec::new(),
     }
 }
 

@@ -2,7 +2,7 @@
 //! Cutting a file's two versions into hunks, and marking the words that changed
 //! in each line.
 
-use super::{CONTEXT, DLine, Decision, Hunk, Kind, strip_eol};
+use super::{CONTEXT, DLine, Decision, Hunk, Kind, SuggestedEdit, strip_eol};
 use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices, group_diff_ops};
 use std::ops::Range;
 
@@ -74,10 +74,360 @@ fn build_hunks(old: &[String], new: &[String], ops: Vec<DiffOp>) -> Vec<Hunk> {
             decision: Decision::Pending,
             note: String::new(),
             comments: Vec::new(),
+            suggestions: Vec::new(),
             mechanical: None,
         });
     }
     hunks
+}
+
+fn format_header(co: &Range<usize>, cn: &Range<usize>, tail: &str) -> String {
+    let start = |r: &Range<usize>| if r.is_empty() { r.start } else { r.start + 1 };
+    format!(
+        "@@ -{},{} +{},{} @@{tail}",
+        start(co),
+        co.len(),
+        start(cn),
+        cn.len()
+    )
+}
+
+fn header_tail(header: &str) -> &str {
+    header
+        .strip_prefix("@@")
+        .and_then(|r| r.find("@@").map(|i| &r[i + 2..]))
+        .unwrap_or("")
+}
+
+/// Contiguous clusters of changed (`Del` / `Add`) code lines inside `h`.
+fn change_clusters(h: &Hunk) -> Vec<(usize, usize)> {
+    let mut clusters = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, l) in h.lines.iter().enumerate() {
+        if l.kind != Kind::Ctx && l.is_code() {
+            if start.is_none() {
+                start = Some(i);
+            }
+        } else if let Some(s) = start.take() {
+            clusters.push((s, i));
+        }
+    }
+    if let Some(s) = start {
+        clusters.push((s, h.lines.len()));
+    }
+    clusters
+}
+
+/// Whether `h` has multiple change clusters separated by internal context lines
+/// and can be split into independent sub-hunks.
+pub fn can_split_hunk(h: &Hunk) -> bool {
+    change_clusters(h).len() >= 2
+}
+
+/// Split a multi-change hunk into smaller sub-hunks at internal context boundaries
+/// (like `git add -p`'s `s`), preserving existing decisions, notes, line decisions,
+/// and line comments. Returns `None` if `h` has fewer than two change clusters.
+pub fn split_hunk(h: &Hunk) -> Option<Vec<Hunk>> {
+    let clusters = change_clusters(h);
+    if clusters.len() < 2 {
+        return None;
+    }
+    let tail = header_tail(&h.header);
+    let mut spans: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(clusters.len());
+    let mut out: Vec<Hunk> = Vec::with_capacity(clusters.len());
+
+    for (idx, &(s, e)) in clusters.iter().enumerate() {
+        let pre_bound = if idx == 0 {
+            0
+        } else {
+            let prev_e = clusters[idx - 1].1;
+            prev_e + (s - prev_e).div_ceil(2)
+        };
+        let post_bound = if idx + 1 == clusters.len() {
+            h.lines.len()
+        } else {
+            let next_s = clusters[idx + 1].0;
+            e + (next_s - e).div_ceil(2)
+        };
+        let pre_start = pre_bound.max(s.saturating_sub(CONTEXT));
+        let post_end = post_bound.min(e + CONTEXT);
+        let pre_len = s - pre_start;
+        let post_len = post_end - e;
+
+        let dels: Vec<usize> = h.lines[s..e]
+            .iter()
+            .filter(|l| l.kind == Kind::Del)
+            .filter_map(|l| l.old_no)
+            .collect();
+        let old = match (dels.first(), dels.last()) {
+            (Some(&a), Some(&b)) => (a - 1)..b,
+            _ => {
+                let o = h.lines[..s]
+                    .iter()
+                    .rev()
+                    .find_map(|l| l.old_no)
+                    .unwrap_or(h.ctx_old.start);
+                o..o
+            }
+        };
+
+        let adds: Vec<usize> = h.lines[s..e]
+            .iter()
+            .filter(|l| l.kind == Kind::Add)
+            .filter_map(|l| l.new_no)
+            .collect();
+        let new = match (adds.first(), adds.last()) {
+            (Some(&a), Some(&b)) => (a - 1)..b,
+            _ => {
+                let n = h.lines[..s]
+                    .iter()
+                    .rev()
+                    .find_map(|l| l.new_no)
+                    .unwrap_or(h.ctx_new.start);
+                n..n
+            }
+        };
+
+        let ctx_old = old.start.saturating_sub(pre_len)..(old.end + post_len);
+        let ctx_new = new.start.saturating_sub(pre_len)..(new.end + post_len);
+        let header = format_header(&ctx_old, &ctx_new, tail);
+        let lines = h.lines[pre_start..post_end].to_vec();
+
+        spans.push((pre_start, post_end, s, e));
+        out.push(Hunk {
+            old,
+            new,
+            ctx_old,
+            ctx_new,
+            header,
+            lines,
+            decision: h.decision,
+            note: h.note.clone(),
+            comments: Vec::new(),
+            suggestions: Vec::new(),
+            mechanical: None,
+        });
+    }
+
+    let pick_owner = |first: usize, last: usize| -> usize {
+        // Prefer the sub-hunk whose changed lines overlap [first, last], else the
+        // one whose context span covers the midpoint.
+        if let Some(i) = spans
+            .iter()
+            .position(|&(_, _, s, e)| first < e && last >= s)
+        {
+            return i;
+        }
+        let mid = (first + last) / 2;
+        spans
+            .iter()
+            .enumerate()
+            .min_by_key(|&(_, &(ps, pe, s, e))| {
+                let contains = usize::from(!(first >= ps && last < pe));
+                let dist = if mid < s {
+                    s - mid
+                } else if mid >= e {
+                    mid - e + 1
+                } else {
+                    0
+                };
+                (contains, dist)
+            })
+            .map_or(0, |(i, _)| i)
+    };
+
+    for c in &h.comments {
+        let owner = pick_owner(c.first, c.last);
+        let ps = spans[owner].0;
+        let max_li = out[owner].lines.len().saturating_sub(1);
+        let first = c.first.saturating_sub(ps).min(max_li);
+        let last = c.last.saturating_sub(ps).min(max_li).max(first);
+        out[owner].comments.push(super::LineComment {
+            first,
+            last,
+            text: c.text.clone(),
+        });
+    }
+
+    for sug in &h.suggestions {
+        match sug.range {
+            Some((a, b)) => {
+                if let Some((owner, &(ps, _, _, _))) = spans
+                    .iter()
+                    .enumerate()
+                    .find(|&(_, &(ps, pe, _, _))| a >= ps && b < pe)
+                {
+                    let max_li = out[owner].lines.len().saturating_sub(1);
+                    let first = a.saturating_sub(ps).min(max_li);
+                    let last = b.saturating_sub(ps).min(max_li).max(first);
+                    out[owner].suggestions.push(SuggestedEdit {
+                        range: Some((first, last)),
+                        original: sug.original.clone(),
+                        edited: sug.edited.clone(),
+                    });
+                } else {
+                    distribute_suggestion(h, sug, &mut out);
+                }
+            }
+            None => distribute_suggestion(h, sug, &mut out),
+        }
+    }
+
+    for sub in &mut out {
+        sub.sync_decision_from_lines();
+    }
+    Some(out)
+}
+
+/// Map a whole-hunk or cross-cluster `SuggestedEdit` onto whichever split sub-hunks
+/// contain the suggested changes.
+fn distribute_suggestion(h: &Hunk, sug: &SuggestedEdit, subs: &mut [Hunk]) {
+    let (_, base, after) = splice_suggested_lines(h, sug);
+    let base_start = first_new_line_no(h);
+    let ops = capture_diff_slices(Algorithm::Patience, &base, &after);
+    // Group changed ops onto the sub-hunk covering their new-side range.
+    for sub in subs.iter_mut() {
+        let mut sub_after: Vec<String> = Vec::new();
+        let sub_start = first_new_line_no(sub).saturating_sub(base_start);
+        let sub_len = sub
+            .lines
+            .iter()
+            .filter(|l| l.kind != Kind::Del && l.is_code())
+            .count();
+        let sub_end = (sub_start + sub_len).min(base.len());
+        let mut touched = false;
+        let mut cursor = sub_start;
+        for op in &ops {
+            if op.tag() == DiffTag::Equal {
+                continue;
+            }
+            let o = op.old_range();
+            let n = op.new_range();
+            // Op belongs to this sub-hunk if its old range falls inside [sub_start, sub_end]
+            // (or inserts at a boundary inside sub's changed new lines).
+            let inside = if o.is_empty() {
+                let rel_start = sub.new.start.saturating_sub(base_start - 1);
+                let rel_end = sub.new.end.saturating_sub(base_start - 1);
+                o.start >= rel_start && o.start <= rel_end
+            } else {
+                o.start >= sub_start && o.end <= sub_end
+            };
+            if inside && o.start >= cursor {
+                sub_after.extend(base[cursor..o.start].iter().cloned());
+                sub_after.extend(after[n].iter().cloned());
+                cursor = o.end;
+                touched = true;
+            }
+        }
+        if touched {
+            sub_after.extend(base[cursor..sub_end].iter().cloned());
+            let original = base[sub_start..sub_end].join("\n");
+            let edited = sub_after.join("\n");
+            if original != edited {
+                sub.suggestions.push(SuggestedEdit {
+                    range: None,
+                    original,
+                    edited,
+                });
+            }
+        }
+    }
+}
+
+fn first_new_line_no(h: &Hunk) -> usize {
+    h.lines
+        .iter()
+        .filter(|l| l.kind != Kind::Del && l.is_code())
+        .find_map(|l| l.new_no)
+        .unwrap_or(h.ctx_new.start + 1)
+}
+
+fn splice_suggested_lines(h: &Hunk, sug: &SuggestedEdit) -> (usize, Vec<String>, Vec<String>) {
+    let base: Vec<String> = h
+        .lines
+        .iter()
+        .filter(|l| l.kind != Kind::Del && l.is_code())
+        .map(|l| l.text.clone())
+        .collect();
+    let (rep_start, rep_end) = match sug.range {
+        None => (0, base.len()),
+        Some((first, last)) => {
+            let last = last.min(h.lines.len().saturating_sub(1));
+            if first > last {
+                (0, 0)
+            } else {
+                let pre = h.lines[..first]
+                    .iter()
+                    .filter(|l| l.kind != Kind::Del && l.is_code())
+                    .count();
+                let span = h.lines[first..=last]
+                    .iter()
+                    .filter(|l| l.kind != Kind::Del && l.is_code())
+                    .count();
+                (pre, pre + span)
+            }
+        }
+    };
+    let norm = sug.edited.replace("\r\n", "\n");
+    let edited: Vec<String> = if norm.is_empty() {
+        Vec::new()
+    } else {
+        norm.split('\n').map(String::from).collect()
+    };
+    let mut after = Vec::with_capacity(base.len() + edited.len());
+    after.extend_from_slice(&base[..rep_start]);
+    after.extend(edited);
+    after.extend_from_slice(&base[rep_end..]);
+    (first_new_line_no(h), base, after)
+}
+
+/// Compute unified diff hunks comparing `h`'s new-side code against `sug`.
+pub fn suggested_diff(h: &Hunk, sug: &SuggestedEdit) -> Vec<Hunk> {
+    let (base_start, base, after) = splice_suggested_lines(h, sug);
+    if base == after {
+        return Vec::new();
+    }
+    let ops = capture_diff_slices(Algorithm::Patience, &base, &after);
+    let mut hunks = build_hunks(&base, &after, ops);
+    let offset = base_start.saturating_sub(1);
+    for sh in &mut hunks {
+        sh.old = (sh.old.start + offset)..(sh.old.end + offset);
+        sh.new = (sh.new.start + offset)..(sh.new.end + offset);
+        sh.ctx_old = (sh.ctx_old.start + offset)..(sh.ctx_old.end + offset);
+        sh.ctx_new = (sh.ctx_new.start + offset)..(sh.ctx_new.end + offset);
+        sh.header = format_header(&sh.ctx_old, &sh.ctx_new, "");
+        for l in &mut sh.lines {
+            if let Some(o) = &mut l.old_no {
+                *o += offset;
+            }
+            if let Some(n) = &mut l.new_no {
+                *n += offset;
+            }
+        }
+    }
+    hunks
+}
+
+/// Format `sug` as a clean unified diff block against `h`'s new-side code.
+pub fn format_suggested_diff(h: &Hunk, sug: &SuggestedEdit) -> String {
+    use std::fmt::Write as _;
+    let hunks = suggested_diff(h, sug);
+    if hunks.is_empty() {
+        return String::new();
+    }
+    let mut s = String::new();
+    for sh in &hunks {
+        let _ = writeln!(s, "{}", sh.header);
+        for l in &sh.lines {
+            let p = match l.kind {
+                Kind::Ctx => ' ',
+                Kind::Del => '-',
+                Kind::Add => '+',
+            };
+            let _ = writeln!(s, "{p}{}", l.text);
+        }
+    }
+    s
 }
 
 /// Mark the words that changed in each removed line and the added line paired with
@@ -506,5 +856,52 @@ mod tests {
             .collect();
         assert_eq!(dels, ["    let y = 2;"]);
         assert_eq!(adds, ["    let y = 3;"]);
+    }
+
+    #[test]
+    fn split_hunk_divides_at_internal_context_and_maps_comments_and_lines() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let new = "a\nB\nc\nd\ne\nF\ng\nh\n";
+        let f = file(old, new);
+        assert_eq!(f.hunks.len(), 1);
+        let mut h = f.hunks[0].clone();
+        assert!(can_split_hunk(&h));
+        h.comments.push(LineComment {
+            first: 1,
+            last: 2,
+            text: "fix b".into(),
+        });
+        h.lines[1].decision = Some(Decision::Reject);
+        let parts = split_hunk(&h).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert!(!can_split_hunk(&parts[0]));
+        assert!(!can_split_hunk(&parts[1]));
+        assert_eq!(parts[0].comments.len(), 1);
+        assert_eq!(parts[0].comments[0].text, "fix b");
+        assert!(parts[1].comments.is_empty());
+        assert_eq!(parts[0].lines[1].decision, Some(Decision::Reject));
+        // Context ranges remain non-overlapping and reconstruct the same changed lines.
+        assert!(parts[0].ctx_new.end <= parts[1].ctx_new.start);
+        assert!(parts[0].lines.iter().any(|l| l.text == "B"));
+        assert!(parts[1].lines.iter().any(|l| l.text == "F"));
+    }
+
+    #[test]
+    fn suggested_diff_computes_clean_unified_patch() {
+        let f = file("a\nb\nc\n", "a\nB\nc\n");
+        let h = &f.hunks[0];
+        let (orig, prefill) = h.suggest_prefill(None).unwrap();
+        assert_eq!(orig, "a\nB\nc");
+        assert_eq!(prefill, "a\nB\nc");
+        let diff = format_suggested_diff(
+            h,
+            &SuggestedEdit {
+                range: None,
+                original: orig,
+                edited: "a\nBetter\nc".into(),
+            },
+        );
+        assert!(diff.contains("-B\n+Better\n"), "{diff}");
+        assert!(!diff.contains("-a\n"), "{diff}");
     }
 }

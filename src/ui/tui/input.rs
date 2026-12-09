@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Keys and the mouse.
 
-use super::{Action, App, CommandPalette, Input, QuickOpen, State, Target};
+use super::{Action, App, CommandPalette, Input, QuickOpen, State, SuggestEditor, Target};
 use crate::diff;
 use crate::nav::{Peek, PeekGo, PeekTab};
 use crate::ui::keys::{self, Command, Key};
@@ -36,8 +36,14 @@ impl App {
         let cmd = key_of(k.code).and_then(|key| keys::command(key, ctrl, self.r.lines.is_some()));
         // Submitting works from anywhere, a text box included.
         if cmd == Some(Command::Submit) {
-            if let State::Input(inp) = std::mem::replace(&mut self.state, State::Normal) {
-                self.set_text(inp.target, inp.buf.iter().collect());
+            match std::mem::replace(&mut self.state, State::Normal) {
+                State::Input(inp) => {
+                    self.set_text(inp.target, inp.buf.iter().collect());
+                }
+                State::SuggestEdit(ed) => {
+                    self.r.apply_suggest_edit(&ed.target, ed.text());
+                }
+                _ => {}
             }
             self.submit();
             return Action::None;
@@ -66,6 +72,7 @@ impl App {
     fn modal_key(&mut self, k: KeyEvent) -> Action {
         match &mut self.state {
             State::Input(_) => return self.input_key(k),
+            State::SuggestEdit(_) => return self.suggest_key(k),
             State::Search => return self.search_key(k),
             State::FilterPath => return self.filter_path_key(k),
             State::ConfirmQuit => {
@@ -125,6 +132,14 @@ impl App {
             Command::Decide(d) => return self.set_decision(d),
             Command::File(d) => return self.file_action(d),
             Command::Clear => self.r.clear(),
+            Command::SplitHunk => match self.r.split_hunk() {
+                Some((_, _, n)) => self.info(format!("split hunk into {n} parts")),
+                None => self.info("this hunk has a single change and cannot be split"),
+            },
+            Command::SuggestEdit => match self.r.prepare_suggest_edit() {
+                Some(target) => self.state = State::SuggestEdit(SuggestEditor::new(target)),
+                None => self.info("this hunk has no code lines to suggest an edit for"),
+            },
             Command::ApproveAllPending => self.r.approve_all_pending(),
             Command::ToggleFull => {
                 if let Some(fi) = self.r.cur_file() {
@@ -306,6 +321,52 @@ impl App {
             _ => inp.edit(k),
         }
         Action::None
+    }
+
+    /// A key in the multi-line suggested-edit modal: Esc cancels, Ctrl+D / F2 saves,
+    /// Ctrl+O opens $EDITOR, Ctrl+R resets to original code, and the rest edit code.
+    fn suggest_key(&mut self, k: KeyEvent) -> Action {
+        let State::SuggestEdit(ed) = &mut self.state else {
+            return Action::None;
+        };
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match k.code {
+            KeyCode::Esc => {
+                self.state = State::Normal;
+            }
+            KeyCode::F(2) => self.commit_suggest_edit(),
+            KeyCode::Char('d') if ctrl => self.commit_suggest_edit(),
+            KeyCode::Char('o') if ctrl => return Action::EditSuggest,
+            KeyCode::Char('r') if ctrl => ed.reset(),
+            KeyCode::Enter => ed.newline(),
+            KeyCode::Tab => {
+                for _ in 0..4 {
+                    ed.insert_char(' ');
+                }
+            }
+            KeyCode::Backspace => ed.backspace(),
+            KeyCode::Delete => ed.delete(),
+            KeyCode::Left => ed.left(),
+            KeyCode::Right => ed.right(),
+            KeyCode::Up => ed.up(),
+            KeyCode::Down => ed.down(),
+            KeyCode::Home => ed.home(),
+            KeyCode::End => ed.end(),
+            KeyCode::Char(c) if !ctrl => ed.insert_char(c),
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn commit_suggest_edit(&mut self) {
+        let State::SuggestEdit(ed) = std::mem::replace(&mut self.state, State::Normal) else {
+            return;
+        };
+        if self.r.apply_suggest_edit(&ed.target, ed.text()).is_some() {
+            self.info("saved suggested edit (diff only; files unchanged)");
+        } else {
+            self.info("suggested edit unchanged");
+        }
     }
 
     fn scroll_by(&mut self, d: isize) {
@@ -838,6 +899,7 @@ pub(super) mod tests {
             file_mode: None,
             old_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
             old: o,
             new: n,
         };
@@ -928,5 +990,32 @@ pub(super) mod tests {
         assert!(app.line_drag.is_none());
         app.mouse(MouseEventKind::Drag(MouseButton::Left), 25, 5, false);
         assert_eq!(app.r.lines.map(|l| l.range()), Some((0, 1)));
+    }
+
+    #[test]
+    fn tui_suggest_edit_saves_on_ctrl_d_and_discards_on_esc() {
+        let mut app = test_app();
+        // Open suggest edit on hunk 0: prefilled with "a\nc\nd".
+        let k = |code, modifiers| KeyEvent::new(code, modifiers);
+        app.handle(Event::Key(k(KeyCode::Char('E'), KeyModifiers::NONE)));
+        assert!(matches!(app.state, State::SuggestEdit(_)));
+
+        // Typing then pressing Esc cancels without storing a suggestion.
+        app.handle(Event::Key(k(KeyCode::Char('X'), KeyModifiers::NONE)));
+        app.handle(Event::Key(k(KeyCode::Esc, KeyModifiers::NONE)));
+        assert!(matches!(app.state, State::Normal));
+        assert!(app.r.files[0].hunks[0].suggestions.is_empty());
+
+        // Reopen, edit last line, and save with Ctrl+D.
+        app.handle(Event::Key(k(KeyCode::Char('E'), KeyModifiers::NONE)));
+        app.handle(Event::Key(k(KeyCode::Char('!'), KeyModifiers::NONE)));
+        app.handle(Event::Key(k(KeyCode::Char('d'), KeyModifiers::CONTROL)));
+        assert!(matches!(app.state, State::Normal));
+        assert_eq!(app.r.files[0].hunks[0].suggestions.len(), 1);
+        let diff = crate::diff::format_suggested_diff(
+            &app.r.files[0].hunks[0],
+            &app.r.files[0].hunks[0].suggestions[0],
+        );
+        assert!(diff.contains("+d!"), "{diff}");
     }
 }

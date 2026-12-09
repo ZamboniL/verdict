@@ -8,7 +8,7 @@
 //! reviews open in the same repo don't overwrite each other's drafts. Submitting, or
 //! discarding the review on purpose, removes its entries.
 
-use crate::diff::{Decision, FileDiff, LineComment};
+use crate::diff::{self, Decision, FileDiff, LineComment, SuggestedEdit};
 use crate::git::Source;
 use crate::review::Review;
 use crate::store;
@@ -50,6 +50,8 @@ struct FileDraft {
     file_mode: Option<Decision>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    splits: Vec<usize>,
     hunks: Vec<HunkDraft>,
 }
 
@@ -63,6 +65,18 @@ struct HunkDraft {
     note: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     comments: Vec<CommentDraft>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    line_decisions: Vec<(usize, Decision)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    suggestions: Vec<SuggestDraft>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+struct SuggestDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    range: Option<(usize, usize)>,
+    original: String,
+    edited: String,
 }
 
 /// A saved decision. One verdict no longer has (a hunk edited by the reviewer,
@@ -146,40 +160,81 @@ fn capture(f: &FileDiff, saved: u64) -> Option<FileDraft> {
                     text: c.text.clone(),
                 })
                 .collect(),
+            line_decisions: h
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| l.decision.map(|d| (i, d)))
+                .collect(),
+            suggestions: h
+                .suggestions
+                .iter()
+                .map(|s| SuggestDraft {
+                    range: s.range,
+                    original: s.original.clone(),
+                    edited: s.edited.clone(),
+                })
+                .collect(),
         })
         .collect();
     let empty = f.file_mode.is_none()
         && f.note.is_empty()
-        && hunks
-            .iter()
-            .all(|h| h.decision == Decision::Pending && h.note.is_empty() && h.comments.is_empty());
+        && f.split_ops.is_empty()
+        && hunks.iter().all(|h| {
+            h.decision == Decision::Pending
+                && h.note.is_empty()
+                && h.comments.is_empty()
+                && h.line_decisions.is_empty()
+                && h.suggestions.is_empty()
+        });
     (!empty).then(|| FileDraft {
         saved,
         path: f.path.clone(),
         file_mode: f.file_mode,
         note: f.note.clone(),
+        splits: f.split_ops.clone(),
         hunks,
     })
 }
 
 /// Put a saved draft back into `f`. False if it doesn't fit the file's hunks.
 fn restore(f: &mut FileDiff, d: &FileDraft) -> bool {
-    let fits = d.hunks.len() == f.hunks.len()
-        && d.hunks.iter().zip(&f.hunks).all(|(dh, h)| {
+    let mut hunks = f.hunks.clone();
+    for &hi in &d.splits {
+        let Some(parts) = hunks.get(hi).and_then(diff::split_hunk) else {
+            return false;
+        };
+        hunks.splice(hi..=hi, parts);
+    }
+    let fits = d.hunks.len() == hunks.len()
+        && d.hunks.iter().zip(&hunks).all(|(dh, h)| {
             dh.header == h.header
                 && dh
                     .comments
                     .iter()
                     .all(|c| c.first <= c.last && c.last < h.lines.len())
+                && dh.line_decisions.iter().all(|&(li, _)| li < h.lines.len())
+                && dh
+                    .suggestions
+                    .iter()
+                    .all(|s| s.range.is_none_or(|(a, b)| a <= b && b < h.lines.len()))
         });
     if !fits {
         return false;
     }
+    f.hunks = hunks;
+    f.split_ops.clone_from(&d.splits);
     f.file_mode = d.file_mode;
     f.note.clone_from(&d.note);
     for (h, dh) in f.hunks.iter_mut().zip(&d.hunks) {
         h.decision = dh.decision;
         h.note.clone_from(&dh.note);
+        for l in &mut h.lines {
+            l.decision = None;
+        }
+        for &(li, dec) in &dh.line_decisions {
+            h.lines[li].decision = Some(dec);
+        }
         h.comments = dh
             .comments
             .iter()
@@ -187,6 +242,15 @@ fn restore(f: &mut FileDiff, d: &FileDraft) -> bool {
                 first: c.first,
                 last: c.last,
                 text: c.text.clone(),
+            })
+            .collect();
+        h.suggestions = dh
+            .suggestions
+            .iter()
+            .map(|s| SuggestedEdit {
+                range: s.range,
+                original: s.original.clone(),
+                edited: s.edited.clone(),
             })
             .collect();
     }
@@ -274,6 +338,29 @@ pub fn peek(repo: &Path) -> Vec<Peek> {
                     note: c.text.trim().to_owned(),
                 });
             }
+            for &(li, d) in &h.line_decisions {
+                out.push(Peek {
+                    path: f.path.clone(),
+                    line,
+                    decision: format!("line-{} (hunk line {})", name(d), li + 1),
+                    note: String::new(),
+                });
+            }
+            for s in &h.suggestions {
+                if s.edited != s.original {
+                    out.push(Peek {
+                        path: f.path.clone(),
+                        line,
+                        decision: match s.range {
+                            Some((a, b)) => {
+                                format!("suggest-edit (hunk lines {}-{})", a + 1, b + 1)
+                            }
+                            None => "suggest-edit".into(),
+                        },
+                        note: s.edited.trim().to_owned(),
+                    });
+                }
+            }
         }
     }
     // A reload saves what it carried under the new keys too: list it once.
@@ -329,6 +416,9 @@ impl Drafts {
         if let Some(g) = store.general.get(&d.review) {
             r.general.clone_from(&g.text);
             r.rules.clone_from(&g.rules);
+        }
+        if restored > 0 {
+            r.sync_after_draft_restore();
         }
         if restored > 0 || !r.general.is_empty() || !r.rules.is_empty() {
             r.dirty = true;
@@ -533,6 +623,7 @@ mod tests {
             hl: None,
             file_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
             old: o,
             new: n,
         }
@@ -634,6 +725,42 @@ mod tests {
         d.save(&w);
         let mut staged = Review::new(vec![file("a.txt", OLD, NEW)], false, Source::Staged);
         assert_eq!(Drafts::open(&dir, &mut staged).1, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn splits_line_decisions_and_suggestions_come_back() {
+        let dir = repo();
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let new = "a\nB\nc\nd\ne\nf\nG\nh\n";
+        let mut r = review(vec![file("a.txt", old, new)]);
+        let (mut d, _) = Drafts::open(&dir, &mut r);
+        assert!(r.split_hunk().is_some());
+        assert_eq!(r.files[0].hunks.len(), 2);
+        r.files[0].hunks[0].lines[1].decision = Some(Decision::Reject);
+        r.files[0].hunks[0].lines[2].decision = Some(Decision::Approve);
+        r.files[0].hunks[1].suggestions.push(SuggestedEdit {
+            range: None,
+            original: "G".into(),
+            edited: "GG".into(),
+        });
+        d.save(&r);
+
+        let mut again = review(vec![file("a.txt", old, new)]);
+        let (_, n) = Drafts::open(&dir, &mut again);
+        assert_eq!(n, 1);
+        assert_eq!(again.files[0].hunks.len(), 2);
+        assert_eq!(again.files[0].split_ops, vec![0]);
+        assert_eq!(
+            again.files[0].hunks[0].lines[1].decision,
+            Some(Decision::Reject)
+        );
+        assert_eq!(
+            again.files[0].hunks[0].lines[2].decision,
+            Some(Decision::Approve)
+        );
+        assert_eq!(again.files[0].hunks[1].suggestions.len(), 1);
+        assert_eq!(again.files[0].hunks[1].suggestions[0].edited, "GG");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

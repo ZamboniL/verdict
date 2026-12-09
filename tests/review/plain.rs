@@ -1015,3 +1015,87 @@ fn hook_turn_does_not_mutate_manual_base() {
     r.quit();
     r.finish();
 }
+
+#[test]
+fn split_hunk_and_suggest_edit_end_to_end_leave_files_untouched() {
+    let old = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+    let new = "one\nTWO\nthree\nfour\nfive\nSIX\nseven\n";
+    let w = World::with("plain-surgical", &[("a.txt", old)]);
+    w.write("a.txt", new);
+
+    let mut r = w.review(&[]);
+    let s = r.open().unwrap();
+    assert_eq!(s.hunks("a.txt"), 1);
+    assert_eq!(s.file("a.txt")["hunks"][0]["can_split"], true);
+
+    // Split the multi-change hunk into 2, approve the first half, attach a suggested edit to the second.
+    r.send(serde_json::json!({ "do": "split", "file": "a.txt", "hunk": 0 }));
+    r.approve("a.txt", 0);
+    r.send(serde_json::json!({
+        "do": "suggest_edit",
+        "file": "a.txt",
+        "hunk": 1,
+        "edited": "four\nfive\nsix_fixed\nseven"
+    }));
+    r.sync();
+    let msg = r.submit().unwrap();
+    r.finish();
+
+    // Feedback carries a clean Suggested edit diff block, and disk was never modified.
+    assert!(msg.contains("**Suggested edit"), "{msg}");
+    assert!(msg.contains("-SIX\n+six_fixed\n"), "{msg}");
+    assert_eq!(std::fs::read_to_string(w.repo.join("a.txt")).unwrap(), new);
+
+    // Reopening shows only the unapproved second half (TWO was folded into base).
+    let mut r2 = w.review(&[]);
+    let s2 = r2.open().unwrap();
+    assert_eq!(s2.changes("a.txt"), ["-six", "+SIX"]);
+    r2.quit();
+    r2.finish();
+}
+
+#[test]
+fn line_level_decisions_fold_approved_lines_and_report_rejected_lines() {
+    let old = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n";
+    let new = "one\nTWO\nthree\nfour\nfive\nSIX\nseven\n";
+    let w = World::with("plain-line-decisions", &[("a.txt", old)]);
+    w.write("a.txt", new);
+
+    let mut r = w.review(&[]);
+    let s = r.open().unwrap();
+    let lines = s.file("a.txt")["hunks"][0]["lines"].as_array().unwrap();
+    let two_del = lines.iter().position(|l| l == "-two").unwrap();
+    let two_add = lines.iter().position(|l| l == "+TWO").unwrap();
+    let six_del = lines.iter().position(|l| l == "-six").unwrap();
+    let six_add = lines.iter().position(|l| l == "+SIX").unwrap();
+
+    r.send(serde_json::json!({
+        "do": "approve_lines",
+        "file": "a.txt",
+        "hunk": 0,
+        "first": two_del,
+        "last": two_add
+    }));
+    r.send(serde_json::json!({
+        "do": "reject_lines",
+        "file": "a.txt",
+        "hunk": 0,
+        "first": six_del,
+        "last": six_add,
+        "note": "keep lowercase"
+    }));
+    r.sync();
+    let msg = r.submit().unwrap();
+    r.finish();
+
+    assert!(msg.contains("**Rejected lines:**"), "{msg}");
+    assert!(msg.contains("+SIX\n"), "{msg}");
+    assert!(msg.contains("keep lowercase"), "{msg}");
+
+    // Only six -> SIX remains unapproved in the next review.
+    let mut r2 = w.review(&[]);
+    let s2 = r2.open().unwrap();
+    assert_eq!(s2.changes("a.txt"), ["-six", "+SIX"]);
+    r2.quit();
+    r2.finish();
+}

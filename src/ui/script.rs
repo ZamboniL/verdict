@@ -31,6 +31,9 @@
 //! - `{"do":"open_editor","file":F,"hunk":N,"line":L}`: how Open in Editor (`o`)
 //!   would launch the editor for hunk `N`, at line `L` of it (an index into its
 //!   lines) when given. Writes an `editor` state; nothing is launched.
+//! - `{"do":"split","file":F,"hunk":N}`: split a multi-change hunk into sub-hunks.
+//! - `{"do":"approve_lines"|"reject_lines"|"clear_lines","file":F,"hunk":N,"first":A,"last":B,"note":T}`.
+//! - `{"do":"suggest_edit","file":F,"hunk":N,"first":A,"last":B,"edited":S}`: attach a suggested edit.
 //! - `{"do":"submit"}` or `{"do":"quit"}`.
 //!
 //! A review that gets no command for 30 seconds closes, so a broken test doesn't
@@ -38,7 +41,7 @@
 
 use crate::diff::{Decision, FileDiff, Kind};
 use crate::draft::Drafts;
-use crate::review::Review;
+use crate::review::{Effect, LineSel, Review};
 use crate::ui::{Mode, Outcome};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -69,11 +72,26 @@ fn file_json(f: &FileDiff) -> Value {
                     format!("{mark}{}", l.text.trim_end_matches(['\n', '\r']))
                 })
                 .collect();
+            let line_decisions: Vec<Value> = h
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, l)| l.decision.map(|d| json!({ "line": i, "decision": d })))
+                .collect();
+            let suggestions: Vec<String> = h
+                .suggestions
+                .iter()
+                .map(|s| crate::diff::format_suggested_diff(h, s))
+                .filter(|d| !d.is_empty())
+                .collect();
             json!({
                 "header": h.header,
                 "decision": h.decision,
                 "note": h.note,
                 "lines": lines,
+                "can_split": crate::diff::can_split_hunk(h),
+                "line_decisions": line_decisions,
+                "suggestions": suggestions,
             })
         })
         .collect();
@@ -132,6 +150,20 @@ impl Run {
             .filter_map(|l| serde_json::from_str(l).ok())
             .collect()
     }
+}
+
+fn find_hunk(r: &Review, c: &Value) -> Result<(usize, usize), String> {
+    let path = c["file"].as_str().unwrap_or_default();
+    let n = c["hunk"].as_u64().unwrap_or(0) as usize;
+    let fi = r
+        .files
+        .iter()
+        .position(|f| f.path == path)
+        .ok_or_else(|| format!("no file {path} in the review"))?;
+    if n >= r.files[fi].hunks.len() {
+        return Err(format!("{path} has no hunk {n}"));
+    }
+    Ok((fi, n))
 }
 
 fn hunk_mut<'a>(r: &'a mut Review, c: &Value) -> Result<&'a mut crate::diff::Hunk, String> {
@@ -219,6 +251,70 @@ pub fn run(
         }
         match action {
             "approve_all" => review.approve_all_pending(),
+            "split" => match find_hunk(&review, &c) {
+                Ok((fi, hi)) => {
+                    review.select_hunk(fi, hi);
+                    if review.split_hunk().is_none() {
+                        run.emit(
+                            "error",
+                            &review,
+                            json!({ "error": format!("cannot split hunk {hi} of {}", review.files[fi].path) }),
+                        );
+                    }
+                }
+                Err(e) => run.emit("error", &review, json!({ "error": e })),
+            },
+            "approve_lines" | "reject_lines" | "clear_lines" => match find_hunk(&review, &c) {
+                Ok((fi, hi)) => {
+                    let first = c["first"].as_u64().unwrap_or(0) as usize;
+                    let last = c["last"].as_u64().unwrap_or(first as u64) as usize;
+                    let max_li = review.files[fi].hunks[hi].lines.len().saturating_sub(1);
+                    review.select_hunk(fi, hi);
+                    review.lines = Some(LineSel {
+                        fi,
+                        hi,
+                        anchor: first.min(max_li),
+                        cursor: last.min(max_li),
+                        right: true,
+                    });
+                    if action == "clear_lines" {
+                        review.clear();
+                    } else {
+                        let d = if action == "approve_lines" {
+                            Decision::Approve
+                        } else {
+                            Decision::Reject
+                        };
+                        if let Effect::LineNote(nfi, nhi, ci) = review.set_decision(d) {
+                            review.files[nfi].hunks[nhi].comments[ci].text = note;
+                            review.drop_if_empty(nfi, nhi, ci);
+                        }
+                    }
+                }
+                Err(e) => run.emit("error", &review, json!({ "error": e })),
+            },
+            "suggest_edit" => match find_hunk(&review, &c) {
+                Ok((fi, hi)) => {
+                    review.select_hunk(fi, hi);
+                    if let (Some(a), b_opt) = (c["first"].as_u64(), c["last"].as_u64()) {
+                        let max_li = review.files[fi].hunks[hi].lines.len().saturating_sub(1);
+                        let first = (a as usize).min(max_li);
+                        let last = b_opt.unwrap_or(a) as usize;
+                        review.lines = Some(LineSel {
+                            fi,
+                            hi,
+                            anchor: first,
+                            cursor: last.min(max_li),
+                            right: true,
+                        });
+                    }
+                    let edited = c["edited"].as_str().unwrap_or_default().to_owned();
+                    if let Some(target) = review.prepare_suggest_edit() {
+                        review.apply_suggest_edit(&target, edited);
+                    }
+                }
+                Err(e) => run.emit("error", &review, json!({ "error": e })),
+            },
             "general" => review.general = note,
             "commit" => review.commit = Some(true),
             "reload" => match reload(&repo, &mut review, &mut drafts, true) {

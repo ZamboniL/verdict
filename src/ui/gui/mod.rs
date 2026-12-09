@@ -387,12 +387,20 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 peek: overlays::PeekState::default(),
                 rail: crate::rail::Rail::default(),
                 ruler_scroll_y: None,
+                suggest_edit: None,
                 update,
             }))
         }),
     )
     .map_err(|e| format!("could not open the window: {e}"))?;
     Ok(result.take())
+}
+
+/// State for an open inline suggested-edit buffer (never writes to disk or git).
+#[derive(Clone, Debug)]
+pub(super) struct SuggestEditState {
+    pub target: crate::review::SuggestTarget,
+    pub buffer: String,
 }
 
 struct App {
@@ -464,6 +472,8 @@ struct App {
     rail: crate::rail::Rail,
     /// One-shot vertical scroll offset requested by clicking/dragging the overview ruler.
     ruler_scroll_y: Option<f32>,
+    /// Active inline suggested-edit buffer (`E`).
+    suggest_edit: Option<SuggestEditState>,
     /// Background update check and self-update state.
     update: UpdateState,
 }
@@ -496,6 +506,8 @@ struct Focus {
     rail_filter: bool,
     /// The open Quick-Open or Command Palette's text box.
     picker: bool,
+    /// Inline suggested-edit buffer: file, hunk.
+    suggest_box: Option<(usize, usize)>,
 }
 
 impl Focus {
@@ -669,6 +681,7 @@ impl App {
                 self.hidden_hunk_notes.clear();
                 self.hidden_file_notes.clear();
                 self.expanded_gaps.clear();
+                self.suggest_edit = None;
                 self.search.recompute(&self.r.files);
                 self.notice = Some(msg);
             }
@@ -692,12 +705,62 @@ impl App {
         }
     }
 
-    fn set_decision(&mut self, d: Decision) {
+    pub(super) fn set_decision(&mut self, d: Decision) {
         if let Some(pair) = self.r.sel_pair() {
             self.hidden_hunk_notes.remove(&pair);
         }
         let e = self.r.set_decision(d);
         self.effect(e);
+    }
+
+    pub(super) fn split_selected_hunk(&mut self) {
+        self.commit_suggest_edit();
+        if let Some((fi, hi, count)) = self.r.split_hunk() {
+            self.shift_ui_after_split(fi, hi, count.saturating_sub(1));
+            self.focus.scroll_to_sel = true;
+            self.notice = Some(format!("Split hunk into {count} parts."));
+        } else {
+            self.notice = Some("This hunk has a single change and cannot be split.".into());
+        }
+    }
+
+    fn shift_ui_after_split(&mut self, fi: usize, hi: usize, added: usize) {
+        crate::review::shift_hunk_set(&mut self.expanded_notes, fi, hi, added);
+        crate::review::shift_hunk_set(&mut self.hidden_hunk_notes, fi, hi, added);
+        self.expanded_gaps.retain(|&(f2, _), _| f2 != fi);
+    }
+
+    pub(super) fn open_suggest_edit(&mut self) {
+        self.commit_suggest_edit();
+        if let Some(target) = self.r.prepare_suggest_edit() {
+            let pair = (target.fi, target.hi);
+            self.suggest_edit = Some(SuggestEditState {
+                buffer: target.prefill.clone(),
+                target,
+            });
+            self.focus.suggest_box = Some(pair);
+            self.focus.scroll_to_sel = true;
+        } else {
+            self.notice = Some("This hunk has no code lines to suggest an edit for.".into());
+        }
+    }
+
+    pub(super) fn open_existing_suggestion(&mut self, fi: usize, hi: usize, si: usize) {
+        self.commit_suggest_edit();
+        let Some(target) = self.r.prepare_existing_suggest_edit(fi, hi, si) else {
+            return;
+        };
+        self.suggest_edit = Some(SuggestEditState {
+            buffer: target.prefill.clone(),
+            target,
+        });
+        self.focus.suggest_box = Some((fi, hi));
+    }
+
+    pub(super) fn commit_suggest_edit(&mut self) {
+        if let Some(st) = self.suggest_edit.take() {
+            self.r.apply_suggest_edit(&st.target, st.buffer);
+        }
     }
 
     fn file_action(&mut self, fi: usize, d: Decision) {
@@ -710,6 +773,7 @@ impl App {
         if self.done {
             return;
         }
+        self.commit_suggest_edit();
         match self.r.submit(&self.repo) {
             Ok(s) => {
                 self.drafts.discard();
@@ -876,6 +940,14 @@ impl App {
                 None => return false,
             },
             Command::Clear => self.r.clear(),
+            Command::SplitHunk => {
+                self.tab = Tab::Review;
+                self.split_selected_hunk();
+            }
+            Command::SuggestEdit => {
+                self.tab = Tab::Review;
+                self.open_suggest_edit();
+            }
             Command::ApproveAllPending => self.r.approve_all_pending(),
             Command::ToggleFull => match cur {
                 Some(fi) => {
@@ -1291,6 +1363,7 @@ mod tests {
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,
+            suggest_edit: None,
             update: UpdateState::idle(),
         };
         let ctx = egui::Context::default();

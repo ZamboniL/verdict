@@ -27,8 +27,10 @@ To keep git's default path order instead, set `order = "path"` in
 | `c` | comment | keeps the hunk under review and sends your comment to the agent |
 | `w` | ask a question | keeps the hunk under review and asks the agent to explain it |
 | `x` | clear the decision | leaves the hunk undecided |
+| `p` | split hunk | splits a multi-change hunk into smaller sub-hunks at internal context |
+| `E` | suggest edit | opens an inline buffer prefilled with the hunk's code to send a diff block |
 
-In the window, you can also click the buttons on the right of each hunk header.
+In the window, you can also click the buttons and **Split** / **Suggest** links on each hunk header.
 Pressing a hunk's current decision key a second time clears it. Any hunk you
 leave undecided comes back in the next review.
 
@@ -62,20 +64,21 @@ saved reasons, or `Ctrl+O` to write the note in your external editor. Press
 You can customize the saved reasons with `reasons` in
 [`[review]`](configuration.md#review).
 
-verdict doesn't edit code for you. When you want a change, reject the hunk or
-leave a comment explaining what you want so the agent can write it.
+verdict never edits files on disk for you. When you want a change, reject the hunk, comment on what needs work, or press `E` to suggest an edit so verdict sends a clean unified diff block back to the agent.
 
-## Commenting on lines
+## Working on lines and suggesting edits
 
 1. Press `v` on a hunk to enter line mode, or click a line number.
 2. Move with `j` and `k`, and extend the selection with `J` and `K` (or
    Shift+click a second line number).
-3. Press `c` or `Enter`, write your comment, and save it.
+3. Press `a` to approve those lines, `r` to reject them (and explain why), `x` to clear their decision, `c` or `Enter` to comment, or `E` to draft a suggested edit scoped to those lines.
 4. Press `Esc` to leave line mode.
 
-The agent receives your comment with the exact lines quoted. Commenting on a
-line marks an undecided hunk as commented, while keeping an approved hunk
-approved.
+When only some lines in a hunk are approved, only those approved lines fold into verdict's baseline on submit, while rejected or undecided lines stay in the next review. In split view, deciding a paired row updates both the old and new side of that edit together.
+
+When you press `E` (in either hunk view or line mode), verdict opens an inline editor prefilled with the new-side code without touching the working tree or git. Saving attaches a `Suggested edit` diff card under the hunk and emits a `**Suggested edit:**` diff block in the feedback. In the terminal, press `Ctrl+D` or `F2` to save, `Ctrl+O` to edit in `$EDITOR`, `Ctrl+R` to reset, or `Esc` to cancel.
+
+Commenting on a line marks an undecided hunk as commented, while keeping an approved hunk approved.
 
 ## Views
 

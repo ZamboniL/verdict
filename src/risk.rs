@@ -1221,6 +1221,7 @@ mod tests {
             hl: None,
             file_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
             old: o,
             new: n,
         }

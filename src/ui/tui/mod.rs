@@ -59,9 +59,146 @@ struct Input {
 use crate::nav::{Peek, QuickOpen};
 use crate::ui::keys::CommandPalette;
 
+/// Multi-line inline buffer for drafting a suggested edit (`E`).
+pub(super) struct SuggestEditor {
+    pub target: crate::review::SuggestTarget,
+    pub lines: Vec<String>,
+    pub row: usize,
+    pub col: usize,
+    pub scroll: usize,
+}
+
+impl SuggestEditor {
+    pub(super) fn new(target: crate::review::SuggestTarget) -> Self {
+        let mut lines: Vec<String> = target.prefill.split('\n').map(str::to_owned).collect();
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        let row = lines.len().saturating_sub(1);
+        let col = lines[row].chars().count();
+        Self {
+            target,
+            lines,
+            row,
+            col,
+            scroll: 0,
+        }
+    }
+
+    pub(super) fn text(&self) -> String {
+        self.lines.join("\n")
+    }
+
+    pub(super) fn reset(&mut self) {
+        let mut lines: Vec<String> = self
+            .target
+            .original
+            .split('\n')
+            .map(str::to_owned)
+            .collect();
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        self.lines = lines;
+        self.row = 0;
+        self.col = 0;
+        self.scroll = 0;
+    }
+
+    fn clamp_col(&mut self) {
+        self.col = self.col.min(self.lines[self.row].chars().count());
+    }
+
+    pub(super) fn insert_char(&mut self, c: char) {
+        let bi = char_byte(&self.lines[self.row], self.col);
+        self.lines[self.row].insert(bi, c);
+        self.col += 1;
+    }
+
+    pub(super) fn newline(&mut self) {
+        let bi = char_byte(&self.lines[self.row], self.col);
+        let rest = self.lines[self.row].split_off(bi);
+        self.row += 1;
+        self.lines.insert(self.row, rest);
+        self.col = 0;
+    }
+
+    pub(super) fn backspace(&mut self) {
+        if self.col > 0 {
+            let start = char_byte(&self.lines[self.row], self.col - 1);
+            let end = char_byte(&self.lines[self.row], self.col);
+            self.lines[self.row].replace_range(start..end, "");
+            self.col -= 1;
+        } else if self.row > 0 {
+            let cur = self.lines.remove(self.row);
+            self.row -= 1;
+            self.col = self.lines[self.row].chars().count();
+            self.lines[self.row].push_str(&cur);
+        }
+    }
+
+    pub(super) fn delete(&mut self) {
+        let len = self.lines[self.row].chars().count();
+        if self.col < len {
+            let start = char_byte(&self.lines[self.row], self.col);
+            let end = char_byte(&self.lines[self.row], self.col + 1);
+            self.lines[self.row].replace_range(start..end, "");
+        } else if self.row + 1 < self.lines.len() {
+            let next = self.lines.remove(self.row + 1);
+            self.lines[self.row].push_str(&next);
+        }
+    }
+
+    pub(super) fn left(&mut self) {
+        if self.col > 0 {
+            self.col -= 1;
+        } else if self.row > 0 {
+            self.row -= 1;
+            self.col = self.lines[self.row].chars().count();
+        }
+    }
+
+    pub(super) fn right(&mut self) {
+        let len = self.lines[self.row].chars().count();
+        if self.col < len {
+            self.col += 1;
+        } else if self.row + 1 < self.lines.len() {
+            self.row += 1;
+            self.col = 0;
+        }
+    }
+
+    pub(super) fn up(&mut self) {
+        if self.row > 0 {
+            self.row -= 1;
+            self.clamp_col();
+        }
+    }
+
+    pub(super) fn down(&mut self) {
+        if self.row + 1 < self.lines.len() {
+            self.row += 1;
+            self.clamp_col();
+        }
+    }
+
+    pub(super) fn home(&mut self) {
+        self.col = 0;
+    }
+
+    pub(super) fn end(&mut self) {
+        self.col = self.lines[self.row].chars().count();
+    }
+}
+
+fn char_byte(s: &str, col: usize) -> usize {
+    s.char_indices().nth(col).map_or(s.len(), |(i, _)| i)
+}
+
 enum State {
     Normal,
     Input(Input),
+    SuggestEdit(SuggestEditor),
     Search,
     FilterPath,
     ConfirmQuit,
@@ -77,6 +214,7 @@ enum State {
 enum Action {
     None,
     EditInput,
+    EditSuggest,
     OpenEditor(crate::nav::EditorPlan),
 }
 
@@ -207,6 +345,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         match app.handle(event::read().map_err(io)?) {
             Action::None => {}
             Action::EditInput => app.edit_input(&mut tty),
+            Action::EditSuggest => app.edit_suggest(&mut tty),
             Action::OpenEditor(plan) => app.launch_editor(&mut tty, &plan),
         }
     }
@@ -227,6 +366,43 @@ impl App {
             Err(e) => {
                 self.error(e);
                 self.state = State::Input(inp);
+            }
+        }
+    }
+
+    /// Move the open suggested-edit buffer to $EDITOR, and save what comes back as a diff.
+    fn edit_suggest(&mut self, tty: &mut Tty) {
+        let State::SuggestEdit(ed) = std::mem::replace(&mut self.state, State::Normal) else {
+            return;
+        };
+        let ext = self
+            .r
+            .files
+            .get(ed.target.fi)
+            .map(|f| f.ext())
+            .filter(|e| !e.is_empty())
+            .unwrap_or("txt");
+        let text = ed.text();
+        match run_editor(tty, &text, ext) {
+            Ok(t) => {
+                let normalized = t.replace("\r\n", "\n");
+                let cleaned = if !ed.target.original.ends_with('\n') && normalized.ends_with('\n') {
+                    normalized
+                        .strip_suffix('\n')
+                        .unwrap_or(&normalized)
+                        .to_owned()
+                } else {
+                    normalized
+                };
+                if self.r.apply_suggest_edit(&ed.target, cleaned).is_some() {
+                    self.info("saved suggested edit (diff only; files unchanged)");
+                } else {
+                    self.info("suggested edit unchanged");
+                }
+            }
+            Err(e) => {
+                self.error(e);
+                self.state = State::SuggestEdit(ed);
             }
         }
     }

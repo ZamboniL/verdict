@@ -338,6 +338,7 @@ pub(crate) fn build(v: Versions) -> Option<FileDiff> {
         hl: None,
         file_mode: None,
         note: String::new(),
+        split_ops: Vec::new(),
     };
     f.hunks.extend(mode_hunk);
     if binary {

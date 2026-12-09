@@ -691,6 +691,7 @@ mod tests {
             file_mode: None,
             old_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
             old: o,
             new: n,
         }

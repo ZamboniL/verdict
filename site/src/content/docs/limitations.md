@@ -27,9 +27,7 @@ doesn't verify that the result builds.
 
 ## Commenting limits
 
-Line comments only attach to lines inside a diff hunk, not unchanged context
-lines shown by full-file view. Binary files can be approved or rejected as a
-whole, not commented on line by line. Submodules aren't reviewed.
+Line comments, per-line decisions, and scoped suggested edits only attach to lines inside a diff hunk, not unchanged context lines shown by full-file view. Binary files can be approved or rejected as a whole, not decided or commented on line by line. Submodules aren't reviewed.
 
 ## Non-UTF-8 file names
 

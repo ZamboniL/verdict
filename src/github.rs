@@ -75,9 +75,10 @@ pub fn review(files: &[FileDiff], general: &str, target: &Target) -> Option<Valu
         let file_reject = f.file_mode == Some(Decision::Reject) && f.file_note().is_some();
         for h in &f.hunks {
             total += 1;
+            let line_reject = h.decision != Decision::Reject && h.any_line_rejected();
             let note = h.note.trim();
             let text = match h.decision {
-                Decision::Approve => {
+                Decision::Approve if !line_reject => {
                     approved += 1;
                     None
                 }
@@ -91,6 +92,14 @@ pub fn review(files: &[FileDiff], general: &str, target: &Target) -> Option<Valu
                         Some(format!("**Rejected:** {note}"))
                     }
                 }
+                _ if line_reject => {
+                    rejected += 1;
+                    if note.is_empty() {
+                        Some("**Rejected lines.**".to_owned())
+                    } else {
+                        Some(format!("**Rejected lines:** {note}"))
+                    }
+                }
                 Decision::Comment if !note.is_empty() => Some(note.to_owned()),
                 Decision::Ask => Some(format!(
                     "**Question:** {}",
@@ -102,8 +111,41 @@ pub fn review(files: &[FileDiff], general: &str, target: &Target) -> Option<Valu
                 )),
                 _ => None,
             };
-            if let (Some(t), Some((a, b))) = (text, changed_span(h)) {
+            if line_reject {
+                if let (Some(t), Some((a, b))) = (
+                    text,
+                    h.lines
+                        .iter()
+                        .position(|l| l.decision == Some(Decision::Reject))
+                        .zip(
+                            h.lines
+                                .iter()
+                                .rposition(|l| l.decision == Some(Decision::Reject)),
+                        ),
+                ) {
+                    comments.extend(comment(&f.path, h, a, b, t));
+                }
+            } else if let (Some(t), Some((a, b))) = (text, changed_span(h)) {
                 comments.extend(comment(&f.path, h, a, b, t));
+            }
+            for s in &h.suggestions {
+                let sug = crate::diff::format_suggested_diff(h, s);
+                if sug.is_empty() {
+                    continue;
+                }
+                let span = s.range.or_else(|| changed_span(h));
+                if let Some((a, b)) = span {
+                    let b = b.min(h.lines.len().saturating_sub(1));
+                    if a <= b {
+                        comments.extend(comment(
+                            &f.path,
+                            h,
+                            a,
+                            b,
+                            format!("**Suggested edit:**\n```diff\n{sug}```"),
+                        ));
+                    }
+                }
             }
             for c in h.written_comments() {
                 comments.extend(comment(
@@ -245,6 +287,7 @@ mod tests {
             file_mode: None,
             old_mode: None,
             note: String::new(),
+            split_ops: Vec::new(),
             old: o,
             new: n,
         }
@@ -333,5 +376,29 @@ mod tests {
             h.decision = Decision::Approve;
         }
         assert_eq!(review(&[f], "", &target()).unwrap()["event"], "APPROVE");
+    }
+
+    #[test]
+    fn includes_suggested_edits_and_partial_rejections() {
+        let mut f = file("a.txt", "a\nb\nc\nd\ne\nf\ng\n", "a\nB\nc\nd\ne\nF\ng\n");
+        let h = &mut f.hunks[0];
+        let f_idx = h.lines.iter().position(|l| l.text == "F").unwrap();
+        h.lines[f_idx].decision = Some(Decision::Reject);
+        h.suggestions.push(crate::diff::SuggestedEdit {
+            range: Some((f_idx, f_idx)),
+            original: "F".into(),
+            edited: "Better".into(),
+        });
+        let r = review(&[f], "", &target()).unwrap();
+        assert_eq!(r["event"], "REQUEST_CHANGES");
+        let cs = r["comments"].as_array().unwrap();
+        assert!(
+            cs.iter()
+                .any(|c| c["body"].as_str().unwrap().contains("Suggested edit:"))
+        );
+        assert!(
+            cs.iter()
+                .any(|c| c["body"].as_str().unwrap().contains("Rejected lines."))
+        );
     }
 }

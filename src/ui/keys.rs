@@ -48,6 +48,10 @@ pub enum Command {
     /// Act on the whole file.
     File(Decision),
     Clear,
+    /// Split a multi-change hunk at internal context boundaries (`p`).
+    SplitHunk,
+    /// Suggest an inline edit for the selected hunk or picked lines (`E`).
+    SuggestEdit,
     ApproveAllPending,
     /// Approve the lockfiles and generated files.
     ApproveNoise,
@@ -209,6 +213,8 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Char('R') => C::File(Decision::Reject),
         K::Char('C') => C::File(Decision::Comment),
         K::Char('x') => C::Clear,
+        K::Char('p') => C::SplitHunk,
+        K::Char('E') => C::SuggestEdit,
         K::Char('v') => C::ToggleLines,
         K::Char('f') => C::ToggleFull,
         K::Char('s') => C::ToggleSplit,
@@ -289,9 +295,25 @@ pub const HELP: &[HelpRow] = {
         row("  j / k", "  move to the next / previous line", Both),
         row("  J / K", "  extend the picked lines down / up", Both),
         row("  h / l", "  switch old / new side in split view", Both),
+        row(
+            "  a / r / x",
+            "  approve / reject / clear picked lines",
+            Both,
+        ),
         row("  c, Enter", "  comment on the picked lines", Both),
+        row("  E", "  suggest an edit for the picked lines", Both),
         row("  Esc", "  leave line mode", Both),
         row("x", "clear the hunk's decision", Both),
+        row(
+            "p",
+            "split a multi-change hunk into smaller sub-hunks",
+            Both,
+        ),
+        row(
+            "E",
+            "suggest an inline edit (emits a Suggested edit diff)",
+            Both,
+        ),
         row(
             "A / R / C",
             "approve / reject / comment on the whole file",
@@ -513,6 +535,20 @@ pub const PALETTE: &[PaletteEntry] = {
             "Z",
             Both,
             C::ApproveMechanical,
+        ),
+        entry(
+            "Decision",
+            "Split selected hunk at internal context",
+            "p",
+            Both,
+            C::SplitHunk,
+        ),
+        entry(
+            "Notes",
+            "Suggest inline code edit",
+            "E",
+            Both,
+            C::SuggestEdit,
         ),
         entry(
             "View",
@@ -853,6 +889,18 @@ mod tests {
         );
         assert_eq!(command(Key::Char('P'), true, false), Some(Command::Palette));
         assert_eq!(command(Key::Char('/'), false, false), Some(Command::Search));
+        assert_eq!(
+            command(Key::Char('p'), false, false),
+            Some(Command::SplitHunk)
+        );
+        assert_eq!(
+            command(Key::Char('E'), false, false),
+            Some(Command::SuggestEdit)
+        );
+        assert_eq!(
+            command(Key::Char('E'), false, true),
+            Some(Command::SuggestEdit)
+        );
     }
 
     #[test]

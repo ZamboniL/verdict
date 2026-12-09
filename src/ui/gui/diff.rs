@@ -12,7 +12,7 @@ use super::widgets::{
     fit_end, fit_start, line_stats, measure_width, note_box_id, pill, reason_chips, split_path,
     text_link, text_width, toggle_button,
 };
-use super::{App, ExpandDir, ExpandedGap, Focus};
+use super::{App, ExpandDir, ExpandedGap, Focus, SuggestEditState};
 use crate::diff::{DLine, Decision, FileDiff};
 use crate::followup::{Asked, Linked};
 use crate::notes::{Note, Placed};
@@ -40,6 +40,11 @@ struct Clicks {
     /// File, hunk, line, and whether to extend the current range (Shift+click or drag).
     line: Option<(usize, usize, usize, bool)>,
     remove_comment: Option<(usize, usize, usize)>,
+    split: Option<(usize, usize)>,
+    suggest_open: Option<(usize, usize, Option<usize>)>,
+    suggest_commit: bool,
+    suggest_discard: bool,
+    suggest_remove: Option<(usize, usize, usize)>,
     split_ratio: Option<f32>,
     expand_gap: Option<(usize, usize, ExpandDir)>,
     ruler_scroll: Option<f32>,
@@ -66,6 +71,21 @@ impl Clicks {
         if let Some(ci) = out.remove_comment {
             self.remove_comment = Some((fi, hi, ci));
         }
+        if out.split {
+            self.split = Some((fi, hi));
+        }
+        if let Some(si_opt) = out.suggest_open {
+            self.suggest_open = Some((fi, hi, si_opt));
+        }
+        if out.suggest_commit {
+            self.suggest_commit = true;
+        }
+        if out.suggest_discard {
+            self.suggest_discard = true;
+        }
+        if let Some(si) = out.suggest_remove {
+            self.suggest_remove = Some((fi, hi, si));
+        }
         if let Some(ratio) = out.split_ratio {
             self.split_ratio = Some(ratio);
         }
@@ -77,6 +97,12 @@ impl Clicks {
             self.decision = Some(d);
         }
     }
+}
+
+struct DiffMut<'a> {
+    focus: &'a mut Focus,
+    suggest: Option<&'a mut SuggestEditState>,
+    clicks: &'a mut Clicks,
 }
 
 /// Measurements and review state shared by every file section.
@@ -475,6 +501,7 @@ impl App {
             let hidden_hunk_notes = &self.hidden_hunk_notes;
             let hidden_file_notes = &self.hidden_file_notes;
             let expanded_gaps = &self.expanded_gaps;
+            let suggest_edit = &mut self.suggest_edit;
 
             ui.add_space(28.0);
             ui.horizontal(|ui| {
@@ -504,7 +531,12 @@ impl App {
                                 hidden_hunk_notes,
                                 file_note_hidden: hidden_file_notes.contains(&fi),
                             };
-                            file_section(ui, f, &sec, &view, focus, &mut clicks, &mut ruler_marks);
+                            let mut dm = DiffMut {
+                                focus,
+                                suggest: suggest_edit.as_mut().filter(|s| s.target.fi == fi),
+                                clicks: &mut clicks,
+                            };
+                            file_section(ui, f, &sec, &view, &mut dm, &mut ruler_marks);
                         }
                         ui.add_space(56.0);
                     },
@@ -745,6 +777,32 @@ impl App {
         if let Some((fi, hi, ci)) = c.remove_comment {
             self.r.remove_comment(fi, hi, ci);
         }
+        if let Some((fi, hi)) = c.split {
+            self.r.select_quietly(fi, hi);
+            self.split_selected_hunk();
+        }
+        if c.suggest_discard {
+            self.suggest_edit = None;
+        } else if c.suggest_commit {
+            self.commit_suggest_edit();
+        }
+        if let Some((fi, hi, si)) = c.suggest_remove {
+            if self
+                .suggest_edit
+                .as_ref()
+                .is_some_and(|s| (s.target.fi, s.target.hi) == (fi, hi))
+            {
+                self.suggest_edit = None;
+            }
+            self.r.remove_suggestion(fi, hi, si);
+        }
+        if let Some((fi, hi, si_opt)) = c.suggest_open {
+            self.r.select_quietly(fi, hi);
+            match si_opt {
+                Some(si) => self.open_existing_suggestion(fi, hi, si),
+                None => self.open_suggest_edit(),
+            }
+        }
         if let Some(d) = c.decision {
             self.set_decision(d);
         }
@@ -770,8 +828,7 @@ fn file_section(
     f: &mut FileDiff,
     sec: &FileSection,
     view: &View,
-    focus: &mut Focus,
-    clicks: &mut Clicks,
+    dm: &mut DiffMut,
     ruler_marks: &mut Vec<RulerMark>,
 ) {
     let pal = view.pal;
@@ -783,7 +840,7 @@ fn file_section(
             ui.set_width(view.content_w);
             ui.spacing_mut().item_spacing.y = 4.0;
 
-            head_row = file_header_row(ui, f, sec, view, clicks);
+            head_row = file_header_row(ui, f, sec, view, dm.clicks);
 
             // Calm file-level notes (summary, sub-agent, file flags, prior review)
             let notes = sec.file_notes(pal);
@@ -812,9 +869,9 @@ fn file_section(
         })
         .response;
 
-    if sec.selected && sec.collapsed && focus.scroll_to_sel {
+    if sec.selected && sec.collapsed && dm.focus.scroll_to_sel {
         ui.scroll_to_rect(head_resp.rect, Some(Align::Min));
-        focus.scroll_to_sel = false;
+        dm.focus.scroll_to_sel = false;
     }
 
     let top = ui.clip_rect().top();
@@ -831,7 +888,7 @@ fn file_section(
         if will_pin_file {
             ui.allocate_space(vec2(view.content_w, cached_fn_h));
         } else {
-            let nr = file_note(ui, f, sec, focus.take_file_note(fi), view, clicks);
+            let nr = file_note(ui, f, sec, dm.focus.take_file_note(fi), view, dm.clicks);
             ui.ctx().data_mut(|d| d.insert_temp(fn_h_id, nr.height()));
         }
     }
@@ -889,7 +946,7 @@ fn file_section(
             0.0
         };
     ui.add_space(16.0);
-    ruler_marks.extend(file_hunks(ui, f, sec, view, pinned_file_h, focus, clicks));
+    ruler_marks.extend(file_hunks(ui, f, sec, view, pinned_file_h, dm));
     let sec_bottom = ui.cursor().top();
 
     // Pin the file heading (and its whole-file note composer when active) cleanly
@@ -904,10 +961,17 @@ fn file_section(
         p.rect_filled(backdrop, 0, pal.canvas);
         p.hline(at.x_range(), at.bottom(), Stroke::new(1.0, pal.border));
         pui.add_space(14.0);
-        file_header_row(&mut pui, f, sec, view, clicks);
+        file_header_row(&mut pui, f, sec, view, dm.clicks);
         if f.file_mode.is_some() && !sec.file_note_hidden {
             pui.add_space(8.0);
-            let nr = file_note(&mut pui, f, sec, focus.take_file_note(fi), view, clicks);
+            let nr = file_note(
+                &mut pui,
+                f,
+                sec,
+                dm.focus.take_file_note(fi),
+                view,
+                dm.clicks,
+            );
             ui.ctx().data_mut(|d| d.insert_temp(fn_h_id, nr.height()));
         }
     }
@@ -1176,8 +1240,7 @@ fn file_hunks(
     sec: &FileSection,
     view: &View,
     file_head_h: f32,
-    focus: &mut Focus,
-    clicks: &mut Clicks,
+    dm: &mut DiffMut,
 ) -> Vec<RulerMark> {
     let mut ruler_marks = Vec::new();
     let fi = sec.fi;
@@ -1276,6 +1339,10 @@ fn file_hunks(
             .and_then(|(hfi, s)| (hfi == fi).then_some(s)),
         collapsed: false,
         mechanical_banner: None,
+        can_split: false,
+        suggest_label: None,
+        suggest_editing: None,
+        focus_suggest: false,
     };
 
     for (hi, h) in hunks.iter_mut().enumerate() {
@@ -1283,19 +1350,19 @@ fn file_hunks(
             ui.add_space(24.0);
         }
         if let Some(gap) = gap_at(hi) {
-            file_gap(ui, sec, gap, &base_ctx, clicks);
+            file_gap(ui, sec, gap, &base_ctx, dm.clicks);
             ui.add_space(12.0);
         }
         let selected = view.sel == Some((fi, hi));
         let here = view.lines.filter(|l| (l.fi, l.hi) == (fi, hi));
-        let scroll_to_cursor = here.is_some() && selected && focus.scroll_to_sel;
+        let scroll_to_cursor = here.is_some() && selected && dm.focus.scroll_to_sel;
         let hunk_active = view
             .active_match
             .filter(|&((mf, mh, _), _)| (mf, mh) == (fi, hi));
         let hunk_active_match = hunk_active.map(|((_, _, ml), _)| ml);
-        let focus_comment = match focus.line {
+        let focus_comment = match dm.focus.line {
             Some((f2, h2, ci)) if (f2, h2) == (fi, hi) => {
-                focus.line = None;
+                dm.focus.line = None;
                 Some(ci)
             }
             _ => None,
@@ -1309,13 +1376,25 @@ fn file_hunks(
             .search_by_hunk
             .get(&(fi, hi))
             .map_or(&[][..], Vec::as_slice);
+        let active_suggest = dm.suggest.as_deref_mut().filter(|s| s.target.hi == hi);
+        let suggest_label = active_suggest
+            .as_ref()
+            .map(|s| h.suggest_scope(s.target.range));
+        let suggest_editing = active_suggest.as_ref().and_then(|s| s.target.existing);
+        let focus_suggest = if dm.focus.suggest_box == Some((fi, hi)) {
+            dm.focus.suggest_box = None;
+            true
+        } else {
+            false
+        };
+        let suggest_buf = active_suggest.map(|s| &mut s.buffer);
         let ctx = HunkCtx {
             notes: sec.hunk_notes(hi, view.pal),
             notes_expanded: sec.expanded_notes.contains(&(fi, hi)),
             note_hidden: sec.hidden_hunk_notes.contains(&(fi, hi)),
             selected,
             label,
-            focus_note: selected && std::mem::take(&mut focus.hunk_note),
+            focus_note: selected && std::mem::take(&mut dm.focus.hunk_note),
             gap: false,
             picked: here.map(|l| l.range()),
             cursor: here.map(|l| l.cursor),
@@ -1329,51 +1408,62 @@ fn file_hunks(
             scroll_to_match: view.scroll_to_match && hunk_active_match.is_some(),
             collapsed: sec.collapsed_hunks.contains(&(fi, hi)),
             mechanical_banner: h.mechanical.as_ref().map(|m| m.banner(path)),
+            can_split: crate::diff::can_split_hunk(h),
+            suggest_label,
+            suggest_editing,
+            focus_suggest,
             ..base_ctx.clone()
         };
-        let mut out = hunk_ui(ui, h, ctx.clone());
+        let mut out = hunk_ui(ui, h, suggest_buf, ctx.clone());
         ruler_marks.extend(std::mem::take(&mut out.ruler_marks));
         // Pin the hunk header (and its note composer when open) right below the
         // sticky file header while its code scrolls under it.
         if out.head.top() < pin + 8.0 && out.rect.bottom() > pin {
             let pinned = pinned_hunk_header(ui, h, &ctx, out.head, out.rect.bottom(), backdrop_x);
             if pinned.clicked || pinned.action.is_some() {
-                clicks.select = Some((fi, hi));
+                dm.clicks.select = Some((fi, hi));
             }
             if pinned.action.is_some() {
-                clicks.decision = pinned.action;
+                dm.clicks.decision = pinned.action;
             }
             if pinned.clear {
-                clicks.clear = Some((fi, hi));
+                dm.clicks.clear = Some((fi, hi));
             }
             if pinned.toggle_note_hide {
-                clicks.toggle_hunk_note_hide = Some((fi, hi));
+                dm.clicks.toggle_hunk_note_hide = Some((fi, hi));
+            }
+            if pinned.split {
+                dm.clicks.split = Some((fi, hi));
+            }
+            if pinned.suggest_open {
+                dm.clicks.suggest_open = Some((fi, hi, None));
             }
         }
         if let Some((target, align)) = out.scroll_target {
             ui.scroll_to_rect(target, align);
-            focus.scroll_to_sel = false;
+            dm.focus.scroll_to_sel = false;
             // The line jump has reached its row; stop asking for it.
-            if focus
+            if dm
+                .focus
                 .scroll_to_line
                 .is_some_and(|(lf, lh, _)| (lf, lh) == (fi, hi))
             {
-                focus.scroll_to_line = None;
+                dm.focus.scroll_to_line = None;
             }
         }
         if scroll_to_cursor {
-            focus.scroll_to_sel = false;
+            dm.focus.scroll_to_sel = false;
         }
-        clicks.record_hunk(fi, hi, &out);
-        if selected && focus.scroll_to_sel {
+        dm.clicks.record_hunk(fi, hi, &out);
+        if selected && dm.focus.scroll_to_sel {
             let under_file = out.rect.with_min_y(out.rect.top() - file_head_h - 12.0);
             ui.scroll_to_rect(under_file, Some(Align::Min));
-            focus.scroll_to_sel = false;
+            dm.focus.scroll_to_sel = false;
         }
     }
     if let Some(gap) = gap_at(total) {
         ui.add_space(12.0);
-        file_gap(ui, sec, gap, &base_ctx, clicks);
+        file_gap(ui, sec, gap, &base_ctx, dm.clicks);
     }
     ruler_marks
 }

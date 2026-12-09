@@ -1510,6 +1510,7 @@ mod tests {
             note: String::new(),
             old: Vec::new(),
             new: Vec::new(),
+            split_ops: Vec::new(),
         }];
         let mut res = PeekResult {
             refs: vec![
@@ -1706,6 +1707,7 @@ mod tests {
             note: String::new(),
             old: o,
             new: n,
+            split_ops: Vec::new(),
         };
         crate::review::Review::new(vec![f], false, crate::git::Source::Worktree)
     }
