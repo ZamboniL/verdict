@@ -66,23 +66,29 @@ it from there.
 
 ## Multi-session inbox
 
-When you run several agents in parallel across one or more repositories, use
-`verdict inbox` to review every pending turn from a single window or terminal:
+When you run several agents in parallel across one or more repositories,
+`verdict hook` opens a single shared `verdict inbox` window by default and
+feeds every pending turn into it. You can also open it directly:
 
 ```sh
 verdict inbox          # open the multi-session inbox
 verdict inbox --list   # print pending sessions as a table
 ```
 
-- The left activity bar lets you switch between **Files** and **Sessions** (or
-  click the active icon to collapse the sidebar completely; press `I` to jump
-  between them, or open the switcher modal in the terminal). Each session entry
-  shows its repository name, agent badge, pending hunk count, high-severity risk
-  flag count, live-hook dot, and age.
-- Submitting one session delivers its feedback and automatically advances to the
-  next pending turn. When the inbox is empty, it stays open and loads new turns
-  as they arrive.
-- Set `inbox = true` under [`[ui]`](configuration.md#inbox) (or toggle **Route
-  hooks to inbox** in Settings) so `verdict hook` routes waiting Stop turns into
-  the running inbox instead of spawning separate windows. If no inbox is open,
-  hooks fall back to opening a standalone review as usual.
+- Only changes inside git repositories are tracked as sessions, so agent memory
+  or scratch files outside git don't clutter the inbox. If one agent turn edits
+  multiple repositories (for example, `frontend` and `backend`), they stay
+  grouped in one session.
+- The left activity bar switches between **Files**, **Sessions**, and **Git**
+  (click the active icon to collapse the sidebar; press `I` to jump to
+  Sessions). **Git** shows branch commits, recent commits, history for the
+  selected file, branches, and worktrees for the active repository, and lets
+  you click any commit to inspect its diff read-only without losing your
+  in-progress review.
+- Submitting one session delivers its feedback and advances to the next pending
+  turn. When a new turn arrives while you're already reviewing another session,
+  verdict updates the Sessions badge without switching away from your current
+  diff.
+- To opt out and open a separate standalone window per hook turn, turn off
+  **Route hooks to inbox** in Settings, set `inbox = false` under
+  [`[ui]`](configuration.md#inbox), or set `VERDICT_INBOX=0`.

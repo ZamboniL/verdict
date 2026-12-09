@@ -30,7 +30,7 @@ layout = "unified"
 tmux = "popup"
 terminal = ["wezterm", "start", "--"]
 editor = "code"
-inbox = false
+inbox = true
 
 [review]
 order = "risk"
@@ -131,11 +131,14 @@ backslashes don't need escaping.
 
 ### `inbox`
 
-Route `verdict hook` Stop turns into a running [`verdict inbox`](sessions.md#multi-session-inbox)
-window instead of opening a new window per agent. Default `false`.
+Route `verdict hook` Stop turns into a single shared
+[`verdict inbox`](sessions.md#multi-session-inbox) window instead of opening a
+new window per agent turn. Default `true`.
 
-If `inbox = true` and no `verdict inbox` process is running, hooks fall back to
-opening a normal standalone review.
+When `inbox = true` and no `verdict inbox` window is open yet, the first hook
+launches one on demand and later hooks feed into it. Set `inbox = false` (or
+turn off **Route hooks to inbox** in Settings, or set `VERDICT_INBOX=0`) to
+open a separate standalone review window per turn.
 
 ## `[review]`
 

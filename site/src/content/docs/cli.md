@@ -153,11 +153,12 @@ session. See [Sessions and turns](sessions.md).
 verdict inbox [--list] [OPTIONS]
 ```
 
-Opens a multi-session inbox that watches pending agent turns across all
-repositories, lets you switch sessions with `I`, and automatically advances to
-the next pending turn after you submit. With `[ui].inbox = true`, `verdict hook`
-routes waiting Stop turns into the running inbox instead of opening separate
-windows. See [Multi-session inbox](sessions.md#multi-session-inbox).
+Opens a multi-session inbox that watches pending agent turns across all git
+repositories, lets you switch sessions with `I`, inspect repository history in
+the **Git** sidebar tab, and advances to the next pending turn after you
+submit. By default (`[ui].inbox = true`), `verdict hook` launches and routes
+waiting Stop turns into this single shared inbox window. See
+[Multi-session inbox](sessions.md#multi-session-inbox).
 
 `--list`, `-l`
 : Print pending sessions as a plain-text table (live hook status, repository,
