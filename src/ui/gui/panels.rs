@@ -11,7 +11,7 @@ use super::widgets::{
     fit_end, fit_start, icon_button, line_stats, note_box, paint_progress_segments, pill,
     primary_button, progress_bar, split_path, text_link, text_width, toggle_button,
 };
-use super::{App, FooterDrawer, SidebarPane, Tab, UpdatePhase, chrome};
+use super::{App, FooterDrawer, GitCommitsFilter, SidebarPane, Tab, UpdatePhase, chrome};
 use crate::brief::{self, Section, Tone};
 use crate::diff::{Decision, FileDiff};
 use crate::ui::keys::{HELP, Where};
@@ -91,6 +91,21 @@ impl App {
             }
         }
 
+        // Git history tab (branch commits, file history, branches, worktrees)
+        let git_active = self.sidebar == Some(SidebarPane::Git);
+        let git_tip = if git_active {
+            "Git history  (click to collapse)"
+        } else {
+            "Git history"
+        };
+        if activity_bar_button(ui, Icon::GitBranch, git_active, None, git_tip, pal).clicked() {
+            self.sidebar = if git_active {
+                None
+            } else {
+                Some(SidebarPane::Git)
+            };
+        }
+
         // Bottom group: Settings gear pinned to the bottom edge
         ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
             let settings_open = self.settings.is_some();
@@ -159,124 +174,10 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for item in &items {
                         let selected = active_id.as_deref() == Some(item.id.as_str());
-                        let fill = if selected { pal.hover } else { pal.surface };
-                        let border = if selected { pal.faint } else { pal.border };
-                        let resp = egui::Frame::new()
-                            .fill(fill)
-                            .stroke(Stroke::new(1.0, border))
-                            .corner_radius(6)
-                            .inner_margin(egui::Margin::symmetric(9, 7))
-                            .show(ui, |ui| {
-                                ui.set_width((ui.available_width() - 2.0).max(0.0));
-                                ui.spacing_mut().item_spacing.y = 3.0;
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let dot_col = if item.waiting_hook {
-                                        pal.green
-                                    } else if item.high_flags > 0 {
-                                        pal.red
-                                    } else {
-                                        pal.faint
-                                    };
-                                    let (dot_r, _) =
-                                        ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
-                                    ui.painter().circle_filled(dot_r.center(), 3.2, dot_col);
-                                    ui.label(
-                                        RichText::new(&item.repo_name)
-                                            .font(sans_semibold(12.0))
-                                            .color(pal.text),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(Align::Center),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = 4.0;
-                                            let (xr, xresp) = ui.allocate_exact_size(
-                                                vec2(16.0, 16.0),
-                                                Sense::click(),
-                                            );
-                                            let xresp = xresp
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                .on_hover_text("Remove session from inbox");
-                                            if ui.is_rect_visible(xr) {
-                                                if xresp.hovered() {
-                                                    ui.painter().rect_filled(xr, 3.0, pal.red_bg);
-                                                }
-                                                let col = if xresp.hovered() {
-                                                    pal.red
-                                                } else {
-                                                    pal.faint
-                                                };
-                                                icons::paint(
-                                                    ui.painter(),
-                                                    xr.center(),
-                                                    Icon::Close,
-                                                    col,
-                                                );
-                                            }
-                                            if xresp.clicked() {
-                                                remove = Some(item.id.clone());
-                                            }
-                                            ui.label(
-                                                RichText::new(item.age_label())
-                                                    .font(mono_light(10.5))
-                                                    .color(pal.faint),
-                                            );
-                                        },
-                                    );
-                                });
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&item.summary)
-                                            .font(FontId::proportional(11.5))
-                                            .color(pal.muted),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    ui.label(
-                                        RichText::new(&item.agent)
-                                            .font(mono_light(10.5))
-                                            .color(pal.blue),
-                                    );
-                                    let h_label = if item.pending_hunks == 1 {
-                                        "1 hunk".to_owned()
-                                    } else {
-                                        format!("{} hunks", item.pending_hunks)
-                                    };
-                                    ui.label(
-                                        RichText::new(h_label)
-                                            .font(mono_light(10.5))
-                                            .color(pal.faint),
-                                    );
-                                    if item.high_flags > 0 {
-                                        ui.label(
-                                            RichText::new(format!("{} high", item.high_flags))
-                                                .font(mono_medium(10.5))
-                                                .color(pal.red),
-                                        );
-                                    }
-                                    if item.waiting_hook {
-                                        ui.label(
-                                            RichText::new("live")
-                                                .font(mono_medium(10.5))
-                                                .color(pal.green),
-                                        );
-                                    }
-                                });
-                            })
-                            .response
-                            .interact(Sense::click())
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let item_id = item.id.clone();
-                        resp.context_menu(|ui| {
-                            if ui.button("Remove from inbox").clicked() {
-                                remove = Some(item_id.clone());
-                                ui.close();
-                            }
-                        });
-                        if resp.clicked() && !selected && remove.is_none() {
-                            pick = Some(item.id.clone());
+                        match inbox_card(ui, item, selected, pal).0 {
+                            InboxCardAction::Remove => remove = Some(item.id.clone()),
+                            InboxCardAction::Pick => pick = Some(item.id.clone()),
+                            InboxCardAction::None => {}
                         }
                     }
                 });
@@ -289,6 +190,316 @@ impl App {
             self.remove_inbox_session(ui.ctx(), &id);
         } else if let Some(id) = pick {
             self.switch_inbox_session(ui.ctx(), &id);
+        }
+    }
+
+    /// Read-only GitLens-style repository history pane rendered inside the shared
+    /// collapsible sidebar: branch/recent commits, file history, branches, worktrees.
+    pub(super) fn git_panel(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let (available_repos, target_repo, _) = self.active_git_context();
+        let mut force_refresh = false;
+        let mut pick_repo: Option<std::path::PathBuf> = None;
+        let mut inspect_commit: Option<(std::path::PathBuf, crate::git_history::CommitEntry)> =
+            None;
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("GIT")
+                    .font(sans_semibold(10.5))
+                    .color(pal.faint),
+            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if text_link(ui, "Refresh", pal.faint, pal.text)
+                    .on_hover_text("Reload commits, file history, branches, and worktrees")
+                    .clicked()
+                {
+                    force_refresh = true;
+                }
+            });
+        });
+        ui.add_space(6.0);
+
+        // Multi-repo switcher when the active session spans 2+ git repositories.
+        if available_repos.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for repo in &available_repos {
+                    let name = repo
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(".");
+                    let active = target_repo.as_ref() == Some(repo);
+                    if toggle_button(ui, name, None, active, true, pal)
+                        .on_hover_text(repo.display().to_string())
+                        .clicked()
+                    {
+                        pick_repo = Some(repo.clone());
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
+
+        if target_repo.is_none() {
+            ui.label(
+                RichText::new("No active git repository.")
+                    .font(sans_light(12.0))
+                    .color(pal.muted),
+            );
+            return;
+        }
+
+        let Some(snap) = self.git_panel.snapshot.clone() else {
+            ui.label(
+                RichText::new(if self.git_panel.loading {
+                    "Loading git history…"
+                } else {
+                    "No git history loaded."
+                })
+                .font(sans_light(12.0))
+                .color(pal.muted),
+            );
+            if force_refresh {
+                self.refresh_git_panel(ui.ctx(), true);
+            }
+            return;
+        };
+
+        // Active repo + branch header badge
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            icons::label(ui, Icon::GitBranch, pal.blue);
+            let branch_label = if snap.head_short.is_empty() {
+                snap.branch.clone()
+            } else {
+                format!("{} · {}", snap.branch, snap.head_short)
+            };
+            ui.label(
+                RichText::new(branch_label)
+                    .font(mono_medium(11.0))
+                    .color(pal.text),
+            );
+        });
+        ui.add_space(8.0);
+
+        let inspected_short = self
+            .git_panel
+            .inspect_backup
+            .as_ref()
+            .map(|b| b.commit_short.clone());
+
+        egui::ScrollArea::vertical()
+            .id_salt("git_history_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+
+                // ── Commits ──
+                let has_branch_commits = !snap.branch_commits.is_empty();
+                if self.git_panel.commits_filter == GitCommitsFilter::Branch && !has_branch_commits
+                {
+                    self.git_panel.commits_filter = GitCommitsFilter::Recent;
+                }
+                let commits = match self.git_panel.commits_filter {
+                    GitCommitsFilter::Branch => &snap.branch_commits,
+                    GitCommitsFilter::Recent => &snap.recent_commits,
+                };
+                if git_section_header(ui, "COMMITS", commits.len(), &mut self.git_panel.show_commits, pal)
+                    && self.git_panel.show_commits
+                {
+                    if snap.base_ref.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let base_lbl = snap
+                                .base_ref
+                                .as_deref()
+                                .map(|b| format!("Branch ({b})"))
+                                .unwrap_or_else(|| "Branch".into());
+                            if toggle_button(
+                                ui,
+                                &base_lbl,
+                                None,
+                                self.git_panel.commits_filter == GitCommitsFilter::Branch,
+                                true,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                self.git_panel.commits_filter = GitCommitsFilter::Branch;
+                            }
+                            if toggle_button(
+                                ui,
+                                "Recent",
+                                None,
+                                self.git_panel.commits_filter == GitCommitsFilter::Recent,
+                                true,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                self.git_panel.commits_filter = GitCommitsFilter::Recent;
+                            }
+                        });
+                        ui.add_space(2.0);
+                    }
+                    if commits.is_empty() {
+                        ui.label(
+                            RichText::new("No commits in range.")
+                                .font(sans_light(11.5))
+                                .color(pal.muted),
+                        );
+                    } else {
+                        for c in commits {
+                            let active = inspected_short.as_deref() == Some(c.short_hash.as_str());
+                            if git_commit_row(ui, "commits", c, active, pal).clicked() {
+                                inspect_commit = Some((snap.repo_root.clone(), c.clone()));
+                            }
+                        }
+                    }
+                }
+
+                ui.add_space(8.0);
+
+                // ── File History ──
+                let file_title = match snap.file_path.as_deref() {
+                    Some(p) => {
+                        let base = p.rsplit('/').next().unwrap_or(p);
+                        format!("FILE HISTORY · {base}")
+                    }
+                    None => "FILE HISTORY".to_owned(),
+                };
+                if git_section_header(
+                    ui,
+                    &file_title,
+                    snap.file_commits.len(),
+                    &mut self.git_panel.show_file_history,
+                    pal,
+                ) && self.git_panel.show_file_history
+                {
+                    if snap.file_commits.is_empty() {
+                        ui.label(
+                            RichText::new(if snap.file_path.is_some() {
+                                "No prior commits for this file."
+                            } else {
+                                "Select a file to see its history."
+                            })
+                            .font(sans_light(11.5))
+                            .color(pal.muted),
+                        );
+                    } else {
+                        for c in &snap.file_commits {
+                            let active = inspected_short.as_deref() == Some(c.short_hash.as_str());
+                            if git_commit_row(ui, "file_history", c, active, pal).clicked() {
+                                inspect_commit = Some((snap.repo_root.clone(), c.clone()));
+                            }
+                        }
+                    }
+                }
+
+                ui.add_space(8.0);
+
+                // ── Branches ──
+                if git_section_header(
+                    ui,
+                    "BRANCHES",
+                    snap.branches.len(),
+                    &mut self.git_panel.show_branches,
+                    pal,
+                ) && self.git_panel.show_branches
+                {
+                    for b in &snap.branches {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let dot_col = if b.current { pal.green } else { pal.faint };
+                            ui.label(
+                                RichText::new(if b.current { "●" } else { "○" })
+                                    .font(sans_light(10.0))
+                                    .color(dot_col),
+                            );
+                            let font = if b.current {
+                                mono_medium(11.0)
+                            } else {
+                                mono_light(11.0)
+                            };
+                            let col = if b.current { pal.text } else { pal.muted };
+                            let fit = fit_end(
+                                &b.name,
+                                (ui.available_width() - 28.0).max(40.0),
+                                text_width(ui.painter(), font.clone()),
+                            );
+                            ui.label(RichText::new(fit).font(font).color(col))
+                                .on_hover_text(&b.name);
+                            if !b.track.is_empty() {
+                                ui.label(
+                                    RichText::new(&b.track)
+                                        .font(mono_light(10.0))
+                                        .color(pal.faint),
+                                );
+                            }
+                        });
+                    }
+                }
+
+                ui.add_space(8.0);
+
+                // ── Worktrees ──
+                if snap.worktrees.len() > 1
+                    && git_section_header(
+                        ui,
+                        "WORKTREES",
+                        snap.worktrees.len(),
+                        &mut self.git_panel.show_worktrees,
+                        pal,
+                    )
+                    && self.git_panel.show_worktrees
+                {
+                    for wt in &snap.worktrees {
+                        let folder = wt
+                            .path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(".");
+                        let label = match &wt.branch {
+                            Some(br) => format!("{folder} ({br})"),
+                            None => format!("{folder} ({})", wt.head_short),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            ui.label(
+                                RichText::new(if wt.is_current { "●" } else { "○" })
+                                    .font(sans_light(10.0))
+                                    .color(if wt.is_current { pal.blue } else { pal.faint }),
+                            );
+                            let font = if wt.is_current {
+                                sans_medium(11.5)
+                            } else {
+                                sans_light(11.5)
+                            };
+                            let fit = fit_end(
+                                &label,
+                                (ui.available_width() - 10.0).max(40.0),
+                                text_width(ui.painter(), font.clone()),
+                            );
+                            ui.label(
+                                RichText::new(fit)
+                                    .font(font)
+                                    .color(if wt.is_current { pal.text } else { pal.muted }),
+                            )
+                            .on_hover_text(wt.path.display().to_string());
+                        });
+                    }
+                }
+            });
+
+        if let Some(repo) = pick_repo {
+            self.git_panel.selected_repo = Some(repo);
+            self.git_panel.loaded_key = None;
+            self.refresh_git_panel(ui.ctx(), true);
+        } else if force_refresh {
+            self.refresh_git_panel(ui.ctx(), true);
+        }
+        if let Some((repo, commit)) = inspect_commit {
+            self.inspect_git_commit(ui.ctx(), &repo, &commit);
         }
     }
 
@@ -2215,4 +2426,343 @@ fn activity_bar_button(
         }
     }
     resp
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum InboxCardAction {
+    None,
+    Pick,
+    Remove,
+}
+
+fn inbox_card(
+    ui: &mut egui::Ui,
+    item: &crate::inbox::InboxItem,
+    selected: bool,
+    pal: &Palette,
+) -> (InboxCardAction, Rect, Rect) {
+    let fill = if selected { pal.hover } else { pal.surface };
+    let border = if selected { pal.faint } else { pal.border };
+    let mut remove = false;
+    let mut close_rect = Rect::NOTHING;
+
+    // Register the card's click sense on a parent scope before the inner close
+    // button; calling `.interact(Sense::click())` on `Frame::show`'s response
+    // registers on top of children and steals clicks from the X button.
+    let resp = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .id_salt(("inbox_card", &item.id))
+                .sense(Sense::click()),
+            |ui| {
+                egui::Frame::new()
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0, border))
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(9, 7))
+                    .show(ui, |ui| {
+                        ui.set_width((ui.available_width() - 2.0).max(0.0));
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let dot_col = if item.waiting_hook {
+                                pal.green
+                            } else if item.high_flags > 0 {
+                                pal.red
+                            } else {
+                                pal.faint
+                            };
+                            let (dot_r, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                            ui.painter().circle_filled(dot_r.center(), 3.2, dot_col);
+                            ui.label(
+                                RichText::new(&item.repo_name)
+                                    .font(sans_semibold(12.0))
+                                    .color(pal.text),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let (xr, xresp) =
+                                    ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+                                close_rect = xr;
+                                let xresp = xresp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Remove session from inbox");
+                                if ui.is_rect_visible(xr) {
+                                    if xresp.hovered() {
+                                        ui.painter().rect_filled(xr, 3.0, pal.red_bg);
+                                    }
+                                    let col = if xresp.hovered() { pal.red } else { pal.faint };
+                                    icons::paint(ui.painter(), xr.center(), Icon::Close, col);
+                                }
+                                if xresp.clicked() {
+                                    remove = true;
+                                }
+                                ui.label(
+                                    RichText::new(item.age_label())
+                                        .font(mono_light(10.5))
+                                        .color(pal.faint),
+                                );
+                            });
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&item.summary)
+                                    .font(FontId::proportional(11.5))
+                                    .color(pal.muted),
+                            )
+                            .truncate(),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                RichText::new(&item.agent)
+                                    .font(mono_light(10.5))
+                                    .color(pal.blue),
+                            );
+                            let h_label = if item.pending_hunks == 1 {
+                                "1 hunk".to_owned()
+                            } else {
+                                format!("{} hunks", item.pending_hunks)
+                            };
+                            ui.label(
+                                RichText::new(h_label)
+                                    .font(mono_light(10.5))
+                                    .color(pal.faint),
+                            );
+                            if item.high_flags > 0 {
+                                ui.label(
+                                    RichText::new(format!("{} high", item.high_flags))
+                                        .font(mono_medium(10.5))
+                                        .color(pal.red),
+                                );
+                            }
+                            if item.waiting_hook {
+                                ui.label(
+                                    RichText::new("live")
+                                        .font(mono_medium(10.5))
+                                        .color(pal.green),
+                                );
+                            }
+                        });
+                    });
+            },
+        )
+        .response
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.context_menu(|ui| {
+        if ui.button("Remove from inbox").clicked() {
+            remove = true;
+            ui.close();
+        }
+    });
+    let action = if remove {
+        InboxCardAction::Remove
+    } else if resp.clicked() && !selected {
+        InboxCardAction::Pick
+    } else {
+        InboxCardAction::None
+    };
+    (action, resp.rect, close_rect)
+}
+
+/// Collapsible section header inside the Git sidebar pane.
+fn git_section_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    count: usize,
+    open: &mut bool,
+    pal: &Palette,
+) -> bool {
+    let arrow = if *open { "▾" } else { "▸" };
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let r1 = ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{arrow} {title}"))
+                        .font(sans_semibold(10.0))
+                        .color(pal.faint),
+                )
+                .sense(Sense::click()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(count.to_string())
+                        .font(mono_light(10.0))
+                        .color(pal.faint),
+                );
+            });
+            r1
+        })
+        .inner
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *open = !*open;
+    }
+    true
+}
+
+/// Clickable commit card inside the Git sidebar pane.
+fn git_commit_row(
+    ui: &mut egui::Ui,
+    section: &str,
+    c: &crate::git_history::CommitEntry,
+    active: bool,
+    pal: &Palette,
+) -> egui::Response {
+    let w = ui.available_width();
+    let (bg, border) = if active {
+        (pal.surface, pal.blue)
+    } else {
+        (Color32::TRANSPARENT, Color32::TRANSPARENT)
+    };
+    let resp = egui::Frame::new()
+        .fill(bg)
+        .corner_radius(6.0)
+        .stroke(Stroke::new(if active { 1.0 } else { 0.0 }, border))
+        .inner_margin(egui::Margin::symmetric(7, 5))
+        .show(ui, |ui| {
+            ui.set_width((w - 14.0).max(60.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let subj_font = sans_medium(11.5);
+            let fit = fit_end(
+                &c.subject,
+                ui.available_width(),
+                text_width(ui.painter(), subj_font.clone()),
+            );
+            ui.label(RichText::new(fit).font(subj_font).color(pal.text));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(
+                    RichText::new(&c.short_hash)
+                        .font(mono_light(10.0))
+                        .color(pal.blue),
+                );
+                let meta = format!("{} · {}", c.author, c.relative_date);
+                let meta_font = sans_light(10.0);
+                let meta_fit = fit_end(
+                    &meta,
+                    ui.available_width(),
+                    text_width(ui.painter(), meta_font.clone()),
+                );
+                ui.label(RichText::new(meta_fit).font(meta_font).color(pal.faint));
+            });
+        })
+        .response;
+    let resp = ui
+        .interact(
+            resp.rect,
+            ui.scope_id().with(("git_commit", section, &c.hash)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!(
+            "{} — {}\n{} · {}\nClick to inspect commit diff",
+            c.short_hash, c.subject, c.author, c.relative_date
+        ));
+    if resp.hovered() && !active {
+        ui.painter().rect_stroke(
+            resp.rect,
+            6.0,
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inbox::InboxItem;
+    use std::path::PathBuf;
+
+    fn sample_item() -> InboxItem {
+        InboxItem {
+            id: "sess-1".into(),
+            short_id: "sess-1".into(),
+            repo_name: "verdict-shim-test".into(),
+            repo_root: PathBuf::from("/tmp/verdict-shim-test"),
+            repos: vec![PathBuf::from("/tmp/verdict-shim-test")],
+            agent: "antigravity".into(),
+            summary: "1.".into(),
+            files: 1,
+            pending_hunks: 1,
+            high_flags: 0,
+            waiting_hook: false,
+            updated_at: 0,
+        }
+    }
+
+    fn run_card(
+        ctx: &egui::Context,
+        input: egui::RawInput,
+        item: &InboxItem,
+        selected: bool,
+    ) -> (InboxCardAction, Rect, Rect) {
+        let pal = Palette::STONE_LIGHT;
+        let mut out = (InboxCardAction::None, Rect::NOTHING, Rect::NOTHING);
+        let mut full = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_max_width(240.0);
+                out = inbox_card(ui, item, selected, &pal);
+            });
+        });
+        full.textures_delta.clear();
+        out
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        item: &InboxItem,
+        selected: bool,
+    ) -> InboxCardAction {
+        let mut press = egui::RawInput::default();
+        press.events.push(egui::Event::PointerMoved(pos));
+        press.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = run_card(ctx, press, item, selected);
+
+        let mut release = egui::RawInput::default();
+        release.events.push(egui::Event::PointerMoved(pos));
+        release.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run_card(ctx, release, item, selected).0
+    }
+
+    #[test]
+    fn inbox_card_close_button_removes_session() {
+        let ctx = egui::Context::default();
+        let item = sample_item();
+        // Warm up layout so egui knows the card and close-button rects.
+        let (_, _, close_rect) = run_card(&ctx, egui::RawInput::default(), &item, true);
+        assert!(
+            close_rect.is_positive(),
+            "close button rect should be laid out"
+        );
+
+        let action = click_at(&ctx, close_rect.center(), &item, true);
+        assert_eq!(action, InboxCardAction::Remove);
+    }
+
+    #[test]
+    fn inbox_card_body_picks_unselected_session() {
+        let ctx = egui::Context::default();
+        let item = sample_item();
+        let (_, card_rect, _) = run_card(&ctx, egui::RawInput::default(), &item, false);
+        assert!(card_rect.is_positive(), "card rect should be laid out");
+
+        let body_pos = pos2(card_rect.left() + 20.0, card_rect.bottom() - 10.0);
+        let action = click_at(&ctx, body_pos, &item, false);
+        assert_eq!(action, InboxCardAction::Pick);
+    }
 }

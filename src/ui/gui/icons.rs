@@ -53,6 +53,8 @@ pub(super) enum Icon {
     Files,
     /// Tray: multi-session inbox sidebar.
     Inbox,
+    /// Branching paths: Git history sidebar.
+    GitBranch,
 }
 
 impl Icon {
@@ -82,6 +84,7 @@ impl Icon {
             Self::ChevronUp => '\u{e070}',   // chevron-up
             Self::Files => '\u{e0cf}',       // files
             Self::Inbox => '\u{e0f7}',       // inbox
+            Self::GitBranch => '\u{e0e5}',   // git-branch
         }
     }
 }
@@ -107,7 +110,7 @@ pub(super) fn label(ui: &mut egui::Ui, icon: Icon, color: Color32) -> egui::Resp
 mod tests {
     use super::*;
 
-    const ALL_ICONS: [Icon; 23] = [
+    const ALL_ICONS: [Icon; 24] = [
         Icon::Bubble,
         Icon::Message,
         Icon::Trash,
@@ -131,6 +134,7 @@ mod tests {
         Icon::ChevronUp,
         Icon::Files,
         Icon::Inbox,
+        Icon::GitBranch,
     ];
 
     #[test]

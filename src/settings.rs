@@ -32,7 +32,7 @@ pub struct Settings {
     pub terminal: Vec<String>,
     /// `[ui] editor`: external editor command or template (empty = unset).
     pub editor: String,
-    /// `[ui] inbox`: route `verdict hook` reviews into a running `verdict inbox`.
+    /// `[ui] inbox`: open `verdict hook` reviews in a single shared `verdict inbox` (default: `true`).
     pub inbox: bool,
     /// `[highlight] theme`: syntax theme name (for dark mode & TUI).
     pub syntax_theme: String,
@@ -73,7 +73,7 @@ impl Default for Settings {
             tmux: "popup".into(),
             terminal: Vec::new(),
             editor: String::new(),
-            inbox: false,
+            inbox: true,
             syntax_theme: crate::highlight::DEFAULT_THEME.into(),
             light_syntax_theme: DEFAULT_LIGHT_THEME.into(),
             order: if review.risk_order { "risk" } else { "path" }.into(),
@@ -135,7 +135,7 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
     let inbox = ui
         .and_then(|u| u.get("inbox"))
         .and_then(toml::Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(true);
 
     let highlight = table.get("highlight").and_then(toml::Value::as_table);
     let syntax_theme = highlight
@@ -436,7 +436,7 @@ check = false
         new.diff_algorithm = "myers".into();
         new.light_syntax_theme = "catppuccin-latte".into();
         new.editor = String::new();
-        new.inbox = true;
+        new.inbox = false;
         new.noise_defaults = true;
         new.languages.push(("Justfile".into(), "make".into()));
         new.update_check = true;
@@ -445,7 +445,7 @@ check = false
         assert!(out.contains("layout = \"auto\""));
         assert!(out.contains("diff_algorithm = \"myers\""));
         assert!(!out.contains("editor ="));
-        assert!(out.contains("inbox = true"));
+        assert!(out.contains("inbox = false"));
         assert!(out.contains("noise_defaults = true"));
         assert!(out.contains("Justfile = \"make\""));
         assert!(out.contains("check = true"));
@@ -454,7 +454,7 @@ check = false
         assert_eq!(reparsed.diff_algorithm, "myers");
         assert_eq!(reparsed.light_syntax_theme, "catppuccin-latte");
         assert_eq!(reparsed.editor, "");
-        assert!(reparsed.inbox);
+        assert!(!reparsed.inbox);
         assert!(reparsed.noise_defaults);
         assert!(reparsed.update_check);
         assert_eq!(

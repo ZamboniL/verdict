@@ -24,7 +24,6 @@ impl Choice {
 }
 
 /// The `[ui]` table of config.toml.
-#[derive(Default)]
 pub struct UiConfig {
     pub mode: Option<Choice>,
     /// Command that opens a terminal emulator running the program given after it,
@@ -38,8 +37,22 @@ pub struct UiConfig {
     pub tmux: TmuxPlace,
     /// External editor command for opening a file at `file:line`, e.g. `"code"` or `"nvim"`.
     pub editor: Option<String>,
-    /// Route `verdict hook` reviews into a running `verdict inbox` window (`[ui] inbox = true`).
+    /// Open `verdict hook` reviews in a single shared `verdict inbox` window (default: `true`).
     pub inbox: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            terminal: Vec::new(),
+            split: false,
+            auto_split: false,
+            tmux: TmuxPlace::default(),
+            editor: None,
+            inbox: true,
+        }
+    }
 }
 
 /// `[ui] tmux = "popup" | "split" | "window"`.
@@ -96,7 +109,21 @@ pub fn ui_config() -> UiConfig {
         inbox: ui
             .get("inbox")
             .and_then(toml::Value::as_bool)
-            .unwrap_or(false),
+            .unwrap_or(true),
+    }
+}
+
+/// Whether `verdict hook` should route into the single-instance `verdict inbox`.
+/// `VERDICT_INBOX=0|false|off|no` opts out; `VERDICT_INBOX=1|true|on|yes` opts in;
+/// otherwise follows `[ui] inbox` (default `true`).
+pub fn inbox_enabled(cfg: &UiConfig) -> bool {
+    match std::env::var("VERDICT_INBOX") {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "off" | "no" => false,
+            "1" | "true" | "on" | "yes" => true,
+            _ => cfg.inbox,
+        },
+        Err(_) => cfg.inbox,
     }
 }
 

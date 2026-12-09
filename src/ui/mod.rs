@@ -17,7 +17,7 @@ mod script;
 #[cfg(feature = "tui")]
 mod tui;
 
-pub use config::{Choice, TmuxPlace, UiConfig, choice, ui_config};
+pub use config::{Choice, TmuxPlace, UiConfig, choice, inbox_enabled, ui_config};
 #[cfg(feature = "tui")]
 pub use highlighter::spawn_highlighter;
 #[cfg(feature = "gui")]
@@ -121,6 +121,11 @@ fn has_display() -> bool {
     }
     let has = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     has("DISPLAY") || has("WAYLAND_DISPLAY")
+}
+
+/// Whether `verdict hook` can safely spawn a detached GUI `verdict inbox` window.
+pub fn can_spawn_gui_inbox(c: Choice) -> bool {
+    script::dir().is_none() && !want_tui(c) && has_display()
 }
 
 fn want_tui(c: Choice) -> bool {

@@ -22,6 +22,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const LEASE_STALE_SECS: u64 = 10;
 const LEASE_HEARTBEAT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const LAUNCH_LOCK_STALE_SECS: u64 = 15;
+const LAUNCH_WAIT_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// `<config_dir>/inbox/`.
 pub fn inbox_dir() -> PathBuf {
@@ -30,6 +32,121 @@ pub fn inbox_dir() -> PathBuf {
 
 fn active_path() -> PathBuf {
     inbox_dir().join("active.json")
+}
+
+fn launch_lock_path() -> PathBuf {
+    inbox_dir().join("launch.lock")
+}
+
+/// Result of attempting to route a `verdict hook` Stop event into the inbox.
+pub enum RouteResult {
+    /// The reviewer submitted a decision in the inbox.
+    Handled(InboxResponse),
+    /// The inbox was running and accepted the request, then closed before submitting.
+    ClosedBeforeSubmit,
+    /// No inbox was running and one could not be spawned (caller should fall back).
+    Unavailable,
+}
+
+struct LaunchLock {
+    path: PathBuf,
+}
+
+impl LaunchLock {
+    fn try_acquire_at(path: PathBuf) -> Option<Self> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        // Recover stale lockfiles left by a crashed launcher.
+        if let Ok(meta) = std::fs::metadata(&path)
+            && let Ok(mtime) = meta.modified()
+            && mtime
+                .elapsed()
+                .is_ok_and(|d| d.as_secs() > LAUNCH_LOCK_STALE_SECS)
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .ok()?;
+        Some(Self { path })
+    }
+}
+
+impl Drop for LaunchLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn spawn_detached_inbox() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["inbox", "--gui"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Start in its own session so the agent closing its hook process group
+        // never kills the persistent inbox window.
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = rustix::process::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    cmd.spawn().is_ok()
+}
+
+fn wait_for_running(timeout: Duration) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if is_running() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    is_running()
+}
+
+/// Ensure a single-instance `verdict inbox` is running (spawning a detached GUI
+/// window on demand when `can_spawn_gui` is true) and route `req` into it.
+pub fn ensure_running_and_route(req: &InboxRequest, can_spawn_gui: bool) -> RouteResult {
+    if !is_running() {
+        if !can_spawn_gui {
+            return RouteResult::Unavailable;
+        }
+        if let Some(_lock) = LaunchLock::try_acquire_at(launch_lock_path()) {
+            if !is_running() {
+                if !spawn_detached_inbox() {
+                    return RouteResult::Unavailable;
+                }
+                if !wait_for_running(LAUNCH_WAIT_TIMEOUT) {
+                    return RouteResult::Unavailable;
+                }
+            }
+        } else if !wait_for_running(LAUNCH_WAIT_TIMEOUT) {
+            return RouteResult::Unavailable;
+        }
+    }
+    match route_hook(req) {
+        Some(resp) => RouteResult::Handled(resp),
+        None => RouteResult::ClosedBeforeSubmit,
+    }
 }
 
 fn request_path(id: &str) -> Option<PathBuf> {
@@ -198,6 +315,8 @@ pub struct InboxItem {
     pub short_id: String,
     pub repo_name: String,
     pub repo_root: PathBuf,
+    /// All distinct git repositories touched by this session.
+    pub repos: Vec<PathBuf>,
     pub agent: String,
     pub summary: String,
     pub files: usize,
@@ -305,10 +424,34 @@ fn session_stamp(id: &str) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+fn format_repo_names(repos: &[PathBuf], fallback: &Path) -> String {
+    let names: Vec<String> = repos
+        .iter()
+        .filter_map(|r| r.file_name().and_then(|n| n.to_str()))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    match names.as_slice() {
+        [] => fallback
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".")
+            .to_owned(),
+        [only] => only.clone(),
+        [a, b] => format!("{a}, {b}"),
+        [a, b, rest @ ..] => format!("{a}, {b} +{}", rest.len()),
+    }
+}
+
 fn build_item(id: &str, waiting: Option<&InboxRequest>, updated_at: u64) -> Option<InboxItem> {
     let state = hook_session::load(id)?;
     let (repo_root, files) = hook_session::load_diffs(id, waiting.is_some(), None)?;
     if files.is_empty() {
+        return None;
+    }
+    let repos = hook_session::active_repos(id);
+    if repos.is_empty() {
         return None;
     }
     let review_cfg = config::load_for(&repo_root);
@@ -319,18 +462,14 @@ fn build_item(id: &str, waiting: Option<&InboxRequest>, updated_at: u64) -> Opti
         .filter(|f| f.severity() == Severity::High)
         .count();
     let pending_hunks: usize = files.iter().map(|f| f.hunks.len()).sum();
-    let repo_name = repo_root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(".")
-        .to_owned();
+    let repo_name = format_repo_names(&repos, &repo_root);
     let short_id: String = id.chars().take(8).collect();
     Some(InboxItem {
         id: id.to_owned(),
         short_id,
         repo_name,
         repo_root,
+        repos,
         agent: state.agent().name.clone(),
         summary: state.summary_text(),
         files: files.len(),
@@ -601,6 +740,7 @@ mod tests {
             short_id: "sess-123".into(),
             repo_name: "verdict".into(),
             repo_root: PathBuf::from("/tmp/verdict"),
+            repos: vec![PathBuf::from("/tmp/verdict")],
             agent: "claude".into(),
             summary: "Fix token bucket".into(),
             files: 2,
@@ -625,6 +765,7 @@ mod tests {
                 short_id: "sess-a".into(),
                 repo_name: "verdict".into(),
                 repo_root: PathBuf::from("/tmp/verdict"),
+                repos: vec![PathBuf::from("/tmp/verdict")],
                 agent: "claude".into(),
                 summary: "Work".into(),
                 files: 1,
@@ -642,5 +783,45 @@ mod tests {
         assert_eq!(inbox.active_item().map(|i| i.pending_hunks), Some(10));
         inbox.active_id = None;
         assert!(inbox.active_item().is_none());
+    }
+
+    #[test]
+    fn format_repo_names_handles_single_and_multi_repo() {
+        let fb = Path::new("/tmp/fallback");
+        assert_eq!(
+            format_repo_names(&[PathBuf::from("/work/verdict")], fb),
+            "verdict"
+        );
+        assert_eq!(
+            format_repo_names(
+                &[PathBuf::from("/work/frontend"), PathBuf::from("/work/backend")],
+                fb,
+            ),
+            "frontend, backend"
+        );
+        assert_eq!(
+            format_repo_names(
+                &[
+                    PathBuf::from("/work/a"),
+                    PathBuf::from("/work/b"),
+                    PathBuf::from("/work/c"),
+                ],
+                fb,
+            ),
+            "a, b +1"
+        );
+    }
+
+    #[test]
+    fn launch_lock_is_exclusive_until_dropped() {
+        let dir = crate::testutil::temp_dir("inbox-lock");
+        let lock_path = dir.join("launch.lock");
+        {
+            let first = LaunchLock::try_acquire_at(lock_path.clone());
+            assert!(first.is_some());
+            assert!(LaunchLock::try_acquire_at(lock_path.clone()).is_none());
+        }
+        assert!(LaunchLock::try_acquire_at(lock_path).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

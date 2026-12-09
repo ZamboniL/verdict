@@ -766,7 +766,7 @@ fn draw_general(
         setting_row(
             ui,
             "Route hooks to inbox",
-            "Send agent Stop hooks into a running `verdict inbox` window instead of spawning separate windows.",
+            "Open agent Stop hooks in a single shared `verdict inbox` window (turn off to open a separate window per turn).",
             pal,
             true,
             |ui| {

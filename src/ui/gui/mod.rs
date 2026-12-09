@@ -422,6 +422,7 @@ fn run_with_inbox(
                 suggest_edit: None,
                 inbox,
                 update,
+                git_panel: GitPanelState::default(),
             }))
         }),
     )
@@ -434,6 +435,65 @@ fn run_with_inbox(
 pub(super) enum SidebarPane {
     Files,
     Sessions,
+    Git,
+}
+
+/// Which commit list is active in the Git sidebar tab.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub(super) enum GitCommitsFilter {
+    #[default]
+    Branch,
+    Recent,
+}
+
+/// Saved active review state while inspecting a historical commit diff read-only.
+pub(super) struct CommitInspectBackup {
+    pub(super) repo: PathBuf,
+    pub(super) review: Review,
+    pub(super) mode: Mode,
+    pub(super) drafts: Drafts,
+    pub(super) expanded_gaps: HashMap<(usize, usize), ExpandedGap>,
+    pub(super) commit_short: String,
+    pub(super) commit_subject: String,
+}
+
+/// State for the read-only GitLens-style Git sidebar tab.
+pub(super) struct GitPanelState {
+    pub(super) selected_repo: Option<PathBuf>,
+    pub(super) commits_filter: GitCommitsFilter,
+    pub(super) show_commits: bool,
+    pub(super) show_file_history: bool,
+    pub(super) show_branches: bool,
+    pub(super) show_worktrees: bool,
+    /// Cached resolution of `(active_session_id, cur_file, repo, selected_repo)` so
+    /// the UI thread never spawns `git` or reads `state.json` every frame.
+    ctx_cache_key: Option<(Option<String>, Option<String>, PathBuf, Option<PathBuf>)>,
+    ctx_cache_val: (Vec<PathBuf>, Option<PathBuf>, Option<String>),
+    pub(super) loaded_key: Option<(PathBuf, Option<String>)>,
+    pub(super) snapshot: Option<crate::git_history::RepoSnapshot>,
+    pub(super) loading: bool,
+    rx: Option<mpsc::Receiver<((PathBuf, Option<String>), crate::git_history::RepoSnapshot)>>,
+    pub(super) inspect_backup: Option<CommitInspectBackup>,
+}
+
+impl Default for GitPanelState {
+    fn default() -> Self {
+        Self {
+            selected_repo: None,
+            commits_filter: GitCommitsFilter::Branch,
+            show_commits: true,
+            show_file_history: true,
+            show_branches: false,
+            show_worktrees: true,
+            ctx_cache_key: None,
+            ctx_cache_val: (Vec::new(), None, None),
+            loaded_key: None,
+            snapshot: None,
+            loading: false,
+            rx: None,
+            inspect_backup: None,
+        }
+    }
 }
 
 /// State for an open inline suggested-edit buffer (never writes to disk or git).
@@ -520,6 +580,8 @@ struct App {
     inbox: Option<crate::inbox::Inbox>,
     /// Background update check and self-update state.
     update: UpdateState,
+    /// Read-only Git history sidebar tab state.
+    git_panel: GitPanelState,
 }
 
 /// Text boxes to focus and scrolling to do on the next frame, asked for by a key or
@@ -814,6 +876,9 @@ impl App {
     }
 
     pub(super) fn switch_inbox_session(&mut self, ctx: &egui::Context, id: &str) {
+        if self.git_panel.inspect_backup.is_some() {
+            self.exit_commit_inspect(ctx);
+        }
         self.commit_suggest_edit();
         self.drafts.save(&self.r);
         let ui_cfg = crate::ui::ui_config();
@@ -838,6 +903,9 @@ impl App {
                 self.hidden_file_notes.clear();
                 self.expanded_gaps.clear();
                 self.suggest_edit = None;
+                self.git_panel.selected_repo = None;
+                self.git_panel.ctx_cache_key = None;
+                self.git_panel.loaded_key = None;
                 self.search.recompute(&self.r.files);
                 self.rehighlight(ctx);
             }
@@ -863,6 +931,11 @@ impl App {
     }
 
     fn load_empty_inbox(&mut self, ctx: &egui::Context) {
+        self.git_panel.inspect_backup = None;
+        self.git_panel.selected_repo = None;
+        self.git_panel.ctx_cache_key = None;
+        self.git_panel.loaded_key = None;
+        self.git_panel.snapshot = None;
         let ui_cfg = crate::ui::ui_config();
         let (repo, review, mode) = crate::inbox::Inbox::empty_review(&ui_cfg);
         self.repo = repo;
@@ -880,8 +953,182 @@ impl App {
         code::clear_galley_cache(ctx);
     }
 
+    /// Resolve `(available_repos, target_repo, active_file_rel)` for the Git sidebar tab,
+    /// cached so the UI thread never spawns `git` or reads disk on every frame.
+    pub(super) fn active_git_context(&mut self) -> (Vec<PathBuf>, Option<PathBuf>, Option<String>) {
+        let active_id = self.inbox.as_ref().and_then(|i| i.active_id.clone());
+        let cur_path = self
+            .r
+            .cur_file()
+            .and_then(|fi| self.r.files.get(fi))
+            .or_else(|| self.r.files.first())
+            .map(|f| f.path.clone());
+        let cache_key = (
+            active_id,
+            cur_path.clone(),
+            self.repo.clone(),
+            self.git_panel.selected_repo.clone(),
+        );
+        if self.git_panel.ctx_cache_key.as_ref() == Some(&cache_key) {
+            return self.git_panel.ctx_cache_val.clone();
+        }
+
+        let val = if let Some(inbox) = &self.inbox
+            && let Some(item) = inbox.active_item()
+        {
+            let repos = if item.repos.is_empty() {
+                crate::git::toplevel(&item.repo_root)
+                    .map(|p| vec![crate::hook_session::normalize_path(&p)])
+                    .unwrap_or_default()
+            } else {
+                item.repos.clone()
+            };
+            let file_ctx = cur_path
+                .as_deref()
+                .and_then(|p| crate::hook_session::repo_and_rel_for_display(&item.id, p));
+            let explicit = self
+                .git_panel
+                .selected_repo
+                .as_ref()
+                .filter(|r| repos.contains(*r))
+                .cloned();
+            let target = explicit
+                .or_else(|| file_ctx.as_ref().map(|(r, _)| r.clone()))
+                .or_else(|| repos.first().cloned());
+            let file_rel = match (&target, &file_ctx) {
+                (Some(t), Some((fr, rel))) if fr == t => Some(rel.clone()),
+                _ => None,
+            };
+            (repos, target, file_rel)
+        } else if let Some(root) =
+            crate::git::toplevel(&self.repo).map(|p| crate::hook_session::normalize_path(&p))
+        {
+            (vec![root.clone()], Some(root), cur_path)
+        } else {
+            (Vec::new(), None, None)
+        };
+
+        self.git_panel.ctx_cache_key = Some(cache_key);
+        self.git_panel.ctx_cache_val = val.clone();
+        val
+    }
+
+    pub(super) fn refresh_git_panel(&mut self, ctx: &egui::Context, force: bool) {
+        if let Some(rx) = &self.git_panel.rx {
+            match rx.try_recv() {
+                Ok((key, snap)) => {
+                    self.git_panel.loaded_key = Some(key);
+                    self.git_panel.snapshot = Some(snap);
+                    self.git_panel.loading = false;
+                    self.git_panel.rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.git_panel.loading = false;
+                    self.git_panel.rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.sidebar != Some(SidebarPane::Git) {
+            return;
+        }
+        let (_, target, file_rel) = self.active_git_context();
+        let Some(repo) = target else {
+            self.git_panel.snapshot = None;
+            self.git_panel.loaded_key = None;
+            return;
+        };
+        let key = (repo.clone(), file_rel.clone());
+        if !force && (self.git_panel.loading || self.git_panel.loaded_key.as_ref() == Some(&key)) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.git_panel.rx = Some(rx);
+        self.git_panel.loading = true;
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let snap = crate::git_history::load_snapshot(&repo, file_rel.as_deref());
+            let _ = tx.send(((repo, file_rel), snap));
+            wake.request_repaint();
+        });
+    }
+
+    /// Load a historical commit diff read-only in the main pane, preserving the active review.
+    pub(super) fn inspect_git_commit(
+        &mut self,
+        ctx: &egui::Context,
+        repo: &std::path::Path,
+        commit: &crate::git_history::CommitEntry,
+    ) {
+        let (source, files) = match crate::git_history::load_commit_diff(repo, &commit.hash, &commit.short_hash) {
+            Ok(v) => v,
+            Err(e) => {
+                self.notice = Some(format!("Could not load commit {}: {e}", commit.short_hash));
+                return;
+            }
+        };
+        if files.is_empty() {
+            self.notice = Some(format!("Commit {} has no diff changes.", commit.short_hash));
+            return;
+        }
+        let ui_cfg = crate::ui::ui_config();
+        let mut review = Review::new(files, ui_cfg.split, source);
+        review.auto_split = ui_cfg.auto_split;
+        review.cfg = crate::config::load_for(repo);
+        review.prepare_fast(repo);
+
+        if let Some(backup) = &mut self.git_panel.inspect_backup {
+            backup.commit_short = commit.short_hash.clone();
+            backup.commit_subject = commit.subject.clone();
+            self.repo = repo.to_path_buf();
+            self.r = review;
+            self.expanded_gaps.clear();
+        } else {
+            self.commit_suggest_edit();
+            self.drafts.save(&self.r);
+            let old_repo = std::mem::replace(&mut self.repo, repo.to_path_buf());
+            let old_review = std::mem::replace(&mut self.r, review);
+            let old_mode = std::mem::replace(&mut self.mode, Mode::Manual);
+            let old_drafts = std::mem::replace(&mut self.drafts, Drafts::off());
+            let old_gaps = std::mem::take(&mut self.expanded_gaps);
+            self.git_panel.inspect_backup = Some(CommitInspectBackup {
+                repo: old_repo,
+                review: old_review,
+                mode: old_mode,
+                drafts: old_drafts,
+                expanded_gaps: old_gaps,
+                commit_short: commit.short_hash.clone(),
+                commit_subject: commit.subject.clone(),
+            });
+        }
+        self.tab = Tab::Review;
+        self.focus = Focus::default();
+        self.search.recompute(&self.r.files);
+        self.rehighlight(ctx);
+    }
+
+    /// Return from read-only commit inspection to the saved active review.
+    pub(super) fn exit_commit_inspect(&mut self, ctx: &egui::Context) {
+        let Some(backup) = self.git_panel.inspect_backup.take() else {
+            return;
+        };
+        self.repo = backup.repo;
+        self.r = backup.review;
+        self.mode = backup.mode;
+        self.drafts = backup.drafts;
+        self.expanded_gaps = backup.expanded_gaps;
+        self.tab = Tab::Review;
+        self.focus = Focus::default();
+        self.search.recompute(&self.r.files);
+        self.rehighlight(ctx);
+    }
+
     fn submit(&mut self, ctx: &egui::Context) {
         if self.done {
+            return;
+        }
+        if self.git_panel.inspect_backup.is_some() {
+            self.notice = Some("Click 'Back to review' before submitting your review.".into());
             return;
         }
         self.commit_suggest_edit();
@@ -1323,6 +1570,12 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         if let Some(inbox) = self.inbox.as_mut() {
+            let prev_waiting: HashSet<String> = inbox
+                .items
+                .iter()
+                .filter(|i| i.waiting_hook)
+                .map(|i| i.id.clone())
+                .collect();
             let prev_active = inbox
                 .active_item()
                 .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
@@ -1330,6 +1583,16 @@ impl eframe::App for App {
             let next_active = inbox
                 .active_item()
                 .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
+            let active_id = inbox.active_id.clone();
+            let newly_waiting_other = inbox
+                .items
+                .iter()
+                .find(|i| {
+                    i.waiting_hook
+                        && !prev_waiting.contains(&i.id)
+                        && active_id.as_deref() != Some(i.id.as_str())
+                })
+                .map(|i| i.repo_name.clone());
             let auto_load = if inbox.active_id.is_none() {
                 inbox.first_id()
             } else {
@@ -1339,15 +1602,21 @@ impl eframe::App for App {
             let became_waiting = next_active.is_some_and(|(_, _, w, _)| w);
             if let Some(next_id) = auto_load {
                 self.switch_inbox_session(&ctx, &next_id);
-            } else if active_changed {
+            } else if active_changed && self.git_panel.inspect_backup.is_none() {
                 if became_waiting {
                     self.mode = Mode::Hook;
                 }
                 self.reload(&ctx, true);
             } else if changed {
+                if let Some(repo_name) = newly_waiting_other {
+                    self.notice = Some(format!(
+                        "New agent turn waiting in {repo_name} — open Sessions (I) to switch."
+                    ));
+                }
                 ctx.request_repaint();
             }
         }
+        self.refresh_git_panel(&ctx, false);
         if self.capture.is_none() && !ctx.text_edit_focused() {
             self.reload(&ctx, false);
         }
@@ -1424,6 +1693,7 @@ impl eframe::App for App {
         // Single collapsible sidebar pane (never two sidebars side-by-side)
         let active_pane = match self.sidebar {
             Some(SidebarPane::Sessions) if self.inbox.is_some() => Some(SidebarPane::Sessions),
+            Some(SidebarPane::Git) => Some(SidebarPane::Git),
             Some(SidebarPane::Files) if self.tab == Tab::Review => Some(SidebarPane::Files),
             _ => None,
         };
@@ -1441,6 +1711,7 @@ impl eframe::App for App {
                 .show(ui, |ui| match pane {
                     SidebarPane::Files => self.file_list(ui, &pal),
                     SidebarPane::Sessions => self.inbox_panel(ui, &pal),
+                    SidebarPane::Git => self.git_panel(ui, &pal),
                 });
             let rail_rect = rail.response.rect;
             ui.painter().vline(
@@ -1452,9 +1723,68 @@ impl eframe::App for App {
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.canvas))
-            .show(ui, |ui| match self.tab {
-                Tab::Review => self.diff_view(ui, &pal),
-                Tab::Turn => self.turn_view(ui, &sections, &pal),
+            .show(ui, |ui| {
+                if let Some((short, subject)) = self
+                    .git_panel
+                    .inspect_backup
+                    .as_ref()
+                    .map(|b| (b.commit_short.clone(), b.commit_subject.clone()))
+                {
+                    let mut exit = false;
+                    egui::Frame::new()
+                        .fill(pal.subtle)
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                icons::label(ui, icons::Icon::GitBranch, pal.blue);
+                                ui.label(
+                                    egui::RichText::new(format!("Inspecting {short}"))
+                                        .font(theme::mono_medium(11.5))
+                                        .color(pal.blue),
+                                );
+                                ui.label(
+                                    egui::RichText::new("·")
+                                        .font(theme::sans_light(12.0))
+                                        .color(pal.faint),
+                                );
+                                ui.label(
+                                    egui::RichText::new(subject)
+                                        .font(theme::sans_medium(12.0))
+                                        .color(pal.text),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if widgets::toggle_button(
+                                            ui,
+                                            "Back to review",
+                                            None,
+                                            true,
+                                            true,
+                                            &pal,
+                                        )
+                                        .clicked()
+                                        {
+                                            exit = true;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    let sep_y = ui.cursor().top();
+                    ui.painter().hline(
+                        ui.max_rect().x_range(),
+                        sep_y,
+                        Stroke::new(1.0, pal.border),
+                    );
+                    if exit {
+                        self.exit_commit_inspect(ui.ctx());
+                    }
+                }
+                match self.tab {
+                    Tab::Review => self.diff_view(ui, &pal),
+                    Tab::Turn => self.turn_view(ui, &sections, &pal),
+                }
             });
 
         if let Some(action) = code::take_code_nav(&ctx) {
@@ -1581,6 +1911,7 @@ mod tests {
             suggest_edit: None,
             inbox: None,
             update: UpdateState::idle(),
+            git_panel: GitPanelState::default(),
         };
         let ctx = egui::Context::default();
         let press = |app: &mut App| {

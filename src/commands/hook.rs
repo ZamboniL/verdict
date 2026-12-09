@@ -219,9 +219,8 @@ impl Hook {
             return;
         }
         let cfg = ui::ui_config();
-        let route_to_inbox = (cfg.inbox || std::env::var_os("VERDICT_INBOX").is_some())
-            && crate::inbox::is_running();
-        if route_to_inbox {
+        let choice = ui::choice(flag, &cfg);
+        if ui::inbox_enabled(&cfg) {
             let req = crate::inbox::InboxRequest {
                 id: sess.to_owned(),
                 repo_root: review_root.to_string_lossy().into_owned(),
@@ -232,23 +231,29 @@ impl Hook {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs()),
             };
-            if let Some(resp) = crate::inbox::route_hook(&req) {
-                let continues = resp.message.is_some();
-                let asked = Some(if continues { resp.asked } else { Vec::new() });
-                hook_session::finish_stop(sess, continues, asked, turn_to);
-                if let Some(m) = resp.message {
-                    println!("{}", self.agent.block_reply(&m));
-                } else {
-                    self.allow(Event::Stop);
+            match crate::inbox::ensure_running_and_route(&req, ui::can_spawn_gui_inbox(choice)) {
+                crate::inbox::RouteResult::Handled(resp) => {
+                    let continues = resp.message.is_some();
+                    let asked = Some(if continues { resp.asked } else { Vec::new() });
+                    hook_session::finish_stop(sess, continues, asked, turn_to);
+                    if let Some(m) = resp.message {
+                        println!("{}", self.agent.block_reply(&m));
+                    } else {
+                        self.allow(Event::Stop);
+                    }
+                    return;
                 }
-                return;
+                crate::inbox::RouteResult::ClosedBeforeSubmit => {
+                    // The inbox closed before reviewing this session: let the agent stop
+                    // without losing the captured diffs (reviewable later in `verdict inbox`).
+                    self.allow(Event::Stop);
+                    return;
+                }
+                crate::inbox::RouteResult::Unavailable => {
+                    // Fall through to standalone review when no inbox could be spawned.
+                }
             }
-            // The inbox closed before reviewing this session: let the agent stop
-            // without losing the captured diffs (reviewable later in `verdict inbox`).
-            self.allow(Event::Stop);
-            return;
         }
-        let choice = ui::choice(flag, &cfg);
         let source = git::Source::Session {
             id: sess.to_owned(),
         };
