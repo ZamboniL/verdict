@@ -11,8 +11,8 @@ use crate::settings::{self, Settings};
 use crate::ui::REG;
 use crate::ui::keys::{HELP, Where};
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Key, Order, Rect, RichText, Sense, Stroke,
-    TextFormat, pos2, text::LayoutJob, vec2,
+    self, Align, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, TextFormat,
+    pos2, text::LayoutJob, vec2,
 };
 use std::collections::HashMap;
 
@@ -205,39 +205,17 @@ impl App {
         let mut close = false;
         let screen = ctx.content_rect();
 
-        // Dimmed scrim; clicking outside closes the modal.
+        // Escape closes the theme picker first before the modal consumes it.
+        if modal.theme_picker.is_some()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            modal.theme_picker = None;
+            modal.hovered_theme = None;
+        }
+
         let scrim_alpha = if pal.is_light { 95 } else { 150 };
-        egui::Area::new(egui::Id::unique("settings_scrim"))
-            .order(Order::Middle)
-            .fixed_pos(screen.min)
-            .show(ctx, |ui| {
-                let resp = ui.allocate_response(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(screen, 0, Color32::from_black_alpha(scrim_alpha));
-                if resp.clicked() {
-                    close = true;
-                }
-            });
-
-        // Escape closes the theme picker first, or closes the modal.
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if modal.theme_picker.is_some() {
-                modal.theme_picker = None;
-                modal.hovered_theme = None;
-            } else {
-                close = true;
-            }
-        }
-
-        if close {
-            modal.persist();
-            self.apply_review_settings(ctx, &modal.draft);
-            return;
-        }
-
         let modal_w = (screen.width() - 80.0).clamp(640.0, 920.0);
         let modal_h = (screen.height() - 64.0).clamp(460.0, 680.0);
-        let modal_rect = Rect::from_center_size(screen.center(), vec2(modal_w, modal_h));
         let sidebar_w = 216.0_f32.min(modal_w * 0.30);
 
         let mut changes = LiveChanges::default();
@@ -248,10 +226,9 @@ impl App {
         let cur_tree = self.rail.tree;
         let update_phase = self.update.phase.clone();
 
-        egui::Area::new(egui::Id::unique("settings_modal"))
-            .order(Order::Foreground)
-            .fixed_pos(modal_rect.min)
-            .show(ctx, |ui| {
+        let modal_resp = egui::Modal::new(egui::Id::unique("settings_modal"))
+            .backdrop_color(Color32::from_black_alpha(scrim_alpha))
+            .frame(
                 egui::Frame::new()
                     .fill(pal.canvas)
                     .stroke(Stroke::new(1.0, pal.border))
@@ -261,67 +238,69 @@ impl App {
                         blur: 32,
                         spread: 0,
                         color: Color32::from_black_alpha(if pal.is_light { 36 } else { 140 }),
-                    })
-                    .show(ui, |ui| {
-                        let inner_rect = Rect::from_min_size(ui.cursor().min, modal_rect.size());
-                        ui.allocate_rect(inner_rect, Sense::hover());
+                    }),
+            )
+            .show(ctx, |ui| {
+                let inner_rect = Rect::from_min_size(ui.cursor().min, vec2(modal_w, modal_h));
+                ui.allocate_rect(inner_rect, Sense::hover());
 
-                        let sidebar_rect = Rect::from_min_size(
-                            inner_rect.min,
-                            vec2(sidebar_w, inner_rect.height()),
-                        );
-                        let content_rect = Rect::from_min_max(
-                            pos2(sidebar_rect.right(), inner_rect.top()),
-                            inner_rect.max,
-                        );
+                let sidebar_rect =
+                    Rect::from_min_size(inner_rect.min, vec2(sidebar_w, inner_rect.height()));
+                let content_rect = Rect::from_min_max(
+                    pos2(sidebar_rect.right(), inner_rect.top()),
+                    inner_rect.max,
+                );
 
-                        // Paint left sidebar background with matching left rounded corners.
-                        ui.painter().rect_filled(
-                            sidebar_rect,
-                            CornerRadius {
-                                nw: 12,
-                                sw: 12,
-                                ne: 0,
-                                se: 0,
-                            },
-                            pal.sidebar,
-                        );
-                        ui.painter().vline(
-                            sidebar_rect.right(),
-                            inner_rect.y_range(),
-                            Stroke::new(1.0, pal.border),
-                        );
+                // Paint left sidebar background with matching left rounded corners.
+                ui.painter().rect_filled(
+                    sidebar_rect,
+                    CornerRadius {
+                        nw: 12,
+                        sw: 12,
+                        ne: 0,
+                        se: 0,
+                    },
+                    pal.sidebar,
+                );
+                ui.painter().vline(
+                    sidebar_rect.right(),
+                    inner_rect.y_range(),
+                    Stroke::new(1.0, pal.border),
+                );
 
-                        // ── Left Sidebar ──
-                        let mut side_ui = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(sidebar_rect.shrink2(vec2(12.0, 14.0)))
-                                .layout(egui::Layout::top_down(Align::Min)),
-                        );
-                        draw_sidebar(&mut side_ui, &mut modal, pal, &mut changes);
+                // ── Left Sidebar ──
+                let mut side_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(sidebar_rect.shrink2(vec2(12.0, 14.0)))
+                        .layout(egui::Layout::top_down(Align::Min)),
+                );
+                draw_sidebar(&mut side_ui, &mut modal, pal, &mut changes);
 
-                        // ── Right Content Pane ──
-                        let mut body_ui = ui.new_child(
-                            egui::UiBuilder::new()
-                                .max_rect(content_rect.shrink2(vec2(28.0, 22.0)))
-                                .layout(egui::Layout::top_down(Align::Min)),
-                        );
-                        if draw_content(
-                            &mut body_ui,
-                            &mut modal,
-                            pal,
-                            cur_theme_pref,
-                            cur_wrap,
-                            cur_sync,
-                            cur_ws,
-                            cur_tree,
-                            &update_phase,
-                            &mut changes,
-                        ) {
-                            close = true;
-                        }
-                    });
+                // ── Right Content Pane ──
+                let mut body_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(content_rect.shrink2(vec2(28.0, 22.0)))
+                        .layout(egui::Layout::top_down(Align::Min)),
+                );
+                if draw_content(
+                    &mut body_ui,
+                    &mut modal,
+                    pal,
+                    cur_theme_pref,
+                    cur_wrap,
+                    cur_sync,
+                    cur_ws,
+                    cur_tree,
+                    &update_phase,
+                    &mut changes,
+                ) {
+                    close = true;
+                }
             });
+
+        if modal_resp.should_close() {
+            close = true;
+        }
 
         // Persist any changes to config.toml and apply live updates to the open review.
         let saved_now = modal.persist();
