@@ -587,14 +587,14 @@ impl Inbox {
     }
 
     /// Deliver feedback for the active session after `Review::submit`, refresh the
-    /// inbox list, and return `(status_notice, next_session_id)`.
+    /// inbox list, and return `(optional_notice, next_session_id)`.
     pub fn complete_submit(
         &mut self,
         submitted: &Submitted,
         ui_cfg: &UiConfig,
-    ) -> (String, Option<String>) {
+    ) -> (Option<String>, Option<String>) {
         let Some(id) = self.active_id.clone() else {
-            return ("No active session.".into(), self.first_id());
+            return (Some("No active session.".into()), self.first_id());
         };
         let notice = deliver_session_submit(&id, submitted, ui_cfg);
         self.cache.remove(&id);
@@ -679,8 +679,8 @@ impl Inbox {
     }
 }
 
-fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) -> String {
-    if let Some(req) = read_request(id) {
+fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) -> Option<String> {
+    if read_request(id).is_some() {
         let resp = InboxResponse {
             submitted: true,
             message: submitted.message.clone(),
@@ -692,15 +692,7 @@ fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) ->
         if let Some(req_p) = request_path(id) {
             let _ = std::fs::remove_file(req_p);
         }
-        let repo_name = Path::new(&req.repo_root)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(id);
-        return if submitted.message.is_some() {
-            format!("Sent review back to waiting agent ({repo_name}).")
-        } else {
-            format!("Approved waiting agent turn ({repo_name}).")
-        };
+        return None;
     }
 
     let continues = submitted.message.is_some();
@@ -712,12 +704,9 @@ fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) ->
     hook_session::finish_stop(id, continues, Some(asked), None);
     let state: Option<SessionState> = hook_session::load(id);
     if let (Some(msg), Some(st)) = (&submitted.message, state) {
-        hook_session::deliver(&st, msg, &ui_cfg.terminal)
+        Some(hook_session::deliver(&st, msg, &ui_cfg.terminal))
     } else {
-        format!(
-            "Approved session {}.",
-            id.chars().take(8).collect::<String>()
-        )
+        None
     }
 }
 

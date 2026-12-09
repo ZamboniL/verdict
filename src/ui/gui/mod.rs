@@ -1148,7 +1148,7 @@ impl App {
                     self.drafts.discard();
                     let ui_cfg = crate::ui::ui_config();
                     let (notice, next) = self.inbox.as_mut().unwrap().complete_submit(&s, &ui_cfg);
-                    self.notice = Some(notice);
+                    self.notice = notice;
                     if let Some(next_id) = next {
                         self.switch_inbox_session(ctx, &next_id);
                     } else {

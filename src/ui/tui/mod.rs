@@ -715,7 +715,9 @@ impl App {
                     } else {
                         self.load_empty_inbox();
                     }
-                    self.info(notice);
+                    if let Some(notice) = notice {
+                        self.info(notice);
+                    }
                 }
                 Err(e) => self.error(format!("could not apply: {e}")),
             }
