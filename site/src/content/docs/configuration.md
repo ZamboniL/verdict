@@ -30,9 +30,11 @@ layout = "unified"
 tmux = "popup"
 terminal = ["wezterm", "start", "--"]
 editor = "code"
+inbox = false
 
 [review]
 order = "risk"
+diff_algorithm = "histogram"
 noise = ["docs/api/**"]
 noise_defaults = true
 reasons = ["Needs a test", "Too clever: simplify it", "Out of scope for this task"]
@@ -127,6 +129,14 @@ Wrap paths containing spaces in quotes inside a single-quoted TOML string
 (`editor = '"/opt/My Editor/bin/editor" --goto "{file}:{line}"'`). On Windows,
 backslashes don't need escaping.
 
+### `inbox`
+
+Route `verdict hook` Stop turns into a running [`verdict inbox`](sessions.md#multi-session-inbox)
+window instead of opening a new window per agent. Default `false`.
+
+If `inbox = true` and no `verdict inbox` process is running, hooks fall back to
+opening a normal standalone review.
+
 ## `[review]`
 
 ### `order`
@@ -134,6 +144,19 @@ backslashes don't need escaping.
 How files are ordered in a review. `"risk"` (default) puts files with
 [risk flags](risk-flags.md) first (highest severity first) and noise files
 last. `"path"` keeps git's path order.
+
+### `diff_algorithm`
+
+Line-diffing algorithm used to cut files into hunks. Default `"histogram"`.
+
+| Value | Behavior |
+|---|---|
+| `"histogram"` | anchors on the lowest-frequency lines (matches `git diff --histogram`) |
+| `"patience"` | anchors strictly on lines that appear once in both versions |
+| `"myers"` | shortest edit script (matches git's classic default) |
+
+Changing this in Settings recomputes hunks in the open review and keeps
+decisions on hunks whose lines didn't change.
 
 ### `noise`
 

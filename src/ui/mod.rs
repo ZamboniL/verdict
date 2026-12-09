@@ -160,6 +160,17 @@ pub fn run(
     }
 }
 
+/// Run the multi-session inbox in the chosen interface.
+pub fn run_inbox(inbox: crate::inbox::Inbox, choice: Choice, cfg: &UiConfig) -> Result<(), String> {
+    if let Some(dir) = script::dir() {
+        return script::run_inbox(inbox, cfg, dir);
+    }
+    if !want_tui(choice) {
+        return run_gui_inbox(inbox, cfg);
+    }
+    run_tui_inbox(inbox, cfg)
+}
+
 #[cfg(feature = "gui")]
 fn run_gui(repo: PathBuf, review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
     gui::run(repo, review, mode)
@@ -170,6 +181,16 @@ fn run_gui(_: PathBuf, _: Review, _: Mode) -> Result<Option<Outcome>, String> {
     Err("verdict was built without the `gui` feature".into())
 }
 
+#[cfg(feature = "gui")]
+fn run_gui_inbox(inbox: crate::inbox::Inbox, cfg: &UiConfig) -> Result<(), String> {
+    gui::run_inbox(inbox, cfg)
+}
+
+#[cfg(not(feature = "gui"))]
+fn run_gui_inbox(_: crate::inbox::Inbox, _: &UiConfig) -> Result<(), String> {
+    Err("verdict was built without the `gui` feature".into())
+}
+
 #[cfg(feature = "tui")]
 fn run_tui(repo: PathBuf, review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
     tui::run(repo, review, mode)
@@ -177,6 +198,16 @@ fn run_tui(repo: PathBuf, review: Review, mode: Mode) -> Result<Option<Outcome>,
 
 #[cfg(not(feature = "tui"))]
 fn run_tui(_: PathBuf, _: Review, _: Mode) -> Result<Option<Outcome>, String> {
+    Err("verdict was built without the `tui` feature".into())
+}
+
+#[cfg(feature = "tui")]
+fn run_tui_inbox(inbox: crate::inbox::Inbox, cfg: &UiConfig) -> Result<(), String> {
+    tui::run_inbox(inbox, cfg)
+}
+
+#[cfg(not(feature = "tui"))]
+fn run_tui_inbox(_: crate::inbox::Inbox, _: &UiConfig) -> Result<(), String> {
     Err("verdict was built without the `tui` feature".into())
 }
 

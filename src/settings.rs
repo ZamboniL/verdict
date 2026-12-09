@@ -32,12 +32,16 @@ pub struct Settings {
     pub terminal: Vec<String>,
     /// `[ui] editor`: external editor command or template (empty = unset).
     pub editor: String,
+    /// `[ui] inbox`: route `verdict hook` reviews into a running `verdict inbox`.
+    pub inbox: bool,
     /// `[highlight] theme`: syntax theme name (for dark mode & TUI).
     pub syntax_theme: String,
     /// `[highlight] light_theme`: syntax theme name for Stone Light mode.
     pub light_syntax_theme: String,
     /// `[review] order`: `"risk"` or `"path"`.
     pub order: String,
+    /// `[review] diff_algorithm`: `"histogram"`, `"patience"`, or `"myers"`.
+    pub diff_algorithm: String,
     /// `[review] rules_file`: repo-relative path for project rules.
     pub rules_file: String,
     /// `[review] commit_when_approved`: ask agent to commit when all approved.
@@ -69,9 +73,11 @@ impl Default for Settings {
             tmux: "popup".into(),
             terminal: Vec::new(),
             editor: String::new(),
+            inbox: false,
             syntax_theme: crate::highlight::DEFAULT_THEME.into(),
             light_syntax_theme: DEFAULT_LIGHT_THEME.into(),
             order: if review.risk_order { "risk" } else { "path" }.into(),
+            diff_algorithm: review.diff_algorithm.as_str().into(),
             rules_file: review.rules_file,
             commit_when_approved: review.commit_when_approved,
             gate: gate_str(review.gate).into(),
@@ -126,6 +132,10 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         .map(str::trim)
         .unwrap_or("")
         .to_owned();
+    let inbox = ui
+        .and_then(|u| u.get("inbox"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false);
 
     let highlight = table.get("highlight").and_then(toml::Value::as_table);
     let syntax_theme = highlight
@@ -163,9 +173,11 @@ pub fn parse(text: &str, fallback_theme: &str) -> Settings {
         tmux: ui_str("tmux", &["popup", "split", "window"], "popup"),
         terminal,
         editor,
+        inbox,
         syntax_theme,
         light_syntax_theme,
         order: if review.risk_order { "risk" } else { "path" }.into(),
+        diff_algorithm: review.diff_algorithm.as_str().into(),
         rules_file: review.rules_file,
         commit_when_approved: review.commit_when_approved,
         gate: gate_str(review.gate).into(),
@@ -260,6 +272,12 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
             &new.light_syntax_theme,
         ),
         ("review", "order", &old.order, &new.order),
+        (
+            "review",
+            "diff_algorithm",
+            &old.diff_algorithm,
+            &new.diff_algorithm,
+        ),
         ("review", "rules_file", &old.rules_file, &new.rules_file),
         ("review", "gate", &old.gate, &new.gate),
     ];
@@ -284,6 +302,10 @@ pub fn apply(text: &str, old: &Settings, new: &Settings) -> Result<String, Strin
         } else {
             set(&mut doc, "ui", "terminal", array(&new.terminal))?;
         }
+    }
+
+    if old.inbox != new.inbox {
+        set(&mut doc, "ui", "inbox", new.inbox.into())?;
     }
 
     if old.commit_when_approved != new.commit_when_approved {
@@ -395,6 +417,7 @@ light_theme = "github-light"
 
 [review]
 order = "path"
+diff_algorithm = "patience"
 rules_file = "AGENTS.md"
 commit_when_approved = true
 noise_defaults = false
@@ -417,6 +440,7 @@ check = false
         assert_eq!(old.syntax_theme, "nord");
         assert_eq!(old.light_syntax_theme, "github-light");
         assert_eq!(old.order, "path");
+        assert_eq!(old.diff_algorithm, "patience");
         assert_eq!(old.rules_file, "AGENTS.md");
         assert!(old.commit_when_approved);
         assert!(!old.noise_defaults);
@@ -432,22 +456,28 @@ check = false
         // Changing a subset preserves comments and untouched keys.
         let mut new = old.clone();
         new.layout = "auto".into();
+        new.diff_algorithm = "myers".into();
         new.light_syntax_theme = "catppuccin-latte".into();
         new.editor = String::new();
+        new.inbox = true;
         new.noise_defaults = true;
         new.languages.push(("Justfile".into(), "make".into()));
         new.update_check = true;
         let out = apply(text, &old, &new).unwrap();
         assert!(out.contains("# user comment"));
         assert!(out.contains("layout = \"auto\""));
+        assert!(out.contains("diff_algorithm = \"myers\""));
         assert!(!out.contains("editor ="));
+        assert!(out.contains("inbox = true"));
         assert!(out.contains("noise_defaults = true"));
         assert!(out.contains("Justfile = \"make\""));
         assert!(out.contains("check = true"));
         let reparsed = parse(&out, "dark-plus");
         assert_eq!(reparsed.layout, "auto");
+        assert_eq!(reparsed.diff_algorithm, "myers");
         assert_eq!(reparsed.light_syntax_theme, "catppuccin-latte");
         assert_eq!(reparsed.editor, "");
+        assert!(reparsed.inbox);
         assert!(reparsed.noise_defaults);
         assert!(reparsed.update_check);
         assert_eq!(

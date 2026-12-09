@@ -49,6 +49,10 @@ pub(super) enum Icon {
     ChevronDown,
     /// Upward chevron: open dropdown.
     ChevronUp,
+    /// Stacked sheets: files explorer sidebar.
+    Files,
+    /// Tray: multi-session inbox sidebar.
+    Inbox,
 }
 
 impl Icon {
@@ -76,6 +80,8 @@ impl Icon {
             Self::Monitor => '\u{e11d}',     // monitor
             Self::ChevronDown => '\u{e06d}', // chevron-down
             Self::ChevronUp => '\u{e070}',   // chevron-up
+            Self::Files => '\u{e0cf}',       // files
+            Self::Inbox => '\u{e0f7}',       // inbox
         }
     }
 }
@@ -101,7 +107,7 @@ pub(super) fn label(ui: &mut egui::Ui, icon: Icon, color: Color32) -> egui::Resp
 mod tests {
     use super::*;
 
-    const ALL_ICONS: [Icon; 21] = [
+    const ALL_ICONS: [Icon; 23] = [
         Icon::Bubble,
         Icon::Message,
         Icon::Trash,
@@ -123,6 +129,8 @@ mod tests {
         Icon::Monitor,
         Icon::ChevronDown,
         Icon::ChevronUp,
+        Icon::Files,
+        Icon::Inbox,
     ];
 
     #[test]

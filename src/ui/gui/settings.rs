@@ -231,7 +231,7 @@ impl App {
 
         if close {
             modal.persist();
-            self.apply_review_settings(&modal.draft);
+            self.apply_review_settings(ctx, &modal.draft);
             return;
         }
 
@@ -326,7 +326,7 @@ impl App {
         // Persist any changes to config.toml and apply live updates to the open review.
         let saved_now = modal.persist();
         if saved_now {
-            self.apply_review_settings(&modal.draft);
+            self.apply_review_settings(ctx, &modal.draft);
         }
         if let Some(pref) = changes.set_theme {
             self.set_theme_pref(ctx, pref);
@@ -379,8 +379,14 @@ impl App {
     }
 
     /// Sync live `ReviewConfig` fields from updated `Settings` into the open review.
-    fn apply_review_settings(&mut self, s: &Settings) {
+    fn apply_review_settings(&mut self, ctx: &egui::Context, s: &Settings) {
         self.r.cfg.risk_order = s.order != "path";
+        let alg = crate::config::DiffAlgorithm::parse(&s.diff_algorithm).unwrap_or_default();
+        self.r.cfg.diff_algorithm = alg;
+        if self.r.set_diff_algorithm(alg) {
+            self.expanded_gaps.clear();
+            super::code::clear_galley_cache(ctx);
+        }
         self.r.cfg.rules_file = if s.rules_file.trim().is_empty() {
             "CLAUDE.md".into()
         } else {
@@ -778,6 +784,18 @@ fn draw_general(
                 }
             },
         );
+        setting_row(
+            ui,
+            "Route hooks to inbox",
+            "Send agent Stop hooks into a running `verdict inbox` window instead of spawning separate windows.",
+            pal,
+            true,
+            |ui| {
+                if bool_segmented(ui, modal.draft.inbox, pal) {
+                    modal.draft.inbox = !modal.draft.inbox;
+                }
+            },
+        );
     });
 
     // 3. Updates card
@@ -1088,6 +1106,25 @@ fn draw_review(ui: &mut egui::Ui, modal: &mut SettingsModal, pal: &Palette) {
                     ui,
                     &mut modal.draft.order,
                     &[("risk", "Risk first"), ("path", "Git path")],
+                    pal,
+                );
+            },
+        );
+        setting_row(
+            ui,
+            "Diff algorithm",
+            "Line-diffing strategy used to cut files into hunks.",
+            pal,
+            true,
+            |ui| {
+                segmented_control(
+                    ui,
+                    &mut modal.draft.diff_algorithm,
+                    &[
+                        ("histogram", "Histogram"),
+                        ("patience", "Patience"),
+                        ("myers", "Myers"),
+                    ],
                     pal,
                 );
             },
@@ -1426,6 +1463,11 @@ fn draw_search_results(
         "order",
         "risk",
         "path",
+        "diff",
+        "algorithm",
+        "histogram",
+        "patience",
+        "myers",
         "commit",
         "approved",
         "rules",

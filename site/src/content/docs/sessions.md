@@ -63,3 +63,26 @@ When you submit a `verdict session` review, verdict saves a copy in
 Set `VERDICT_CLAUDE` if you want verdict to run a different command instead of
 `claude`. Very long feedback is saved to a file and the agent is asked to read
 it from there.
+
+## Multi-session inbox
+
+When you run several agents in parallel across one or more repositories, use
+`verdict inbox` to review every pending turn from a single window or terminal:
+
+```sh
+verdict inbox          # open the multi-session inbox
+verdict inbox --list   # print pending sessions as a table
+```
+
+- The left activity bar lets you switch between **Files** and **Sessions** (or
+  click the active icon to collapse the sidebar completely; press `I` to jump
+  between them, or open the switcher modal in the terminal). Each session entry
+  shows its repository name, agent badge, pending hunk count, high-severity risk
+  flag count, live-hook dot, and age.
+- Submitting one session delivers its feedback and automatically advances to the
+  next pending turn. When the inbox is empty, it stays open and loads new turns
+  as they arrive.
+- Set `inbox = true` under [`[ui]`](configuration.md#inbox) (or toggle **Route
+  hooks to inbox** in Settings) so `verdict hook` routes waiting Stop turns into
+  the running inbox instead of spawning separate windows. If no inbox is open,
+  hooks fall back to opening a standalone review as usual.

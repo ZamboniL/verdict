@@ -4,8 +4,12 @@
 //! safely.
 
 use super::{FileDiff, Hunk, Kind};
-use similar::{ChangeTag, TextDiff};
+use similar::{Algorithm, DiffOp, capture_diff_slices_deadline, diff_ratio};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// Upper bound on a single candidate pair comparison during move detection.
+const MOVE_DIFF_DEADLINE: Duration = Duration::from_millis(50);
 
 /// Minimum non-empty lines required for a block to be classified as moved.
 const MIN_MOVE_LINES: usize = 4;
@@ -266,21 +270,32 @@ fn detect_moves(files: &mut [FileDiff]) {
             if d.fi == a.fi && d.hi == a.hi {
                 continue;
             }
-            let d_refs: Vec<&str> = d.lines.iter().map(String::as_str).collect();
-            let a_refs: Vec<&str> = a.lines.iter().map(String::as_str).collect();
-            let diff = TextDiff::from_slices(&d_refs, &a_refs);
-            let ratio = diff.ratio();
+            let total = (d.lines.len() + a.lines.len()) as f32;
+            // Even if every line of the shorter block matched, it couldn't reach MIN_MOVE_RATIO.
+            if 2.0 * d.lines.len().min(a.lines.len()) as f32 / total < MIN_MOVE_RATIO {
+                continue;
+            }
+            let deadline = Instant::now() + MOVE_DIFF_DEADLINE;
+            let ops =
+                capture_diff_slices_deadline(Algorithm::Myers, &d.lines, &a.lines, Some(deadline));
+            let ratio = diff_ratio(&ops, d.lines.len(), a.lines.len());
             if ratio < MIN_MOVE_RATIO {
                 continue;
             }
             let mut matched = 0usize;
             let mut del_diff = 0usize;
             let mut add_diff = 0usize;
-            for change in diff.iter_all_changes() {
-                match change.tag() {
-                    ChangeTag::Equal => matched += 1,
-                    ChangeTag::Delete => del_diff += 1,
-                    ChangeTag::Insert => add_diff += 1,
+            for op in &ops {
+                match *op {
+                    DiffOp::Equal { len, .. } => matched += len,
+                    DiffOp::Delete { old_len, .. } => del_diff += old_len,
+                    DiffOp::Insert { new_len, .. } => add_diff += new_len,
+                    DiffOp::Replace {
+                        old_len, new_len, ..
+                    } => {
+                        del_diff += old_len;
+                        add_diff += new_len;
+                    }
                 }
             }
             if matched < MIN_MOVE_LINES {

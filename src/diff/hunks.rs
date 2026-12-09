@@ -3,21 +3,79 @@
 //! in each line.
 
 use super::{CONTEXT, DLine, Decision, Hunk, Kind, SuggestedEdit, strip_eol};
-use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices, group_diff_ops};
+use crate::config::DiffAlgorithm;
+use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices_deadline, group_diff_ops};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
-/// The hunks that turn `old` into `new`, each with [`CONTEXT`] lines around it.
+/// Upper bound on a single file's line diff so pathological generated/minified
+/// inputs cannot stall the UI.
+const HUNK_DIFF_DEADLINE: Duration = Duration::from_millis(500);
+
+/// Upper bound on a single paired line's inline word diff.
+const WORD_DIFF_DEADLINE: Duration = Duration::from_millis(50);
+
+/// Zero-allocation line wrapper that ignores all whitespace during comparison
+/// and hashing, avoiding allocating normalized copies of both files.
+#[derive(Clone, Copy)]
+struct NoWs<'a>(&'a str);
+
+impl NoWs<'_> {
+    fn chars(&self) -> impl Iterator<Item = char> + '_ {
+        self.0.chars().filter(|c| !c.is_whitespace())
+    }
+}
+
+impl PartialEq for NoWs<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.chars().eq(other.chars())
+    }
+}
+
+impl Eq for NoWs<'_> {}
+
+impl Hash for NoWs<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let mut len = 0usize;
+        for c in self.chars() {
+            c.hash(state);
+            len += 1;
+        }
+        len.hash(state);
+    }
+}
+
+/// The hunks that turn `old` into `new`, each with [`CONTEXT`] lines around it,
+/// using the default diff algorithm ([`DiffAlgorithm::Histogram`]).
 pub fn compute_hunks(old: &[String], new: &[String]) -> Vec<Hunk> {
-    build_hunks(old, new, capture_diff_slices(Algorithm::Patience, old, new))
+    compute_hunks_with(old, new, DiffAlgorithm::default())
+}
+
+/// Like [`compute_hunks`], using the given [`DiffAlgorithm`].
+pub fn compute_hunks_with(old: &[String], new: &[String], alg: DiffAlgorithm) -> Vec<Hunk> {
+    let deadline = Instant::now() + HUNK_DIFF_DEADLINE;
+    let ops = capture_diff_slices_deadline(alg.to_similar(), old, new, Some(deadline));
+    build_hunks(old, new, ops)
 }
 
 /// Like [`compute_hunks`], but treats lines that differ only in whitespace as
 /// equal (matching `git diff -w`). The returned lines keep their original text.
+#[cfg(test)]
 pub fn compute_hunks_ignore_ws(old: &[String], new: &[String]) -> Vec<Hunk> {
-    let strip = |s: &String| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
-    let old_norm: Vec<String> = old.iter().map(strip).collect();
-    let new_norm: Vec<String> = new.iter().map(strip).collect();
-    let ops = capture_diff_slices(Algorithm::Patience, &old_norm, &new_norm);
+    compute_hunks_ignore_ws_with(old, new, DiffAlgorithm::default())
+}
+
+/// Like [`compute_hunks_ignore_ws`], using the given [`DiffAlgorithm`].
+pub fn compute_hunks_ignore_ws_with(
+    old: &[String],
+    new: &[String],
+    alg: DiffAlgorithm,
+) -> Vec<Hunk> {
+    let old_norm: Vec<NoWs<'_>> = old.iter().map(|s| NoWs(s.as_str())).collect();
+    let new_norm: Vec<NoWs<'_>> = new.iter().map(|s| NoWs(s.as_str())).collect();
+    let deadline = Instant::now() + HUNK_DIFF_DEADLINE;
+    let ops = capture_diff_slices_deadline(alg.to_similar(), &old_norm, &new_norm, Some(deadline));
     build_hunks(old, new, ops)
 }
 
@@ -284,7 +342,12 @@ pub fn split_hunk(h: &Hunk) -> Option<Vec<Hunk>> {
 fn distribute_suggestion(h: &Hunk, sug: &SuggestedEdit, subs: &mut [Hunk]) {
     let (_, base, after) = splice_suggested_lines(h, sug);
     let base_start = first_new_line_no(h);
-    let ops = capture_diff_slices(Algorithm::Patience, &base, &after);
+    let ops = capture_diff_slices_deadline(
+        Algorithm::Histogram,
+        &base,
+        &after,
+        Some(Instant::now() + HUNK_DIFF_DEADLINE),
+    );
     // Group changed ops onto the sub-hunk covering their new-side range.
     for sub in subs.iter_mut() {
         let mut sub_after: Vec<String> = Vec::new();
@@ -387,7 +450,12 @@ pub fn suggested_diff(h: &Hunk, sug: &SuggestedEdit) -> Vec<Hunk> {
     if base == after {
         return Vec::new();
     }
-    let ops = capture_diff_slices(Algorithm::Patience, &base, &after);
+    let ops = capture_diff_slices_deadline(
+        Algorithm::Histogram,
+        &base,
+        &after,
+        Some(Instant::now() + HUNK_DIFF_DEADLINE),
+    );
     let mut hunks = build_hunks(&base, &after, ops);
     let offset = base_start.saturating_sub(1);
     for sh in &mut hunks {
@@ -482,6 +550,14 @@ pub fn word_diff(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>)
     if old.len() > MAX || new.len() > MAX {
         return Default::default();
     }
+    let solid = |s: &str| s.chars().filter(|c| !c.is_whitespace()).count();
+    let (solid_old, solid_new) = (solid(old), solid(new));
+    let longest = solid_old.max(solid_new);
+    // Quick upper-bound check: even if every non-whitespace char of the shorter
+    // line matched, it couldn't reach half of the longer line.
+    if longest == 0 || solid_old.min(solid_new) * 2 < longest {
+        return Default::default();
+    }
     let (a, b) = (tokens(old), tokens(new));
     let offsets = |t: &[&str]| -> Vec<usize> {
         let mut v = vec![0];
@@ -491,9 +567,11 @@ pub fn word_diff(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>)
         v
     };
     let (oa, ob) = (offsets(&a), offsets(&b));
-    let solid = |s: &str| s.chars().filter(|c| !c.is_whitespace()).count();
+    let deadline = Instant::now() + WORD_DIFF_DEADLINE;
+    let mut ops = capture_diff_slices_deadline(Algorithm::Myers, &a, &b, Some(deadline));
+    shift_semantic_boundaries(&a, &b, &mut ops);
     let (mut ea, mut eb, mut same) = (Vec::new(), Vec::new(), 0);
-    for op in capture_diff_slices(Algorithm::Myers, &a, &b) {
+    for op in ops {
         let (tag, o, n) = op.as_tag_tuple();
         if tag == DiffTag::Equal {
             same += a[o].iter().map(|t| solid(t)).sum::<usize>();
@@ -506,11 +584,186 @@ pub fn word_diff(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>)
             eb.push(ob[n.start]..ob[n.end]);
         }
     }
-    let longest = solid(old).max(solid(new));
-    if longest == 0 || same * 2 < longest {
+    if same * 2 < longest {
         return Default::default();
     }
     (join_ranges(ea, old), join_ranges(eb, new))
+}
+
+/// Score a token boundary for readability (higher is a cleaner split point),
+/// following `similar`'s `semantic_boundary_score` heuristic.
+fn boundary_score(seq: &[&str], left_end: usize, right_start: usize) -> usize {
+    if left_end == 0 || right_start >= seq.len() {
+        return 6;
+    }
+    let Some(c1) = seq[left_end - 1].chars().next_back() else {
+        return 0;
+    };
+    let Some(c2) = seq[right_start].chars().next() else {
+        return 0;
+    };
+    let non_alnum1 = !c1.is_alphanumeric() && c1 != '_';
+    let non_alnum2 = !c2.is_alphanumeric() && c2 != '_';
+    let ws1 = non_alnum1 && c1.is_whitespace();
+    let ws2 = non_alnum2 && c2.is_whitespace();
+    if non_alnum1 && !ws1 && ws2 {
+        3
+    } else if ws1 || ws2 {
+        2
+    } else if non_alnum1 || non_alnum2 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Shift single-sided `Insert` / `Delete` ops sandwiched between two `Equal`
+/// ops across repeated tokens to land on cleaner semantic boundaries
+/// (punctuation/whitespace rather than mid-expression).
+fn shift_semantic_boundaries(a: &[&str], b: &[&str], ops: &mut [DiffOp]) {
+    if ops.len() < 3 {
+        return;
+    }
+    for i in 1..ops.len() - 1 {
+        let (prev, edit, next) = (ops[i - 1], ops[i], ops[i + 1]);
+        match (prev, edit, next) {
+            (
+                DiffOp::Equal {
+                    old_index: po,
+                    new_index: pn,
+                    len: plen,
+                },
+                DiffOp::Insert {
+                    old_index: eo,
+                    new_index: en,
+                    new_len: elen,
+                },
+                DiffOp::Equal {
+                    old_index: no,
+                    new_index: nn,
+                    len: nlen,
+                },
+            ) => {
+                // Slide left as far as possible while prev's tail matches edit's tail.
+                let mut left_shift = 0;
+                while left_shift < plen
+                    && left_shift < elen
+                    && b[pn + plen - 1 - left_shift] == b[en + elen - 1 - left_shift]
+                {
+                    left_shift += 1;
+                }
+                let mut p_len = plen - left_shift;
+                let mut e_old = eo - left_shift;
+                let mut e_new = en - left_shift;
+                let mut n_old = no - left_shift;
+                let mut n_new = nn - left_shift;
+                let mut n_len = nlen + left_shift;
+
+                let mut best = (p_len, e_old, e_new, n_old, n_new, n_len);
+                let mut best_score =
+                    boundary_score(b, pn + p_len, e_new) + boundary_score(b, e_new + elen, n_new);
+
+                // Slide right while edit's head matches next's head, keeping the highest score.
+                while n_len > 0 && elen > 0 && b[e_new] == b[n_new] {
+                    p_len += 1;
+                    e_old += 1;
+                    e_new += 1;
+                    n_old += 1;
+                    n_new += 1;
+                    n_len -= 1;
+                    let score = boundary_score(b, pn + p_len, e_new)
+                        + boundary_score(b, e_new + elen, n_new);
+                    if score >= best_score {
+                        best_score = score;
+                        best = (p_len, e_old, e_new, n_old, n_new, n_len);
+                    }
+                }
+                let (p_len, e_old, e_new, n_old, n_new, n_len) = best;
+                ops[i - 1] = DiffOp::Equal {
+                    old_index: po,
+                    new_index: pn,
+                    len: p_len,
+                };
+                ops[i] = DiffOp::Insert {
+                    old_index: e_old,
+                    new_index: e_new,
+                    new_len: elen,
+                };
+                ops[i + 1] = DiffOp::Equal {
+                    old_index: n_old,
+                    new_index: n_new,
+                    len: n_len,
+                };
+            }
+            (
+                DiffOp::Equal {
+                    old_index: po,
+                    new_index: pn,
+                    len: plen,
+                },
+                DiffOp::Delete {
+                    old_index: eo,
+                    old_len: elen,
+                    new_index: en,
+                },
+                DiffOp::Equal {
+                    old_index: no,
+                    new_index: nn,
+                    len: nlen,
+                },
+            ) => {
+                let mut left_shift = 0;
+                while left_shift < plen
+                    && left_shift < elen
+                    && a[po + plen - 1 - left_shift] == a[eo + elen - 1 - left_shift]
+                {
+                    left_shift += 1;
+                }
+                let mut p_len = plen - left_shift;
+                let mut e_old = eo - left_shift;
+                let mut e_new = en - left_shift;
+                let mut n_old = no - left_shift;
+                let mut n_new = nn - left_shift;
+                let mut n_len = nlen + left_shift;
+
+                let mut best = (p_len, e_old, e_new, n_old, n_new, n_len);
+                let mut best_score =
+                    boundary_score(a, po + p_len, e_old) + boundary_score(a, e_old + elen, n_old);
+
+                while n_len > 0 && elen > 0 && a[e_old] == a[n_old] {
+                    p_len += 1;
+                    e_old += 1;
+                    e_new += 1;
+                    n_old += 1;
+                    n_new += 1;
+                    n_len -= 1;
+                    let score = boundary_score(a, po + p_len, e_old)
+                        + boundary_score(a, e_old + elen, n_old);
+                    if score >= best_score {
+                        best_score = score;
+                        best = (p_len, e_old, e_new, n_old, n_new, n_len);
+                    }
+                }
+                let (p_len, e_old, e_new, n_old, n_new, n_len) = best;
+                ops[i - 1] = DiffOp::Equal {
+                    old_index: po,
+                    new_index: pn,
+                    len: p_len,
+                };
+                ops[i] = DiffOp::Delete {
+                    old_index: e_old,
+                    old_len: elen,
+                    new_index: e_new,
+                };
+                ops[i + 1] = DiffOp::Equal {
+                    old_index: n_old,
+                    new_index: n_new,
+                    len: n_len,
+                };
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Merge ranges separated only by whitespace, so a changed phrase reads as one, and
@@ -903,5 +1156,50 @@ mod tests {
         );
         assert!(diff.contains("-B\n+Better\n"), "{diff}");
         assert!(!diff.contains("-a\n"), "{diff}");
+    }
+
+    #[test]
+    fn word_diff_shifts_ambiguous_insertions_to_clean_boundaries() {
+        // Inserting a duplicate argument `a, ` should highlight cleanly at the
+        // separator/argument boundary rather than straddling tokens awkwardly.
+        let old = "call(a, b, keep_this_long_name)";
+        let new = "call(a, a, b, keep_this_long_name)";
+        let (o, n) = word_diff(old, new);
+        assert!(o.is_empty());
+        assert_eq!(n.len(), 1);
+        let highlighted = &new[n[0].clone()];
+        assert!(
+            highlighted == "a," || highlighted == ", a",
+            "unexpected highlight: {highlighted:?}"
+        );
+    }
+
+    #[test]
+    fn compute_hunks_with_supports_all_algorithms() {
+        let old = split_lines("fn a() {\n    work_a();\n}\n");
+        let new = split_lines("fn b() {\n    work_b();\n}\n\nfn a() {\n    work_a();\n}\n");
+        for alg in [
+            DiffAlgorithm::Histogram,
+            DiffAlgorithm::Patience,
+            DiffAlgorithm::Myers,
+        ] {
+            let hunks = compute_hunks_with(&old, &new, alg);
+            assert_eq!(hunks.len(), 1, "{alg:?}");
+            assert!(
+                hunks[0]
+                    .lines
+                    .iter()
+                    .any(|l| l.kind == Kind::Add && l.text == "fn b() {"),
+                "{alg:?}"
+            );
+        }
+        // Anchored algorithms (Histogram, Patience) keep `fn a()` intact without deleting `}`.
+        for alg in [DiffAlgorithm::Histogram, DiffAlgorithm::Patience] {
+            let hunks = compute_hunks_with(&old, &new, alg);
+            assert!(
+                hunks[0].lines.iter().all(|l| l.kind != Kind::Del),
+                "{alg:?} should insert fn b() cleanly without deletions"
+            );
+        }
     }
 }

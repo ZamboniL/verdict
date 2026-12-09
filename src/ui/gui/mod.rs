@@ -263,7 +263,28 @@ impl UpdateState {
 }
 
 /// Show `review` in the window until it's submitted (`Some`) or closed (`None`).
-pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
+pub fn run(repo: PathBuf, review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
+    run_with_inbox(repo, review, mode, None)
+}
+
+/// Show the multi-session inbox in the window until closed.
+pub fn run_inbox(mut inbox: crate::inbox::Inbox, cfg: &crate::ui::UiConfig) -> Result<(), String> {
+    let (repo, review, mode) = match inbox.first_id() {
+        Some(id) => inbox
+            .load_session(&id, cfg)
+            .unwrap_or_else(|_| crate::inbox::Inbox::empty_review(cfg)),
+        None => crate::inbox::Inbox::empty_review(cfg),
+    };
+    let _ = run_with_inbox(repo, review, mode, Some(inbox))?;
+    Ok(())
+}
+
+fn run_with_inbox(
+    repo: PathBuf,
+    mut review: Review,
+    mode: Mode,
+    inbox: Option<crate::inbox::Inbox>,
+) -> Result<Option<Outcome>, String> {
     let result: Rc<RefCell<Option<Outcome>>> = Rc::default();
     let capture = Capture::from_env();
     let (drafts, restored) = if capture.is_some() {
@@ -296,10 +317,15 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
             code::SPLIT_RATIO_MAX,
         )
     };
+    let title = if inbox.is_some() {
+        "verdict: Inbox".to_owned()
+    } else {
+        format!("verdict: {name}")
+    };
     let opts = eframe::NativeOptions {
         viewport: frame.viewport(
             egui::ViewportBuilder::default()
-                .with_title(format!("verdict: {name}"))
+                .with_title(title)
                 .with_app_id("verdict")
                 .with_inner_size([1320.0, 880.0])
                 .with_min_inner_size([680.0, 440.0]),
@@ -349,6 +375,11 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
             } else {
                 crate::commands::setup::offer()
             };
+            let sidebar = if inbox.is_some() {
+                Some(SidebarPane::Sessions)
+            } else {
+                Some(SidebarPane::Files)
+            };
             Ok(Box::new(App {
                 repo,
                 r: review,
@@ -359,6 +390,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 done: false,
                 hl_rx: rx,
                 tab: Tab::Review,
+                sidebar,
                 drawer: None,
                 theme_pref,
                 theme,
@@ -388,12 +420,20 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
                 rail: crate::rail::Rail::default(),
                 ruler_scroll_y: None,
                 suggest_edit: None,
+                inbox,
                 update,
             }))
         }),
     )
     .map_err(|e| format!("could not open the window: {e}"))?;
     Ok(result.take())
+}
+
+/// Which panel is expanded inside the collapsible left sidebar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SidebarPane {
+    Files,
+    Sessions,
 }
 
 /// State for an open inline suggested-edit buffer (never writes to disk or git).
@@ -415,6 +455,8 @@ struct App {
     hl_rx: mpsc::Receiver<(usize, FileHl)>,
     /// Active top-level tab: diff review or Turn overview.
     tab: Tab,
+    /// Currently expanded left sidebar pane (`None` collapses the sidebar).
+    sidebar: Option<SidebarPane>,
     /// Optional drawer expanded above the footer bar.
     drawer: Option<FooterDrawer>,
     /// User's theme preference (System default, Graphite, or Stone Light).
@@ -474,6 +516,8 @@ struct App {
     ruler_scroll_y: Option<f32>,
     /// Active inline suggested-edit buffer (`E`).
     suggest_edit: Option<SuggestEditState>,
+    /// Multi-session inbox controller (`verdict inbox`).
+    inbox: Option<crate::inbox::Inbox>,
     /// Background update check and self-update state.
     update: UpdateState,
 }
@@ -769,11 +813,103 @@ impl App {
         self.effect(e);
     }
 
+    pub(super) fn switch_inbox_session(&mut self, ctx: &egui::Context, id: &str) {
+        self.commit_suggest_edit();
+        self.drafts.save(&self.r);
+        let ui_cfg = crate::ui::ui_config();
+        let Some(inbox) = self.inbox.as_mut() else {
+            return;
+        };
+        match inbox.load_session(id, &ui_cfg) {
+            Ok((repo, mut review, mode)) => {
+                let (drafts, _) = Drafts::open(&repo, &mut review);
+                let wake_checks = ctx.clone();
+                review.start_checks(&repo, move || wake_checks.request_repaint());
+                let wake_risk = ctx.clone();
+                review.start_risk(&repo, move || wake_risk.request_repaint());
+                self.repo = repo;
+                self.r = review;
+                self.mode = mode;
+                self.drafts = drafts;
+                self.tab = Tab::Review;
+                self.focus = Focus::default();
+                self.expanded_notes.clear();
+                self.hidden_hunk_notes.clear();
+                self.hidden_file_notes.clear();
+                self.expanded_gaps.clear();
+                self.suggest_edit = None;
+                self.search.recompute(&self.r.files);
+                self.rehighlight(ctx);
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    pub(super) fn remove_inbox_session(&mut self, ctx: &egui::Context, id: &str) {
+        let Some(inbox) = self.inbox.as_mut() else {
+            return;
+        };
+        let was_active = inbox.active_id.as_deref() == Some(id);
+        if was_active {
+            self.drafts.discard();
+        }
+        let (notice, switch) = inbox.remove_session(id);
+        self.notice = Some(notice);
+        match switch {
+            Some(Some(next_id)) => self.switch_inbox_session(ctx, &next_id),
+            Some(None) => self.load_empty_inbox(ctx),
+            None => {}
+        }
+    }
+
+    fn load_empty_inbox(&mut self, ctx: &egui::Context) {
+        let ui_cfg = crate::ui::ui_config();
+        let (repo, review, mode) = crate::inbox::Inbox::empty_review(&ui_cfg);
+        self.repo = repo;
+        self.r = review;
+        self.mode = mode;
+        self.drafts = Drafts::off();
+        self.tab = Tab::Review;
+        self.focus = Focus::default();
+        self.expanded_notes.clear();
+        self.hidden_hunk_notes.clear();
+        self.hidden_file_notes.clear();
+        self.expanded_gaps.clear();
+        self.suggest_edit = None;
+        self.search.recompute(&self.r.files);
+        code::clear_galley_cache(ctx);
+    }
+
     fn submit(&mut self, ctx: &egui::Context) {
         if self.done {
             return;
         }
         self.commit_suggest_edit();
+        if self.inbox.is_some() {
+            if self
+                .inbox
+                .as_ref()
+                .and_then(|i| i.active_id.as_ref())
+                .is_none()
+            {
+                return;
+            }
+            match self.r.submit(&self.repo) {
+                Ok(s) => {
+                    self.drafts.discard();
+                    let ui_cfg = crate::ui::ui_config();
+                    let (notice, next) = self.inbox.as_mut().unwrap().complete_submit(&s, &ui_cfg);
+                    self.notice = Some(notice);
+                    if let Some(next_id) = next {
+                        self.switch_inbox_session(ctx, &next_id);
+                    } else {
+                        self.load_empty_inbox(ctx);
+                    }
+                }
+                Err(e) => self.error = Some(e),
+            }
+            return;
+        }
         match self.r.submit(&self.repo) {
             Ok(s) => {
                 self.drafts.discard();
@@ -861,6 +997,7 @@ impl App {
                 | Command::Palette
                 | Command::Settings
                 | Command::ToggleFileTree
+                | Command::ToggleInbox
                 | Command::FilterUndecided
                 | Command::FilterFlagged
                 | Command::FilterPath
@@ -1042,18 +1179,34 @@ impl App {
             Command::Settings => self.open_settings(),
             Command::ToggleFileTree => {
                 self.tab = Tab::Review;
+                self.sidebar = Some(SidebarPane::Files);
                 self.rail.tree = !self.rail.tree;
+            }
+            Command::ToggleInbox => {
+                if self.inbox.is_some() {
+                    self.sidebar = match self.sidebar {
+                        Some(SidebarPane::Sessions) => {
+                            (self.tab == Tab::Review).then_some(SidebarPane::Files)
+                        }
+                        _ => Some(SidebarPane::Sessions),
+                    };
+                } else {
+                    self.notice = Some("Open `verdict inbox` to switch across sessions.".into());
+                }
             }
             Command::FilterUndecided => {
                 self.tab = Tab::Review;
+                self.sidebar = Some(SidebarPane::Files);
                 self.rail.filter.undecided_only = !self.rail.filter.undecided_only;
             }
             Command::FilterFlagged => {
                 self.tab = Tab::Review;
+                self.sidebar = Some(SidebarPane::Files);
                 self.rail.filter.flagged_only = !self.rail.filter.flagged_only;
             }
             Command::FilterPath => {
                 self.tab = Tab::Review;
+                self.sidebar = Some(SidebarPane::Files);
                 self.focus.rail_filter = true;
             }
             Command::ClearFilters => {
@@ -1162,8 +1315,25 @@ impl eframe::App for App {
         }
         self.r.poll();
         self.update.poll();
-        if self.r.auto_reload || self.r.live_active() || self.update.is_busy() {
+        if self.r.auto_reload
+            || self.r.live_active()
+            || self.update.is_busy()
+            || self.inbox.is_some()
+        {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        if let Some(inbox) = self.inbox.as_mut() {
+            let changed = inbox.poll();
+            let auto_load = if inbox.active_id.is_none() {
+                inbox.first_id()
+            } else {
+                None
+            };
+            if let Some(next_id) = auto_load {
+                self.switch_inbox_session(&ctx, &next_id);
+            } else if changed {
+                ctx.request_repaint();
+            }
         }
         if self.capture.is_none() && !ctx.text_edit_focused() {
             self.reload(&ctx, false);
@@ -1216,18 +1386,49 @@ impl eframe::App for App {
             self.tab = Tab::Review;
         }
 
-        if self.tab == Tab::Review {
-            let rail = egui::Panel::left("files")
+        // Slim far-left activity bar (Files, Sessions in inbox mode, Settings at bottom)
+        let activity = egui::Panel::left("activity_bar")
+            .resizable(false)
+            .exact_size(44.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.surface)
+                    .inner_margin(egui::Margin {
+                        left: 0,
+                        right: 0,
+                        top: 8,
+                        bottom: 8,
+                    }),
+            )
+            .show(ui, |ui| self.activity_bar(ui, &pal));
+        let act_rect = activity.response.rect;
+        ui.painter().vline(
+            act_rect.right(),
+            act_rect.y_range(),
+            Stroke::new(1.0, pal.border),
+        );
+
+        // Single collapsible sidebar pane (never two sidebars side-by-side)
+        let active_pane = match self.sidebar {
+            Some(SidebarPane::Sessions) if self.inbox.is_some() => Some(SidebarPane::Sessions),
+            Some(SidebarPane::Files) if self.tab == Tab::Review => Some(SidebarPane::Files),
+            _ => None,
+        };
+        if let Some(pane) = active_pane {
+            let rail = egui::Panel::left("sidebar")
                 .resizable(true)
-                .default_size(232.0)
-                .min_size(176.0)
+                .default_size(244.0)
+                .min_size(184.0)
                 .max_size(360.0)
                 .frame(
                     egui::Frame::new()
                         .fill(pal.sidebar)
                         .inner_margin(egui::Margin::symmetric(10, 12)),
                 )
-                .show(ui, |ui| self.file_list(ui, &pal));
+                .show(ui, |ui| match pane {
+                    SidebarPane::Files => self.file_list(ui, &pal),
+                    SidebarPane::Sessions => self.inbox_panel(ui, &pal),
+                });
             let rail_rect = rail.response.rect;
             ui.painter().vline(
                 rail_rect.right(),
@@ -1335,6 +1536,7 @@ mod tests {
             done: false,
             hl_rx: mpsc::channel().1,
             tab: Tab::Review,
+            sidebar: Some(SidebarPane::Files),
             drawer: None,
             theme_pref: ThemePref::default(),
             theme: ThemeKind::default(),
@@ -1364,6 +1566,7 @@ mod tests {
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,
             suggest_edit: None,
+            inbox: None,
             update: UpdateState::idle(),
         };
         let ctx = egui::Context::default();

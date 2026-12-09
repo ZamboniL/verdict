@@ -21,8 +21,8 @@ pub(crate) use apply::versions as approved_versions;
 pub use feedback::feedback;
 pub use feedback::{Extra, feedback_with};
 pub use hunks::{
-    Pair, can_split_hunk, compute_hunks, compute_hunks_ignore_ws, cut_emph, format_suggested_diff,
-    split_hunk, split_pairs,
+    Pair, can_split_hunk, compute_hunks, compute_hunks_ignore_ws_with, compute_hunks_with,
+    cut_emph, format_suggested_diff, split_hunk, split_pairs,
 };
 pub use load::load;
 pub(crate) use load::{Versions, build as build_file, pair_renames};

@@ -117,6 +117,8 @@ pub enum Command {
     Settings,
     /// Toggle flat vs collapsible directory tree in the file rail (`T`).
     ToggleFileTree,
+    /// Toggle the multi-session inbox sidebar/switcher (`I`).
+    ToggleInbox,
     /// Toggle "undecided only" filter in the file rail (`U`).
     FilterUndecided,
     /// Toggle "flagged only" filter in the file rail (`F`).
@@ -238,6 +240,7 @@ pub fn command(key: Key, ctrl: bool, line_mode: bool) -> Option<Command> {
         K::Char(',') => C::Settings,
         K::Char('/') => C::Search,
         K::Char('T') => C::ToggleFileTree,
+        K::Char('I') => C::ToggleInbox,
         K::Char('U') => C::FilterUndecided,
         K::Char('F') => C::FilterFlagged,
         K::Char('\\') => C::FilterPath,
@@ -367,6 +370,7 @@ pub const HELP: &[HelpRow] = {
         row("Ctrl+Shift+P", "command palette: search all actions", Both),
         row("Ctrl+,, ,", "open settings", Gui),
         row("T", "toggle flat list / directory tree in file rail", Both),
+        row("I", "toggle multi-session inbox sidebar / switcher", Both),
         row(
             "U / F / \\",
             "filter rail: undecided / flagged / path glob",
@@ -617,6 +621,13 @@ pub const PALETTE: &[PaletteEntry] = {
             "T",
             Both,
             C::ToggleFileTree,
+        ),
+        entry(
+            "Session",
+            "Toggle multi-session inbox switcher",
+            "I",
+            Both,
+            C::ToggleInbox,
         ),
         entry(
             "Files",

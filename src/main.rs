@@ -12,6 +12,7 @@ mod git;
 mod github;
 mod highlight;
 mod hook_session;
+mod inbox;
 mod langs;
 mod nav;
 mod notes;
@@ -297,6 +298,12 @@ enum Command {
         #[command(flatten)]
         review: SubReviewArgs,
     },
+    /// Open the multi-session inbox to review pending agent turns across repositories
+    Inbox {
+        /// Print pending sessions as a table instead of opening the UI
+        #[arg(short = 'l', long)]
+        list: bool,
+    },
     /// Claude Code hook entry point (UserPromptSubmit, PreToolUse, PostToolUse, Stop,
     /// SessionEnd), or commit what a hook review asked to have committed
     Hook(commands::hook::HookArgs),
@@ -466,6 +473,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         command,
         None | Some(
             Command::Session { .. }
+                | Command::Inbox { .. }
                 | Command::Show { .. }
                 | Command::Stash { .. }
                 | Command::Pr { .. }
@@ -505,6 +513,13 @@ fn dispatch(cli: Cli) -> ExitCode {
                 }
             }
         }
+        Some(Command::Inbox { list }) => match commands::session::run_inbox(list, flag) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("verdict: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some(Command::Skill(args)) => commands::setup::skill(args),
         Some(Command::Note(args)) => notes_cmd::note(args),
         Some(Command::Notes(args)) => notes_cmd::notes(args),

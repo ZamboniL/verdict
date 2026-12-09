@@ -224,6 +224,35 @@ impl Hook {
             .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
             .collect();
         let cfg = ui::ui_config();
+        let route_to_inbox = (cfg.inbox || std::env::var_os("VERDICT_INBOX").is_some())
+            && crate::inbox::is_running();
+        if route_to_inbox {
+            let req = crate::inbox::InboxRequest {
+                id: sess.to_owned(),
+                repo_root: review_root.to_string_lossy().into_owned(),
+                agent_message: self.input.last_message.clone(),
+                transcript: self.input.transcript.clone(),
+                turn_to,
+                created: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+            };
+            if let Some(resp) = crate::inbox::route_hook(&req) {
+                let continues = resp.message.is_some();
+                let asked = Some(if continues { resp.asked } else { Vec::new() });
+                hook_session::finish_stop(sess, continues, asked, turn_to);
+                if let Some(m) = resp.message {
+                    println!("{}", self.agent.block_reply(&m));
+                } else {
+                    self.allow(Event::Stop);
+                }
+                return;
+            }
+            // The inbox closed before reviewing this session: let the agent stop
+            // without losing the captured diffs (reviewable later in `verdict inbox`).
+            self.allow(Event::Stop);
+            return;
+        }
         let choice = ui::choice(flag, &cfg);
         let source = git::Source::Session {
             id: sess.to_owned(),

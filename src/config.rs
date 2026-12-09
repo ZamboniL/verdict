@@ -13,6 +13,7 @@
 //! checks = ["cargo test"]         # run when a review opens, shown with the result
 //! rules_file = "CLAUDE.md"        # where the agent adds project rules
 //! order = "risk"                  # or "path": the order git lists them in
+//! diff_algorithm = "histogram"    # "histogram" (default), "patience", or "myers"
 //! commit_when_approved = false    # true: ask for a commit when all is approved
 //! ```
 
@@ -42,10 +43,54 @@ const KNOWN_REVIEW_KEYS: &[&str] = &[
     "check",
     "rules_file",
     "order",
+    "diff_algorithm",
     "commit_when_approved",
     "gate",
     "gate_max_bounces",
 ];
+
+/// Line-diffing algorithm used to cut files into hunks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiffAlgorithm {
+    /// Anchor on the lowest-frequency lines (Git's `--histogram` algorithm).
+    #[default]
+    Histogram,
+    /// Anchor strictly on lines unique to both versions.
+    Patience,
+    /// Classic shortest-edit-script algorithm.
+    Myers,
+}
+
+impl DiffAlgorithm {
+    /// Parse a config value (`"histogram"`, `"patience"`, or `"myers"`).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "histogram" => Some(Self::Histogram),
+            "patience" => Some(Self::Patience),
+            "myers" => Some(Self::Myers),
+            _ => None,
+        }
+    }
+
+    /// Canonical config string for this algorithm.
+    #[cfg(feature = "gui")]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Histogram => "histogram",
+            Self::Patience => "patience",
+            Self::Myers => "myers",
+        }
+    }
+
+    /// Convert to `similar`'s algorithm enum.
+    pub const fn to_similar(self) -> similar::Algorithm {
+        match self {
+            Self::Histogram => similar::Algorithm::Histogram,
+            Self::Patience => similar::Algorithm::Patience,
+            Self::Myers => similar::Algorithm::Myers,
+        }
+    }
+}
 
 /// Minimum risk-flag severity that triggers the pre-stop gate in hook reviews.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,6 +153,8 @@ pub struct ReviewConfig {
     pub rules_file: String,
     /// Riskiest files first (the default), or git's order.
     pub risk_order: bool,
+    /// Line-diffing algorithm (`histogram`, `patience`, or `myers`).
+    pub diff_algorithm: DiffAlgorithm,
     /// Ask the agent to commit when every hunk is approved and there's no other
     /// feedback.
     pub commit_when_approved: bool,
@@ -130,6 +177,7 @@ impl Default for ReviewConfig {
             checks: Vec::new(),
             rules_file: "CLAUDE.md".into(),
             risk_order: true,
+            diff_algorithm: DiffAlgorithm::Histogram,
             commit_when_approved: false,
             gate: GateLevel::Off,
             gate_max_bounces: 1,
@@ -303,6 +351,13 @@ pub fn parse(text: &str) -> ReviewConfig {
     if let Some(o) = t.get("order").and_then(|o| o.as_str()) {
         c.risk_order = o != "path";
     }
+    if let Some(a) = t
+        .get("diff_algorithm")
+        .and_then(|v| v.as_str())
+        .and_then(DiffAlgorithm::parse)
+    {
+        c.diff_algorithm = a;
+    }
     if let Some(b) = t.get("commit_when_approved").and_then(toml::Value::as_bool) {
         c.commit_when_approved = b;
     }
@@ -359,6 +414,13 @@ pub fn overlay_repo(base: &ReviewConfig, text: &str, checks_trusted: bool) -> Re
     }
     if let Some(o) = t.get("order").and_then(|o| o.as_str()) {
         c.risk_order = o != "path";
+    }
+    if let Some(a) = t
+        .get("diff_algorithm")
+        .and_then(|v| v.as_str())
+        .and_then(DiffAlgorithm::parse)
+    {
+        c.diff_algorithm = a;
     }
     if let Some(b) = t.get("commit_when_approved").and_then(toml::Value::as_bool) {
         c.commit_when_approved = b;
@@ -549,5 +611,23 @@ mod tests {
 
         let overlaid = overlay_repo(&med, "[review]\ngate = \"off\"\n", true);
         assert_eq!(overlaid.gate, GateLevel::Off);
+    }
+
+    #[test]
+    fn parses_diff_algorithm_setting() {
+        assert_eq!(
+            ReviewConfig::default().diff_algorithm,
+            DiffAlgorithm::Histogram
+        );
+
+        let pat = parse("[review]\ndiff_algorithm = \"patience\"\n");
+        assert_eq!(pat.diff_algorithm, DiffAlgorithm::Patience);
+
+        let myers = overlay_repo(&pat, "[review]\ndiff_algorithm = \"myers\"\n", true);
+        assert_eq!(myers.diff_algorithm, DiffAlgorithm::Myers);
+
+        // Unknown values fall back to the default / base without failing.
+        let bad = parse("[review]\ndiff_algorithm = \"unknown\"\n");
+        assert_eq!(bad.diff_algorithm, DiffAlgorithm::Histogram);
     }
 }

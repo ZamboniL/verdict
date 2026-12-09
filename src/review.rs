@@ -106,6 +106,8 @@ pub struct Review {
     pub split: bool,
     /// Ignore whitespace-only changes when computing hunks (`b`).
     pub ignore_ws: bool,
+    /// Line-diffing algorithm currently used for `self.files`.
+    diff_algorithm: crate::config::DiffAlgorithm,
     /// What the agent said at the end of its turn, when known (hook reviews).
     pub agent_message: Option<String>,
     /// Which agent session made these changes, when the feedback goes back to one.
@@ -206,6 +208,7 @@ impl Review {
             general: String::new(),
             split,
             ignore_ws: false,
+            diff_algorithm: crate::config::DiffAlgorithm::default(),
             agent_message: None,
             session: None,
             dirty: false,
@@ -223,6 +226,9 @@ impl Review {
     /// and place the previous review's feedback over the hunks that answer it.
     /// Set `turn`, `prior` and `cfg` first.
     pub fn prepare(&mut self, repo: &Path) {
+        if self.diff_algorithm != self.cfg.diff_algorithm {
+            self.set_diff_algorithm(self.cfg.diff_algorithm);
+        }
         let search = self.source.is_live().then_some(repo);
         let insight = risk::analyze(search, &self.files, &self.cfg);
         self.finish_prepare(repo, insight);
@@ -232,6 +238,9 @@ impl Review {
     /// and `git grep` caller searches so the UI can open immediately, then pair with
     /// [`Review::start_risk`] to refine flags in the background.
     pub fn prepare_fast(&mut self, repo: &Path) {
+        if self.diff_algorithm != self.cfg.diff_algorithm {
+            self.set_diff_algorithm(self.cfg.diff_algorithm);
+        }
         let insight = risk::analyze_fast(&self.files, &self.cfg);
         self.finish_prepare(repo, insight);
     }
@@ -1651,6 +1660,22 @@ impl Review {
     /// keeping existing decisions and notes on matching hunks.
     pub fn toggle_ignore_ws(&mut self) {
         self.ignore_ws = !self.ignore_ws;
+        self.recompute_hunks();
+    }
+
+    /// Switch the line-diffing algorithm used for all files, recomputing hunks
+    /// while preserving decisions and notes on matching hunks. Returns `true`
+    /// if the algorithm changed.
+    pub fn set_diff_algorithm(&mut self, alg: crate::config::DiffAlgorithm) -> bool {
+        if self.diff_algorithm == alg {
+            return false;
+        }
+        self.diff_algorithm = alg;
+        self.recompute_hunks();
+        true
+    }
+
+    fn recompute_hunks(&mut self) {
         let prev_sel = self.sel_pair();
         let same_hunk = |a: &Hunk, b: &Hunk| {
             a.lines.len() == b.lines.len()
@@ -1677,9 +1702,9 @@ impl Review {
                 })
                 .collect();
             let mut new_hunks = if self.ignore_ws {
-                diff::compute_hunks_ignore_ws(&f.old, &f.new)
+                diff::compute_hunks_ignore_ws_with(&f.old, &f.new, self.diff_algorithm)
             } else {
-                diff::compute_hunks(&f.old, &f.new)
+                diff::compute_hunks_with(&f.old, &f.new, self.diff_algorithm)
             };
             if new_hunks.is_empty() && mode_hunk.is_none() {
                 new_hunks.push(Hunk::placeholder(
@@ -1713,6 +1738,7 @@ impl Review {
                 self.full.insert(fi, f.gaps());
             }
         }
+        diff::moves::annotate(&mut self.files);
         self.flat = flat_of(&self.files);
         if let Some((fi, hi)) = prev_sel {
             let max_hi = self
@@ -2445,6 +2471,24 @@ pub(crate) mod tests {
         r.toggle_ignore_ws();
         assert!(!r.ignore_ws);
         assert_eq!(r.files[0].hunks[0].lines.len(), 2);
+    }
+
+    #[test]
+    fn set_diff_algorithm_recomputes_and_preserves_matching_decisions() {
+        let mut r = Review::new(
+            vec![file("a.rs", "a\nb\nc\n", "a\nB\nc\n")],
+            false,
+            Source::Worktree,
+        );
+        r.files[0].hunks[0].decision = Decision::Approve;
+        r.files[0].hunks[0].note = "looks good".into();
+
+        assert!(!r.set_diff_algorithm(crate::config::DiffAlgorithm::Histogram));
+        assert!(r.set_diff_algorithm(crate::config::DiffAlgorithm::Patience));
+        assert_eq!(r.files[0].hunks[0].decision, Decision::Approve);
+        assert_eq!(r.files[0].hunks[0].note, "looks good");
+        assert!(r.set_diff_algorithm(crate::config::DiffAlgorithm::Myers));
+        assert_eq!(r.files[0].hunks[0].decision, Decision::Approve);
     }
 
     #[test]

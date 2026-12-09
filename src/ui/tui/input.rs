@@ -104,6 +104,7 @@ impl App {
             State::QuickOpen(_) => return self.quick_open_key(k),
             State::CommandPalette(_) => return self.command_palette_key(k),
             State::Peek(_) => return self.peek_key(k),
+            State::Inbox(_) => return self.inbox_key(k),
             State::Normal => {}
         }
         Action::None
@@ -253,6 +254,19 @@ impl App {
                 } else {
                     "file rail: flat list"
                 });
+            }
+            Command::ToggleInbox => {
+                if let Some(inbox) = self.inbox.as_mut() {
+                    inbox.refresh();
+                    let cur = inbox
+                        .active_id
+                        .as_deref()
+                        .and_then(|id| inbox.items.iter().position(|i| i.id == id))
+                        .unwrap_or(0);
+                    self.state = State::Inbox(cur);
+                } else {
+                    self.info("run `verdict inbox` to switch across sessions");
+                }
             }
             Command::FilterUndecided => {
                 self.rail.filter.undecided_only = !self.rail.filter.undecided_only;
@@ -845,6 +859,48 @@ impl App {
         }
         Action::None
     }
+
+    fn inbox_key(&mut self, k: KeyEvent) -> Action {
+        let State::Inbox(sel) = &mut self.state else {
+            return Action::None;
+        };
+        let len = self.inbox.as_ref().map_or(0, |i| i.items.len());
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q' | 'I') => {
+                self.state = State::Normal;
+            }
+            KeyCode::Char('j') | KeyCode::Down if len > 0 => {
+                *sel = (*sel + 1) % len;
+            }
+            KeyCode::Char('k') | KeyCode::Up if len > 0 => {
+                *sel = (*sel + len - 1) % len;
+            }
+            KeyCode::Char('r') => {
+                if let Some(inbox) = self.inbox.as_mut() {
+                    inbox.refresh();
+                    if !inbox.items.is_empty() {
+                        *sel = (*sel).min(inbox.items.len() - 1);
+                    } else {
+                        *sel = 0;
+                    }
+                }
+            }
+            KeyCode::Enter if len > 0 => {
+                let idx = *sel;
+                let id = self
+                    .inbox
+                    .as_ref()
+                    .and_then(|i| i.items.get(idx))
+                    .map(|i| i.id.clone());
+                self.state = State::Normal;
+                if let Some(id) = id {
+                    self.switch_inbox_session(&id);
+                }
+            }
+            _ => {}
+        }
+        Action::None
+    }
 }
 
 /// The shortcut key for a terminal key code, if it can be one.
@@ -936,6 +992,7 @@ pub(super) mod tests {
             search: crate::search::Search::default(),
             rail: crate::rail::Rail::default(),
             rail_rows: Vec::new(),
+            inbox: None,
         }
     }
 

@@ -1158,3 +1158,125 @@ fn hook_pre_stop_gate_bounces_once_and_respects_notes() {
     r2.submit();
     r2.finish();
 }
+
+#[test]
+fn inbox_lists_switches_and_advances_across_parallel_sessions() {
+    let w = World::with("inbox-multi", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let a1 = Agent::new(&w, "sess-alpha");
+    a1.prompt("Update alpha");
+    a1.edit("a.txt", "A\n");
+    let mut r1 = a1.stop();
+    r1.open().unwrap();
+    r1.quit();
+    r1.finish();
+
+    let a2 = Agent::new(&w, "sess-beta");
+    a2.prompt("Update beta");
+    a2.edit("b.txt", "B\n");
+    let mut r2 = a2.stop();
+    r2.open().unwrap();
+    r2.quit();
+    r2.finish();
+
+    // `verdict inbox --list` lists both pending sessions.
+    let list = w.verdict(&["inbox", "--list"]).output().unwrap();
+    assert!(list.status.success(), "{list:?}");
+    let table = String::from_utf8_lossy(&list.stdout);
+    assert!(table.contains("Update alpha"), "{table}");
+    assert!(table.contains("Update beta"), "{table}");
+
+    // Opening `verdict inbox` loads one, switches to the other, and auto-advances on submit.
+    let mut inbox = w.review(&["inbox"]);
+    let open = inbox.open().unwrap();
+    let items = open.0["inbox"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{}", open.0);
+
+    inbox.send(json!({ "do": "switch", "id": "sess-alpha" }));
+    let sw = inbox.expect("switched");
+    assert_eq!(sw.0["inbox"]["active"], "sess-alpha");
+    assert_eq!(sw.files(), ["a.txt"]);
+
+    inbox.approve_all();
+    inbox.send(json!({ "do": "submit" }));
+    let sub1 = inbox.expect("submitted");
+    assert_eq!(sub1.0["next"], "sess-beta");
+    assert_eq!(sub1.0["inbox"]["active"], "sess-beta");
+    assert_eq!(sub1.files(), ["b.txt"]);
+
+    inbox.approve_all();
+    inbox.send(json!({ "do": "submit" }));
+    let sub2 = inbox.expect("submitted");
+    assert!(sub2.0["next"].is_null(), "{}", sub2.0);
+    assert!(sub2.0["inbox"]["items"].as_array().unwrap().is_empty());
+
+    inbox.quit();
+    inbox.finish();
+}
+
+#[test]
+fn hook_routes_into_running_inbox_when_enabled() {
+    let w = World::with("inbox-route", &[("a.txt", "one\n")]);
+    let cfg_dir = w.home.join(".config").join("verdict");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("config.toml"),
+        "version = 1\n\n[ui]\ninbox = true\n",
+    )
+    .unwrap();
+
+    // Start `verdict inbox` first (empty, waiting for incoming turns).
+    let mut inbox = w.review(&["inbox"]);
+    let open = inbox.open().unwrap();
+    assert!(open.0["inbox"]["items"].as_array().unwrap().is_empty());
+
+    // Agent makes an edit and fires Stop in a background thread: it routes into the inbox.
+    let a = Agent::new(&w, "live-sess");
+    a.prompt("Rename one");
+    a.edit("a.txt", "two\n");
+    let mut stop_cmd = {
+        let mut c = w.verdict(&["hook"]);
+        c.env("VERDICT_INBOX", "1");
+        c.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        c
+    };
+    let payload = json!({
+        "hook_event_name": "Stop",
+        "session_id": "live-sess",
+        "cwd": w.repo,
+        "transcript_path": a.transcript,
+    })
+    .to_string();
+
+    let hook_handle = std::thread::spawn(move || {
+        use std::io::Write;
+        let mut child = stop_cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    });
+
+    inbox.send(
+        json!({ "do": "wait_inbox", "min_items": 1, "waiting_hook": true, "timeout_ms": 10_000 }),
+    );
+    let upd = inbox.expect("inbox_update");
+    assert_eq!(upd.0["inbox"]["active"], "live-sess");
+    assert_eq!(upd.0["inbox"]["items"][0]["waiting_hook"], true);
+
+    inbox.reject("a.txt", 0, "keep one");
+    inbox.send(json!({ "do": "submit" }));
+    let _ = inbox.expect("submitted");
+    inbox.quit();
+    inbox.finish();
+
+    let hook_out = hook_handle.join().unwrap();
+    assert!(hook_out.status.success(), "{hook_out:?}");
+    let reply: Value = serde_json::from_slice(&hook_out.stdout).unwrap();
+    assert_eq!(reply["decision"], "block");
+    assert!(reply["reason"].as_str().unwrap().contains("keep one"));
+}

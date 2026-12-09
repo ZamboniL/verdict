@@ -86,12 +86,27 @@ impl App {
         if let State::SuggestEdit(ed) = &mut self.state {
             suggest_box(f, area, ed);
         }
+        if let State::Inbox(sel) = self.state
+            && let Some(inbox) = &self.inbox
+        {
+            inbox_box(f, area, inbox, sel);
+        }
     }
 
     fn top_bar(&self, f: &mut Frame, area: Rect) {
         let c = self.r.counts();
         let name = self.repo.file_name().unwrap_or_default().to_string_lossy();
-        let mut spans = vec![
+        let mut spans = Vec::new();
+        if let Some(inbox) = &self.inbox {
+            spans.push(Span::styled(
+                format!(" INBOX ({}) [I] ", inbox.items.len()),
+                Style::new()
+                    .fg(Color::Black)
+                    .bg(pal::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        spans.extend([
             Span::styled(
                 format!(" {name} "),
                 Style::new().fg(pal::TEXT).add_modifier(Modifier::BOLD),
@@ -105,7 +120,7 @@ impl App {
                 fg(pal::ACCENT),
             ),
             Span::styled(format!(" {} hunks", c.total), fg(pal::DIM)),
-        ];
+        ]);
         spans.extend(super::render::stat_spans(self.r.line_stats()));
         for (n, label, col) in [
             (c.approve, "approved", pal::GREEN),
@@ -420,7 +435,8 @@ impl App {
             | State::Agent(_)
             | State::QuickOpen(_)
             | State::CommandPalette(_)
-            | State::Peek(_) => {
+            | State::Peek(_)
+            | State::Inbox(_) => {
                 f.render_widget(self.status_line(), status);
                 f.render_widget(self.key_line(), keys);
             }
@@ -1165,6 +1181,87 @@ fn peek_preview(f: &mut Frame, area: Rect, hit: &PeekHit) {
     );
 }
 
+fn inbox_box(f: &mut Frame, area: Rect, inbox: &crate::inbox::Inbox, sel: usize) {
+    let w = area.width.saturating_sub(4).clamp(48, 96).min(area.width);
+    let h = area.height.saturating_sub(4).clamp(8, 24).min(area.height);
+    if w < 20 || h < 5 {
+        return;
+    }
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    };
+    f.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(format!(
+            " Sessions Inbox ({}) · ↑↓ move · Enter switch · r refresh · Esc close ",
+            inbox.items.len()
+        ))
+        .border_style(fg(pal::ACCENT))
+        .style(Style::new().bg(pal::PANEL));
+    let inner = block.inner(rect);
+    f.render_widget(block, rect);
+
+    if inbox.items.is_empty() {
+        f.render_widget(
+            Paragraph::new(" All caught up — waiting for pending agent turns…").style(fg(pal::DIM)),
+            inner,
+        );
+        return;
+    }
+    let rows: Vec<Line> = inbox
+        .items
+        .iter()
+        .enumerate()
+        .take(usize::from(inner.height))
+        .map(|(i, item)| {
+            let is_sel = i == sel;
+            let is_active = inbox.active_id.as_deref() == Some(item.id.as_str());
+            let bg = if is_sel { pal::SEL } else { pal::PANEL };
+            let dot = if item.waiting_hook {
+                Span::styled("● ", Style::new().fg(pal::GREEN).bg(bg))
+            } else if item.high_flags > 0 {
+                Span::styled("● ", Style::new().fg(pal::RED).bg(bg))
+            } else {
+                Span::styled("○ ", Style::new().fg(pal::DIM).bg(bg))
+            };
+            let active_mark = if is_active { "* " } else { "  " };
+            let high = if item.high_flags > 0 {
+                format!(" {} high", item.high_flags)
+            } else {
+                String::new()
+            };
+            Line::from(vec![
+                Span::styled(active_mark, Style::new().fg(pal::ACCENT).bg(bg)),
+                dot,
+                Span::styled(
+                    format!("{} ", item.repo_name),
+                    Style::new()
+                        .fg(pal::TEXT)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("[{}] ", item.agent),
+                    Style::new().fg(pal::BLUE).bg(bg),
+                ),
+                Span::styled(
+                    format!("{}h ", item.pending_hunks),
+                    Style::new().fg(pal::DIM).bg(bg),
+                ),
+                Span::styled(high, Style::new().fg(pal::RED).bg(bg)),
+                Span::styled(
+                    format!(" {} · {}", item.age_label(), item.summary),
+                    Style::new().fg(pal::DIM).bg(bg),
+                ),
+            ])
+        })
+        .collect();
+    f.render_widget(Paragraph::new(rows), inner);
+}
+
 fn suggest_box(f: &mut Frame, area: Rect, ed: &mut SuggestEditor) {
     let w = area.width.saturating_sub(4).clamp(40, 100).min(area.width);
     let h = area.height.saturating_sub(4).clamp(8, 28).min(area.height);
@@ -1312,6 +1409,7 @@ mod tests {
             search: crate::search::Search::default(),
             rail: crate::rail::Rail::default(),
             rail_rows: Vec::new(),
+            inbox: None,
         };
         let mut term = Terminal::new(TestBackend::new(60, 1)).unwrap();
         term.draw(|f| app.text_box(f, Rect::new(0, 0, 60, 1), &inp))

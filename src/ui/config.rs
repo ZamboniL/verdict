@@ -38,6 +38,8 @@ pub struct UiConfig {
     pub tmux: TmuxPlace,
     /// External editor command for opening a file at `file:line`, e.g. `"code"` or `"nvim"`.
     pub editor: Option<String>,
+    /// Route `verdict hook` reviews into a running `verdict inbox` window (`[ui] inbox = true`).
+    pub inbox: bool,
 }
 
 /// `[ui] tmux = "popup" | "split" | "window"`.
@@ -91,6 +93,10 @@ pub fn ui_config() -> UiConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from),
+        inbox: ui
+            .get("inbox")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false),
     }
 }
 

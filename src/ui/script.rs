@@ -520,3 +520,206 @@ fn reload(
 ) -> Result<Option<String>, String> {
     Ok(crate::ui::reload(repo, r, drafts, now)?.map(|(_, msg)| msg))
 }
+
+fn inbox_json(inbox: &crate::inbox::Inbox) -> Value {
+    let items: Vec<Value> = inbox
+        .items
+        .iter()
+        .map(|i| {
+            json!({
+                "id": i.id,
+                "repo": i.repo_name,
+                "agent": i.agent,
+                "summary": i.summary,
+                "files": i.files,
+                "pending_hunks": i.pending_hunks,
+                "high_flags": i.high_flags,
+                "waiting_hook": i.waiting_hook,
+            })
+        })
+        .collect();
+    json!({
+        "active": inbox.active_id,
+        "items": items,
+    })
+}
+
+/// Scripted runner for `verdict inbox`, used by integration tests.
+pub fn run_inbox(
+    mut inbox: crate::inbox::Inbox,
+    cfg: &crate::ui::UiConfig,
+    dir: PathBuf,
+) -> Result<(), String> {
+    let (mut repo, mut review, _mode) = match inbox.first_id() {
+        Some(id) => inbox
+            .load_session(&id, cfg)
+            .unwrap_or_else(|_| crate::inbox::Inbox::empty_review(cfg)),
+        None => crate::inbox::Inbox::empty_review(cfg),
+    };
+    let (mut drafts, _) = Drafts::open(&repo, &mut review);
+    let mut run = Run {
+        dir,
+        seq: 0,
+        read: 0,
+    };
+    run.emit("open", &review, json!({ "inbox": inbox_json(&inbox) }));
+    let mut idle = Instant::now();
+    let mut waiting_inbox: Option<(Instant, usize, bool)> = None;
+    let mut queue: std::collections::VecDeque<Value> = Default::default();
+    let mut poll_ms = 1u64;
+
+    loop {
+        if inbox.poll() {
+            if inbox.active_id.is_none()
+                && let Some(next_id) = inbox.first_id()
+                && let Ok((r_repo, r_rev, _)) = inbox.load_session(&next_id, cfg)
+            {
+                repo = r_repo;
+                review = r_rev;
+                drafts = Drafts::open(&repo, &mut review).0;
+            }
+            if let Some((_, want, require_live)) = waiting_inbox {
+                let count = if require_live {
+                    inbox.items.iter().filter(|i| i.waiting_hook).count()
+                } else {
+                    inbox.items.len()
+                };
+                if count >= want {
+                    run.emit(
+                        "inbox_update",
+                        &review,
+                        json!({ "inbox": inbox_json(&inbox) }),
+                    );
+                    waiting_inbox = None;
+                    poll_ms = 1;
+                }
+            }
+        }
+        if let Some((until, _, _)) = waiting_inbox {
+            if Instant::now() > until {
+                run.emit("timeout", &review, json!({ "inbox": inbox_json(&inbox) }));
+                waiting_inbox = None;
+                poll_ms = 1;
+            } else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+        }
+        queue.extend(run.commands());
+        let Some(c) = queue.pop_front() else {
+            if idle.elapsed() > Duration::from_secs(30) {
+                run.emit("closed", &review, json!({ "reason": "no command for 30s" }));
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(poll_ms));
+            poll_ms = (poll_ms * 2).min(5);
+            continue;
+        };
+        idle = Instant::now();
+        poll_ms = 1;
+        let action = c["do"].as_str().unwrap_or_default();
+        let note = c["note"].as_str().unwrap_or_default().to_owned();
+        match action {
+            "approve" | "reject" | "comment" | "ask" => {
+                let d = match action {
+                    "approve" => Decision::Approve,
+                    "reject" => Decision::Reject,
+                    "comment" => Decision::Comment,
+                    _ => Decision::Ask,
+                };
+                match hunk_mut(&mut review, &c) {
+                    Ok(h) => {
+                        h.decision = d;
+                        h.note = note;
+                    }
+                    Err(e) => run.emit("error", &review, json!({ "error": e })),
+                }
+            }
+            "approve_all" => review.approve_all_pending(),
+            "switch" => {
+                let id = c["id"].as_str().unwrap_or_default();
+                drafts.save(&review);
+                match inbox.load_session(id, cfg) {
+                    Ok((r_repo, r_rev, _)) => {
+                        repo = r_repo;
+                        review = r_rev;
+                        drafts = Drafts::open(&repo, &mut review).0;
+                        run.emit("switched", &review, json!({ "inbox": inbox_json(&inbox) }));
+                    }
+                    Err(e) => run.emit("error", &review, json!({ "error": e })),
+                }
+            }
+            "wait_inbox" => {
+                let ms = c["timeout_ms"].as_u64().unwrap_or(10_000);
+                let want = c["min_items"].as_u64().unwrap_or(1) as usize;
+                let require_live = c["waiting_hook"].as_bool().unwrap_or(false);
+                inbox.refresh();
+                let count = if require_live {
+                    inbox.items.iter().filter(|i| i.waiting_hook).count()
+                } else {
+                    inbox.items.len()
+                };
+                if count >= want {
+                    if inbox.active_id.is_none()
+                        && let Some(next_id) = inbox.first_id()
+                        && let Ok((r_repo, r_rev, _)) = inbox.load_session(&next_id, cfg)
+                    {
+                        repo = r_repo;
+                        review = r_rev;
+                        drafts = Drafts::open(&repo, &mut review).0;
+                    }
+                    run.emit(
+                        "inbox_update",
+                        &review,
+                        json!({ "inbox": inbox_json(&inbox) }),
+                    );
+                } else {
+                    waiting_inbox = Some((
+                        Instant::now() + Duration::from_millis(ms),
+                        want,
+                        require_live,
+                    ));
+                }
+            }
+            "sync" => run.emit("synced", &review, json!({ "inbox": inbox_json(&inbox) })),
+            "submit" => {
+                let s = review.submit(&repo)?;
+                drafts.discard();
+                let (notice, next) = inbox.complete_submit(&s, cfg);
+                if let Some(next_id) = &next
+                    && let Ok((r_repo, r_rev, _)) = inbox.load_session(next_id, cfg)
+                {
+                    repo = r_repo;
+                    review = r_rev;
+                    drafts = Drafts::open(&repo, &mut review).0;
+                } else {
+                    let (r_repo, r_rev, _) = crate::inbox::Inbox::empty_review(cfg);
+                    repo = r_repo;
+                    review = r_rev;
+                    drafts = Drafts::off();
+                }
+                run.emit(
+                    "submitted",
+                    &review,
+                    json!({
+                        "message": s.message,
+                        "notice": notice,
+                        "next": next,
+                        "inbox": inbox_json(&inbox),
+                    }),
+                );
+            }
+            "quit" => {
+                drafts.save(&review);
+                run.emit("closed", &review, json!({ "reason": "quit" }));
+                return Ok(());
+            }
+            other => run.emit(
+                "error",
+                &review,
+                json!({ "error": format!("unknown command {other:?}") }),
+            ),
+        }
+        drafts.save(&review);
+    }
+}

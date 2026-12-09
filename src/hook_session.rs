@@ -605,6 +605,15 @@ pub fn session_end(id: &str) {
     save(&sdir, &state);
 }
 
+/// Remove a tracked session directory from verdict's local store without touching
+/// any repository files or git history.
+pub fn remove(id: &str) -> bool {
+    let Some(sdir) = session_dir(id) else {
+        return false;
+    };
+    std::fs::remove_dir_all(sdir).is_ok()
+}
+
 /// Record the result of a `Stop` hook turn (whether the agent was blocked, what was
 /// asked, and optionally the transcript end offset when the turn had changes).
 pub fn finish_stop(id: &str, blocked: bool, asked: Option<Vec<Asked>>, turn_to: Option<u64>) {

@@ -11,7 +11,7 @@ use super::widgets::{
     fit_end, fit_start, icon_button, line_stats, note_box, paint_progress_segments, pill,
     primary_button, progress_bar, split_path, text_link, text_width, toggle_button,
 };
-use super::{App, FooterDrawer, Tab, UpdatePhase, chrome};
+use super::{App, FooterDrawer, SidebarPane, Tab, UpdatePhase, chrome};
 use crate::brief::{self, Section, Tone};
 use crate::diff::{Decision, FileDiff};
 use crate::ui::keys::{HELP, Where};
@@ -25,6 +25,273 @@ use eframe::egui::{
 const SWITCH_W: f32 = 196.0;
 
 impl App {
+    /// Slim far-left activity bar (VS Code style) for switching or collapsing
+    /// the single shared sidebar pane, with Settings pinned to the bottom.
+    pub(super) fn activity_bar(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+
+        // Top group: Files + (in inbox mode) Sessions
+        let files_active = self.sidebar == Some(SidebarPane::Files) && self.tab == Tab::Review;
+        let files_tip = if files_active {
+            "Files  (click to collapse)"
+        } else {
+            "Files"
+        };
+        if activity_bar_button(ui, Icon::Files, files_active, None, files_tip, pal).clicked() {
+            if files_active {
+                self.sidebar = None;
+            } else {
+                self.tab = Tab::Review;
+                self.sidebar = Some(SidebarPane::Files);
+            }
+        }
+
+        if let Some(inbox) = &self.inbox {
+            let count = inbox.items.len();
+            let has_live = inbox.items.iter().any(|i| i.waiting_hook);
+            let has_high = inbox.items.iter().any(|i| i.high_flags > 0);
+            let sessions_active = self.sidebar == Some(SidebarPane::Sessions);
+            let badge = (count > 0).then(|| {
+                let text = if count > 99 {
+                    "99+".to_owned()
+                } else {
+                    count.to_string()
+                };
+                let bg = if has_live {
+                    pal.green
+                } else if has_high {
+                    pal.red
+                } else {
+                    pal.blue
+                };
+                (text, bg)
+            });
+            let tip = if has_live {
+                format!("Sessions ({count}) — live agent waiting  (I)")
+            } else if sessions_active {
+                format!("Sessions ({count})  (I, click to collapse)")
+            } else {
+                format!("Sessions ({count})  (I)")
+            };
+            if activity_bar_button(
+                ui,
+                Icon::Inbox,
+                sessions_active,
+                badge.as_ref().map(|(t, c)| (t.as_str(), *c)),
+                &tip,
+                pal,
+            )
+            .clicked()
+            {
+                self.sidebar = if sessions_active {
+                    None
+                } else {
+                    Some(SidebarPane::Sessions)
+                };
+            }
+        }
+
+        // Bottom group: Settings gear pinned to the bottom edge
+        ui.with_layout(egui::Layout::bottom_up(Align::Center), |ui| {
+            let settings_open = self.settings.is_some();
+            if activity_bar_button(
+                ui,
+                Icon::Settings,
+                settings_open,
+                None,
+                "Settings  (Ctrl+, or ,)",
+                pal,
+            )
+            .clicked()
+            {
+                if settings_open {
+                    self.settings = None;
+                } else {
+                    self.open_settings();
+                }
+            }
+        });
+    }
+
+    /// Multi-session inbox pane rendered inside the shared collapsible sidebar.
+    pub(super) fn inbox_panel(&mut self, ui: &mut egui::Ui, pal: &Palette) {
+        let (items, active_id) = match &self.inbox {
+            Some(inbox) => (inbox.items.clone(), inbox.active_id.clone()),
+            None => return,
+        };
+        let mut pick: Option<String> = None;
+        let mut remove: Option<String> = None;
+        let mut refresh = false;
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("SESSIONS")
+                    .font(sans_semibold(10.5))
+                    .color(pal.faint),
+            );
+            ui.label(
+                RichText::new(format!("{}", items.len()))
+                    .font(mono_light(10.5))
+                    .color(pal.muted),
+            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if text_link(ui, "Refresh", pal.faint, pal.text)
+                    .on_hover_text("Re-scan pending agent sessions now")
+                    .clicked()
+                {
+                    refresh = true;
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        if items.is_empty() {
+            ui.label(
+                RichText::new("All caught up.\nWaiting for pending agent turns…")
+                    .font(sans_light(12.0))
+                    .color(pal.muted),
+            );
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("inbox_sessions_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    for item in &items {
+                        let selected = active_id.as_deref() == Some(item.id.as_str());
+                        let fill = if selected { pal.hover } else { pal.surface };
+                        let border = if selected { pal.faint } else { pal.border };
+                        let resp = egui::Frame::new()
+                            .fill(fill)
+                            .stroke(Stroke::new(1.0, border))
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(9, 7))
+                            .show(ui, |ui| {
+                                ui.set_width((ui.available_width() - 2.0).max(0.0));
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let dot_col = if item.waiting_hook {
+                                        pal.green
+                                    } else if item.high_flags > 0 {
+                                        pal.red
+                                    } else {
+                                        pal.faint
+                                    };
+                                    let (dot_r, _) =
+                                        ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                                    ui.painter().circle_filled(dot_r.center(), 3.2, dot_col);
+                                    ui.label(
+                                        RichText::new(&item.repo_name)
+                                            .font(sans_semibold(12.0))
+                                            .color(pal.text),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            let (xr, xresp) = ui.allocate_exact_size(
+                                                vec2(16.0, 16.0),
+                                                Sense::click(),
+                                            );
+                                            let xresp = xresp
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .on_hover_text("Remove session from inbox");
+                                            if ui.is_rect_visible(xr) {
+                                                if xresp.hovered() {
+                                                    ui.painter().rect_filled(xr, 3.0, pal.red_bg);
+                                                }
+                                                let col = if xresp.hovered() {
+                                                    pal.red
+                                                } else {
+                                                    pal.faint
+                                                };
+                                                icons::paint(
+                                                    ui.painter(),
+                                                    xr.center(),
+                                                    Icon::Close,
+                                                    col,
+                                                );
+                                            }
+                                            if xresp.clicked() {
+                                                remove = Some(item.id.clone());
+                                            }
+                                            ui.label(
+                                                RichText::new(item.age_label())
+                                                    .font(mono_light(10.5))
+                                                    .color(pal.faint),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&item.summary)
+                                            .font(FontId::proportional(11.5))
+                                            .color(pal.muted),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(
+                                        RichText::new(&item.agent)
+                                            .font(mono_light(10.5))
+                                            .color(pal.blue),
+                                    );
+                                    let h_label = if item.pending_hunks == 1 {
+                                        "1 hunk".to_owned()
+                                    } else {
+                                        format!("{} hunks", item.pending_hunks)
+                                    };
+                                    ui.label(
+                                        RichText::new(h_label)
+                                            .font(mono_light(10.5))
+                                            .color(pal.faint),
+                                    );
+                                    if item.high_flags > 0 {
+                                        ui.label(
+                                            RichText::new(format!("{} high", item.high_flags))
+                                                .font(mono_medium(10.5))
+                                                .color(pal.red),
+                                        );
+                                    }
+                                    if item.waiting_hook {
+                                        ui.label(
+                                            RichText::new("live")
+                                                .font(mono_medium(10.5))
+                                                .color(pal.green),
+                                        );
+                                    }
+                                });
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let item_id = item.id.clone();
+                        resp.context_menu(|ui| {
+                            if ui.button("Remove from inbox").clicked() {
+                                remove = Some(item_id.clone());
+                                ui.close();
+                            }
+                        });
+                        if resp.clicked() && !selected && remove.is_none() {
+                            pick = Some(item.id.clone());
+                        }
+                    }
+                });
+        }
+
+        if refresh && let Some(inbox) = self.inbox.as_mut() {
+            inbox.refresh();
+        }
+        if let Some(id) = remove {
+            self.remove_inbox_session(ui.ctx(), &id);
+        } else if let Some(id) = pick {
+            self.switch_inbox_session(ui.ctx(), &id);
+        }
+    }
+
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, pal: &Palette, has_turn: bool) {
         let c = self.r.counts();
         let decided = c.total - c.pending;
@@ -70,18 +337,6 @@ impl App {
                     .clicked()
                 {
                     self.submit(ui.ctx());
-                }
-
-                if icon_button(
-                    ui,
-                    Icon::Settings,
-                    "Settings  (Ctrl+, or ,)",
-                    self.settings.is_some(),
-                    pal,
-                )
-                .clicked()
-                {
-                    self.open_settings();
                 }
 
                 // Left zone: Serif "Verdict" / repo (+ subtle read-only or warning pills)
@@ -1902,4 +2157,62 @@ fn paint_pips(p: &egui::Painter, f: &FileDiff, right: f32, y: f32, pal: &Palette
         );
     }
     pips_w
+}
+
+/// One full-width icon button inside the slim far-left activity bar, with a 2px
+/// left active indicator bar and an optional compact bottom-right count badge.
+fn activity_bar_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    active: bool,
+    badge: Option<(&str, Color32)>,
+    tip: &str,
+    pal: &Palette,
+) -> egui::Response {
+    let w = ui.available_width().max(40.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 38.0), Sense::click());
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let pill_rect = rect.shrink2(vec2(5.0, 2.0));
+        if resp.hovered() {
+            p.rect_filled(pill_rect, 6.0, pal.hover);
+        }
+        if active {
+            let bar = Rect::from_min_max(
+                pos2(rect.left(), rect.top() + 7.0),
+                pos2(rect.left() + 2.5, rect.bottom() - 7.0),
+            );
+            p.rect_filled(bar, 1.2, pal.text);
+        }
+        let icon_col = if active || resp.hovered() {
+            pal.text
+        } else {
+            pal.faint
+        };
+        icons::paint(p, rect.center(), icon, icon_col);
+
+        if let Some((text, bg)) = badge {
+            let font = mono_medium(9.0);
+            let galley = p.layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+            let bw = (galley.size().x + 7.0).max(14.5);
+            let bh = 14.0;
+            let br = Rect::from_min_size(
+                pos2(rect.right() - bw - 4.0, rect.bottom() - bh - 3.0),
+                vec2(bw, bh),
+            );
+            p.rect_filled(br, bh / 2.0, bg);
+            p.galley(
+                pos2(
+                    br.center().x - galley.size().x / 2.0,
+                    br.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                Color32::WHITE,
+            );
+        }
+    }
+    resp
 }

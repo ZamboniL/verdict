@@ -31,6 +31,19 @@ pub fn run(id: Option<String>, list: bool, mut opts: Opts) -> Result<(), String>
     manual::run(opts)
 }
 
+/// Run `verdict inbox [--list]`: watch and review pending agent sessions across all repos.
+pub fn run_inbox(list: bool, flag: Option<crate::ui::Choice>) -> Result<(), String> {
+    if list {
+        let inbox = crate::inbox::Inbox::open(false);
+        print!("{}", crate::inbox::Inbox::format_table(&inbox.items));
+        return Ok(());
+    }
+    let cfg = crate::ui::ui_config();
+    let choice = crate::ui::choice(flag, &cfg);
+    let inbox = crate::inbox::Inbox::open(true);
+    crate::ui::run_inbox(inbox, choice, &cfg)
+}
+
 /// Format `entries` as a plain-text `ID  SUMMARY` table.
 pub fn format_table(entries: &[SessionEntry]) -> String {
     let id_w = entries

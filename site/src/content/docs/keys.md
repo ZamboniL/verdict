@@ -74,6 +74,7 @@ Pressing a hunk's current decision key a second time clears it.
 | click or select an identifier | highlight all occurrences in the file (`Esc` clears) | |
 | `Space` | fold or unfold the selected file | |
 | `M` | expand or collapse a moved or mechanical hunk | |
+| `I` | toggle the multi-session inbox sidebar or switcher | |
 | `t` | toggle the Turn overview | |
 | `Ctrl+R` | reload the diff, keeping decisions on unchanged hunks | |
 | `Ctrl+,`, `,` | open Settings | window |

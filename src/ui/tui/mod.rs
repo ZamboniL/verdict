@@ -209,6 +209,8 @@ enum State {
     QuickOpen(QuickOpen),
     CommandPalette(CommandPalette),
     Peek(Peek),
+    /// Multi-session inbox switcher (`I`): selected row index.
+    Inbox(usize),
 }
 
 enum Action {
@@ -253,10 +255,33 @@ struct App {
     rail: crate::rail::Rail,
     /// The file rail's rows as last drawn, for the mouse.
     rail_rows: Vec<crate::rail::RailRow>,
+    /// Multi-session inbox controller (`verdict inbox`).
+    inbox: Option<crate::inbox::Inbox>,
 }
 
 /// Show `review` in the terminal until it's submitted (`Some`) or quit (`None`).
-pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
+pub fn run(repo: PathBuf, review: Review, mode: Mode) -> Result<Option<Outcome>, String> {
+    run_with_inbox(repo, review, mode, None)
+}
+
+/// Show the multi-session inbox in the terminal until quit.
+pub fn run_inbox(mut inbox: crate::inbox::Inbox, cfg: &crate::ui::UiConfig) -> Result<(), String> {
+    let (repo, review, mode) = match inbox.first_id() {
+        Some(id) => inbox
+            .load_session(&id, cfg)
+            .unwrap_or_else(|_| crate::inbox::Inbox::empty_review(cfg)),
+        None => crate::inbox::Inbox::empty_review(cfg),
+    };
+    let _ = run_with_inbox(repo, review, mode, Some(inbox))?;
+    Ok(())
+}
+
+fn run_with_inbox(
+    repo: PathBuf,
+    mut review: Review,
+    mode: Mode,
+    inbox: Option<crate::inbox::Inbox>,
+) -> Result<Option<Outcome>, String> {
     let (tx, rx) = mpsc::channel();
     let jobs = hl_jobs(&review.files);
     let (drafts, restored) = Drafts::open(&repo, &mut review);
@@ -290,6 +315,7 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         search: crate::search::Search::default(),
         rail: crate::rail::Rail::default(),
         rail_rows: Vec::new(),
+        inbox,
     };
     if restored > 0 {
         app.info(format!(
@@ -332,6 +358,17 @@ pub fn run(repo: PathBuf, mut review: Review, mode: Mode) -> Result<Option<Outco
         }
         if matches!(app.state, State::Normal) && app.reload(false) {
             needs_draw = true;
+        }
+        if let Some(inbox) = app.inbox.as_mut() {
+            if inbox.poll() {
+                needs_draw = true;
+            }
+            if inbox.active_id.is_none()
+                && let Some(next_id) = inbox.first_id()
+            {
+                app.switch_inbox_session(&next_id);
+                needs_draw = true;
+            }
         }
         app.drafts.tick(&app.r);
         if needs_draw {
@@ -596,7 +633,76 @@ impl App {
         }
     }
 
+    fn switch_inbox_session(&mut self, id: &str) {
+        self.drafts.save(&self.r);
+        let ui_cfg = crate::ui::ui_config();
+        let Some(inbox) = self.inbox.as_mut() else {
+            return;
+        };
+        match inbox.load_session(id, &ui_cfg) {
+            Ok((repo, mut review, mode)) => {
+                let (drafts, _) = Drafts::open(&repo, &mut review);
+                review.start_checks(&repo, || {});
+                review.start_risk(&repo, || {});
+                let (tx, rx) = mpsc::channel();
+                spawn_highlighter(hl_jobs(&review.files), tx, || {});
+                self.repo = repo;
+                self.r = review;
+                self.mode = mode;
+                self.drafts = drafts;
+                self.hl_rx = rx;
+                self.scroll = 0;
+                self.hscroll_left = 0;
+                self.hscroll_right = 0;
+                self.rows_key = None;
+                self.search.recompute(&self.r.files);
+                self.state = State::Normal;
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn load_empty_inbox(&mut self) {
+        let ui_cfg = crate::ui::ui_config();
+        let (repo, review, mode) = crate::inbox::Inbox::empty_review(&ui_cfg);
+        self.repo = repo;
+        self.r = review;
+        self.mode = mode;
+        self.drafts = Drafts::off();
+        self.scroll = 0;
+        self.hscroll_left = 0;
+        self.hscroll_right = 0;
+        self.rows_key = None;
+        self.search.recompute(&self.r.files);
+    }
+
     fn submit(&mut self) {
+        if self.inbox.is_some() {
+            if self
+                .inbox
+                .as_ref()
+                .and_then(|i| i.active_id.as_ref())
+                .is_none()
+            {
+                self.info("inbox is clear — waiting for pending sessions");
+                return;
+            }
+            match self.r.submit(&self.repo) {
+                Ok(s) => {
+                    self.drafts.discard();
+                    let ui_cfg = crate::ui::ui_config();
+                    let (notice, next) = self.inbox.as_mut().unwrap().complete_submit(&s, &ui_cfg);
+                    if let Some(next_id) = next {
+                        self.switch_inbox_session(&next_id);
+                    } else {
+                        self.load_empty_inbox();
+                    }
+                    self.info(notice);
+                }
+                Err(e) => self.error(format!("could not apply: {e}")),
+            }
+            return;
+        }
         match self.r.submit(&self.repo) {
             Ok(s) => {
                 self.drafts.discard();

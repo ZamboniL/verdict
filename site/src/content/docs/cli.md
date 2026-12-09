@@ -147,6 +147,22 @@ session. See [Sessions and turns](sessions.md).
 : Show recorded sessions in an interactive picker (prints a plain table when
   stdout isn't a terminal).
 
+### `verdict inbox`
+
+```text
+verdict inbox [--list] [OPTIONS]
+```
+
+Opens a multi-session inbox that watches pending agent turns across all
+repositories, lets you switch sessions with `I`, and automatically advances to
+the next pending turn after you submit. With `[ui].inbox = true`, `verdict hook`
+routes waiting Stop turns into the running inbox instead of opening separate
+windows. See [Multi-session inbox](sessions.md#multi-session-inbox).
+
+`--list`, `-l`
+: Print pending sessions as a plain-text table (live hook status, repository,
+  agent, pending hunks, high-severity flags, age, and summary).
+
 ### Common review options
 
 `--gui`, `--tui`, `--ui MODE`
