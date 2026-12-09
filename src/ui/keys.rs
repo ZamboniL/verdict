@@ -808,49 +808,56 @@ pub fn filter_palette(query: &str, is_gui: bool) -> Vec<(&'static PaletteEntry, 
     let q = query.trim();
     let q_lower = q.to_ascii_lowercase();
     let q_chars = q_lower.chars().count();
+    let pattern = (!q.is_empty()).then(|| crate::nav::parse_fuzzy_pattern(q));
     let mut scored: Vec<(u8, i32, usize, &'static PaletteEntry, Vec<usize>)> = Vec::new();
-    for (idx, e) in PALETTE.iter().enumerate() {
-        if is_gui && e.on == Where::Tui {
-            continue;
-        }
-        if !is_gui && e.on == Where::Gui {
-            continue;
-        }
-        if q.is_empty() {
-            scored.push((0, 0, idx, e, Vec::new()));
-            continue;
-        }
-        // 1. Contiguous substring match in title (highest priority).
-        let title_lower = e.title.to_ascii_lowercase();
-        if let Some(byte_start) = title_lower.find(&q_lower) {
-            let char_start = title_lower[..byte_start].chars().count();
-            let pos: Vec<usize> = (char_start..char_start + q_chars).collect();
-            let boundary = char_start == 0
-                || e.title
-                    .chars()
-                    .nth(char_start - 1)
-                    .is_some_and(|c| !c.is_alphanumeric());
-            let mut score = 200 - (e.title.len() as i32);
-            if boundary {
-                score += 40;
+    crate::nav::with_fuzzy(false, |matcher, hay_buf, indices| {
+        for (idx, e) in PALETTE.iter().enumerate() {
+            if is_gui && e.on == Where::Tui {
+                continue;
             }
-            if char_start == 0 {
-                score += 20;
+            if !is_gui && e.on == Where::Gui {
+                continue;
             }
-            scored.push((2, score, idx, e, pos));
-            continue;
+            let Some(pattern) = pattern.as_ref() else {
+                scored.push((0, 0, idx, e, Vec::new()));
+                continue;
+            };
+            // 1. Contiguous substring match in title (highest priority).
+            let title_lower = e.title.to_ascii_lowercase();
+            if let Some(byte_start) = title_lower.find(&q_lower) {
+                let char_start = title_lower[..byte_start].chars().count();
+                let pos: Vec<usize> = (char_start..char_start + q_chars).collect();
+                let boundary = char_start == 0
+                    || e.title
+                        .chars()
+                        .nth(char_start - 1)
+                        .is_some_and(|c| !c.is_alphanumeric());
+                let mut score = 200 - (e.title.len() as i32);
+                if boundary {
+                    score += 40;
+                }
+                if char_start == 0 {
+                    score += 20;
+                }
+                scored.push((2, score, idx, e, pos));
+                continue;
+            }
+            // 2. Fuzzy subsequence / multi-term match in title.
+            if let Some((score, pos)) =
+                crate::nav::match_pattern(matcher, hay_buf, indices, e.title, pattern)
+            {
+                scored.push((1, score, idx, e, pos));
+                continue;
+            }
+            // 3. Fallback: match "Category: Title Shortcut".
+            let full = format!("{}: {} {}", e.category, e.title, e.shortcut);
+            if let Some((score, _)) =
+                crate::nav::match_pattern(matcher, hay_buf, indices, &full, pattern)
+            {
+                scored.push((0, score, idx, e, Vec::new()));
+            }
         }
-        // 2. Fuzzy subsequence match in title.
-        if let Some((score, pos)) = crate::nav::fuzzy_score(e.title, q) {
-            scored.push((1, score, idx, e, pos));
-            continue;
-        }
-        // 3. Fallback: match "Category: Title Shortcut".
-        let full = format!("{}: {} {}", e.category, e.title, e.shortcut);
-        if let Some((score, _)) = crate::nav::fuzzy_score(&full, q) {
-            scored.push((0, score, idx, e, Vec::new()));
-        }
-    }
+    });
     scored.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then_with(|| b.1.cmp(&a.1))

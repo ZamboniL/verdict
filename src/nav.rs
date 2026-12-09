@@ -295,36 +295,86 @@ fn hunk_header_context(header: &str) -> Option<&str> {
     (!ctx.is_empty()).then_some(ctx)
 }
 
-/// Case-insensitive subsequence fuzzy match powered by `nucleo-matcher`.
+/// Reusable `nucleo-matcher` scratch state (the DP matrix is ~135 KB, so
+/// keeping one per thread avoids reallocating it on every query or frame).
+struct FuzzyScratch {
+    matcher: nucleo_matcher::Matcher,
+    hay_buf: Vec<char>,
+    indices: Vec<u32>,
+}
+
+thread_local! {
+    static FUZZY: std::cell::RefCell<FuzzyScratch> = std::cell::RefCell::new(FuzzyScratch {
+        matcher: nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT),
+        hay_buf: Vec::new(),
+        indices: Vec::new(),
+    });
+}
+
+/// Run `f` with the thread-local [`nucleo_matcher::Matcher`] configured for
+/// either file paths (`match_paths = true`) or plain identifiers/titles.
+pub(crate) fn with_fuzzy<R>(
+    match_paths: bool,
+    f: impl FnOnce(&mut nucleo_matcher::Matcher, &mut Vec<char>, &mut Vec<u32>) -> R,
+) -> R {
+    FUZZY.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.matcher.config = if match_paths {
+            nucleo_matcher::Config::DEFAULT.match_paths()
+        } else {
+            nucleo_matcher::Config::DEFAULT
+        };
+        let FuzzyScratch {
+            matcher,
+            hay_buf,
+            indices,
+        } = &mut *s;
+        f(matcher, hay_buf, indices)
+    })
+}
+
+/// Parse a user fuzzy query into a multi-term smart-case [`nucleo_matcher::pattern::Pattern`].
+pub(crate) fn parse_fuzzy_pattern(query: &str) -> nucleo_matcher::pattern::Pattern {
+    nucleo_matcher::pattern::Pattern::parse(
+        query,
+        nucleo_matcher::pattern::CaseMatching::Smart,
+        nucleo_matcher::pattern::Normalization::Smart,
+    )
+}
+
+/// Match a pre-parsed `pattern` against `haystack`, returning `(score, sorted_unique_char_indices)`.
+pub(crate) fn match_pattern(
+    matcher: &mut nucleo_matcher::Matcher,
+    hay_buf: &mut Vec<char>,
+    indices: &mut Vec<u32>,
+    haystack: &str,
+    pattern: &nucleo_matcher::pattern::Pattern,
+) -> Option<(i32, Vec<usize>)> {
+    hay_buf.clear();
+    indices.clear();
+    let hay = nucleo_matcher::Utf32Str::new(haystack, hay_buf);
+    let score = pattern.indices(hay, matcher, indices)?;
+    indices.sort_unstable();
+    indices.dedup();
+    Some((
+        score.min(i32::MAX as u32) as i32,
+        indices.iter().map(|&i| i as usize).collect(),
+    ))
+}
+
+/// Smart-case fuzzy match powered by `nucleo-matcher` (supporting multi-term
+/// queries, `'exact`, `^prefix`, `suffix$`, and `!negation`).
 /// Returns `(score, matched_char_indices)`. Higher score = better match.
+#[cfg(test)]
 pub fn fuzzy_score(haystack: &str, needle: &str) -> Option<(i32, Vec<usize>)> {
     let needle = needle.trim();
     if needle.is_empty() {
         return Some((0, Vec::new()));
     }
-    let mut matcher = nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
-    let mut hay_buf = Vec::new();
-    let mut pat_buf = Vec::new();
-    let mut indices = Vec::new();
-    let pat = nucleo_matcher::Utf32Str::new(needle, &mut pat_buf);
-    fuzzy_match_with(&mut matcher, &mut hay_buf, &mut indices, haystack, pat)
-}
-
-fn fuzzy_match_with(
-    matcher: &mut nucleo_matcher::Matcher,
-    hay_buf: &mut Vec<char>,
-    indices: &mut Vec<u32>,
-    haystack: &str,
-    pat: nucleo_matcher::Utf32Str<'_>,
-) -> Option<(i32, Vec<usize>)> {
-    hay_buf.clear();
-    indices.clear();
-    let hay = nucleo_matcher::Utf32Str::new(haystack, hay_buf);
-    let score = matcher.fuzzy_indices(hay, pat, indices)?;
-    Some((
-        i32::from(score),
-        indices.iter().map(|&i| i as usize).collect(),
-    ))
+    let pattern = parse_fuzzy_pattern(needle);
+    with_fuzzy(true, |matcher, hay_buf, indices| {
+        match_pattern(matcher, hay_buf, indices, haystack, &pattern)
+    })
 }
 
 /// Filter and rank `items` for a Quick-Open query.
@@ -347,26 +397,20 @@ pub fn filter_quick_items<'a>(
             .map(|item| (item, Vec::new()))
             .collect();
     }
-    let mut matcher = nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
-    let mut hay_buf = Vec::new();
-    let mut pat_buf = Vec::new();
-    let mut indices = Vec::new();
-    let pat = nucleo_matcher::Utf32Str::new(query, &mut pat_buf);
+    let pattern = parse_fuzzy_pattern(query);
     let mut scored: Vec<(i32, usize, &QuickItem, Vec<usize>)> = Vec::new();
-    for (idx, item) in items.iter().enumerate() {
-        if symbols_only != item.is_symbol() {
-            continue;
+    with_fuzzy(!symbols_only, |matcher, hay_buf, indices| {
+        for (idx, item) in items.iter().enumerate() {
+            if symbols_only != item.is_symbol() {
+                continue;
+            }
+            if let Some((score, pos)) =
+                match_pattern(matcher, hay_buf, indices, item.match_text(), &pattern)
+            {
+                scored.push((score, idx, item, pos));
+            }
         }
-        if let Some((score, pos)) = fuzzy_match_with(
-            &mut matcher,
-            &mut hay_buf,
-            &mut indices,
-            item.match_text(),
-            pat,
-        ) {
-            scored.push((score, idx, item, pos));
-        }
-    }
+    });
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     scored
         .into_iter()
@@ -744,19 +788,16 @@ impl PeekPicker {
                 .map(|c| (c.as_str(), Vec::new()))
                 .collect();
         }
-        let mut matcher =
-            nucleo_matcher::Matcher::new(nucleo_matcher::Config::DEFAULT.match_paths());
-        let mut hay_buf = Vec::new();
-        let mut pat_buf = Vec::new();
-        let mut indices = Vec::new();
-        let pat = nucleo_matcher::Utf32Str::new(q, &mut pat_buf);
-        self.candidates
-            .iter()
-            .filter_map(|c| {
-                fuzzy_match_with(&mut matcher, &mut hay_buf, &mut indices, c, pat)
-                    .map(|(_, pos)| (c.as_str(), pos))
-            })
-            .collect()
+        let pattern = parse_fuzzy_pattern(q);
+        with_fuzzy(false, |matcher, hay_buf, indices| {
+            self.candidates
+                .iter()
+                .filter_map(|c| {
+                    match_pattern(matcher, hay_buf, indices, c, &pattern)
+                        .map(|(_, pos)| (c.as_str(), pos))
+                })
+                .collect()
+        })
     }
 
     pub fn move_by(&mut self, delta: isize) {
