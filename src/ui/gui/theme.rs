@@ -405,23 +405,6 @@ pub(super) fn setup_fonts(ctx: &egui::Context) {
         .cloned()
         .unwrap_or_default();
 
-    // A system font for Chinese, Japanese and Korean goes last, after egui's
-    // defaults, so it only draws what Geist and those can't. Too big to bundle.
-    let mut prop_fallback = prop_fallback;
-    let mut mono_fallback = mono_fallback;
-    for (i, path) in system_cjk_fonts(CJK_FONTS, HANGUL_FONTS)
-        .into_iter()
-        .enumerate()
-    {
-        if let Ok(bytes) = std::fs::read(path) {
-            let name = format!("system_cjk_{i}");
-            defs.font_data
-                .insert(name.clone(), FontData::from_owned(bytes).into());
-            prop_fallback.push(name.clone());
-            mono_fallback.push(name);
-        }
-    }
-
     let with_fallback = |primary: &str, secondary: &str, tail: &[String]| {
         let mut list = Vec::with_capacity(tail.len() + 2);
         list.push(primary.into());
@@ -496,63 +479,6 @@ pub(super) fn setup_fonts(ctx: &egui::Context) {
     ctx.set_fonts(defs);
 }
 
-/// System fonts with Chinese and Japanese glyphs, best first. Collections
-/// (`.ttc`) load their first face, which covers the script.
-const CJK_FONTS: &[&str] = &[
-    // Linux: Noto Sans CJK (Debian/Ubuntu, Arch, Fedora), WenQuanYi, Droid
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansMonoCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
-    "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-    "/usr/share/fonts/google-droid/DroidSansFallback.ttf",
-    // macOS
-    "/System/Library/Fonts/PingFang.ttc",
-    "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-    // Windows
-    r"C:\Windows\Fonts\msyh.ttc",
-    r"C:\Windows\Fonts\YuGothM.ttc",
-];
-
-/// System fonts with Korean glyphs. The Linux fonts above cover Hangul too;
-/// the macOS and Windows ones don't, so those need a second font.
-const HANGUL_FONTS: &[&str] = &[
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansMonoCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
-    "/usr/share/fonts/wenquanyi/wqy-zenhei/wqy-zenhei.ttc",
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-    "/usr/share/fonts/google-droid/DroidSansFallback.ttf",
-    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-    r"C:\Windows\Fonts\malgun.ttf",
-];
-
-/// The first existing file in `han` and in `hangul`, once each: none, one
-/// font that covers both, or two.
-fn system_cjk_fonts<'a>(han: &[&'a str], hangul: &[&'a str]) -> Vec<&'a str> {
-    let first = |list: &[&'a str]| {
-        list.iter()
-            .copied()
-            .find(|p| std::path::Path::new(p).is_file())
-    };
-    let mut found: Vec<&str> = first(han).into_iter().collect();
-    if let Some(p) = first(hangul)
-        && !found.contains(&p)
-    {
-        found.push(p);
-    }
-    found
-}
-
 /// Apply `pal` to `ctx`'s visuals and typography.
 pub(super) fn setup_style(ctx: &egui::Context, pal: Palette) {
     ctx.set_theme(if pal.is_light {
@@ -614,57 +540,6 @@ pub(super) fn setup_style(ctx: &egui::Context, pal: Palette) {
 mod tests {
     use super::*;
     use crate::testutil;
-
-    /// Code and notes in Chinese, Japanese or Korean draw as text, not boxes.
-    /// The glyphs come from a system font, so this checks them only where one
-    /// is installed; `finds_the_first_system_cjk_font` covers the lookup.
-    #[test]
-    fn fonts_draw_cjk_text() {
-        if system_cjk_fonts(CJK_FONTS, HANGUL_FONTS).is_empty() {
-            eprintln!("no system CJK font installed; skipping the glyph check");
-            return;
-        }
-        let ctx = egui::Context::default();
-        setup_fonts(&ctx);
-        let mut out = ctx.run_ui(Default::default(), |_| {});
-        out.textures_delta.clear();
-        let mut missing = Vec::new();
-        for font in [FontId::monospace(13.0), FontId::proportional(13.0)] {
-            for text in ["日本語", "中文", "한국어"] {
-                if !ctx.fonts_mut(|f| f.has_glyphs(&font, text)) {
-                    missing.push(format!("{text} in {:?}", font.family));
-                }
-            }
-        }
-        assert!(missing.is_empty(), "no glyphs for {missing:?}");
-    }
-
-    #[test]
-    fn finds_the_first_system_cjk_font() {
-        let dir = testutil::temp_dir("cjk-fonts");
-        let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
-        let (missing, both, han, hangul) = (
-            path("missing.ttc"),
-            path("both.ttc"),
-            path("han.ttc"),
-            path("hangul.ttf"),
-        );
-        for p in [&both, &han, &hangul] {
-            std::fs::write(p, b"font").unwrap();
-        }
-        assert!(system_cjk_fonts(&[&missing], &[&missing]).is_empty());
-        // One font covering both scripts is loaded once.
-        assert_eq!(
-            system_cjk_fonts(&[&missing, &both, &han], &[&missing, &both]),
-            [both.as_str()]
-        );
-        assert_eq!(
-            system_cjk_fonts(&[&han, &both], &[&hangul]),
-            [han.as_str(), hangul.as_str()]
-        );
-        assert_eq!(system_cjk_fonts(&[&missing], &[&hangul]), [hangul.as_str()]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     /// The code font must not join characters: Geist Mono 1.700 drew `->`, `=>`,
     /// `!==` and friends as ligatures one cell wide, which lost columns and drew
