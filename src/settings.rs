@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use toml_edit::{DocumentMut, Item, Value};
+use toml_edit::{DocumentMut, Item};
 
 /// Default syntax theme for the Stone Light window palette.
 pub const DEFAULT_LIGHT_THEME: &str = "light-plus";
@@ -223,35 +223,12 @@ pub fn load(fallback_theme: &str) -> (Settings, Option<String>) {
     (parse(&text, fallback_theme), None)
 }
 
-/// Set `key` in `table` (creating the table if missing), preserving comments
-/// around the replaced value.
-fn set(doc: &mut DocumentMut, table: &str, key: &str, v: Value) -> Result<(), String> {
-    let t = doc
-        .entry(table)
-        .or_insert_with(toml_edit::table)
-        .as_table_like_mut()
-        .ok_or_else(|| format!("[{table}] in config.toml isn't a table"))?;
-    match t.get_mut(key).and_then(Item::as_value_mut) {
-        Some(old) => {
-            let decor = old.decor().clone();
-            *old = v;
-            *old.decor_mut() = decor;
-        }
-        None => {
-            t.insert(key, Item::Value(v));
-        }
-    }
-    Ok(())
-}
+use crate::config::{set_toml_value as set, toml_array as array};
 
 fn remove(doc: &mut DocumentMut, table: &str, key: &str) {
     if let Some(t) = doc.get_mut(table).and_then(Item::as_table_like_mut) {
         t.remove(key);
     }
-}
-
-fn array(items: &[String]) -> Value {
-    Value::Array(items.iter().map(String::as_str).collect())
 }
 
 /// Return `text` with every key that differs between `old` and `new` updated.

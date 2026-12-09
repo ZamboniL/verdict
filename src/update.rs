@@ -141,22 +141,7 @@ pub fn set_check_enabled(enabled: bool) -> Result<(), String> {
     let mut doc: toml_edit::DocumentMut = text
         .parse()
         .map_err(|e| format!("config.toml isn't valid TOML ({e})"))?;
-    let t = doc
-        .entry("update")
-        .or_insert_with(toml_edit::table)
-        .as_table_like_mut()
-        .ok_or_else(|| "[update] in config.toml isn't a table".to_owned())?;
-    let val = toml_edit::Value::from(enabled);
-    match t.get_mut("check").and_then(toml_edit::Item::as_value_mut) {
-        Some(old) => {
-            let decor = old.decor().clone();
-            *old = val;
-            *old.decor_mut() = decor;
-        }
-        None => {
-            t.insert("check", toml_edit::Item::Value(val));
-        }
-    }
+    crate::config::set_toml_value(&mut doc, "update", "check", toml_edit::Value::from(enabled))?;
     let out = doc.to_string();
     if existing.as_deref() == Some(out.as_str()) {
         return Ok(());

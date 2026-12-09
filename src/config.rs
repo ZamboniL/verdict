@@ -521,6 +521,37 @@ pub fn load_for(repo: &Path) -> ReviewConfig {
     overlay_repo(&base, &text, trusted)
 }
 
+/// Set `key` in `table` (creating the table if missing), preserving comments
+/// and formatting around the replaced value.
+pub fn set_toml_value(
+    doc: &mut toml_edit::DocumentMut,
+    table: &str,
+    key: &str,
+    v: toml_edit::Value,
+) -> Result<(), String> {
+    let t = doc
+        .entry(table)
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .ok_or_else(|| format!("[{table}] in config.toml isn't a table"))?;
+    match t.get_mut(key).and_then(toml_edit::Item::as_value_mut) {
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = v;
+            *old.decor_mut() = decor;
+        }
+        None => {
+            t.insert(key, toml_edit::Item::Value(v));
+        }
+    }
+    Ok(())
+}
+
+/// Build a TOML array of strings.
+pub fn toml_array(items: &[String]) -> toml_edit::Value {
+    toml_edit::Value::Array(items.iter().map(String::as_str).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

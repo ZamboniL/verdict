@@ -6,8 +6,9 @@
 //! stay as they are, and a key is written only when its answer differs from what
 //! the config already says.
 
+use crate::config::{set_toml_value as set, toml_array as array};
 use std::io::{BufRead, Write};
-use toml_edit::{DocumentMut, Item, Value};
+use toml_edit::{DocumentMut, Item};
 
 /// The preferences the wizard asks about, as config.toml spells them.
 #[derive(Clone, Debug, PartialEq)]
@@ -270,31 +271,6 @@ impl<R: BufRead, W: Write> Prompt<R, W> {
         )?;
         Ok(p)
     }
-}
-
-/// Set `key` in the table at `table` (created if missing), keeping the comments
-/// around the value it replaces.
-fn set(doc: &mut DocumentMut, table: &str, key: &str, v: Value) -> Result<(), String> {
-    let t = doc
-        .entry(table)
-        .or_insert_with(toml_edit::table)
-        .as_table_like_mut()
-        .ok_or_else(|| format!("[{table}] in config.toml isn't a table"))?;
-    match t.get_mut(key).and_then(Item::as_value_mut) {
-        Some(old) => {
-            let decor = old.decor().clone();
-            *old = v;
-            *old.decor_mut() = decor;
-        }
-        None => {
-            t.insert(key, Item::Value(v));
-        }
-    }
-    Ok(())
-}
-
-fn array(items: &[String]) -> Value {
-    Value::Array(items.iter().map(String::as_str).collect())
 }
 
 /// `text` with every preference that differs between `old` and `new` written.
