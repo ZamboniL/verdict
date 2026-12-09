@@ -551,24 +551,8 @@ impl Inbox {
         let source = git::Source::Session { id: id.to_owned() };
         let mut review = Review::new(files, ui_cfg.split, source);
         review.auto_split = ui_cfg.auto_split;
-        review.session = Some(state.label());
-        review.prior = state.asked.clone();
         review.cfg = review_cfg;
-        let transcript = req
-            .as_ref()
-            .and_then(|r| r.transcript.as_deref())
-            .or(state.transcript.as_deref())
-            .map(Path::new);
-        let turn_to = req.as_ref().and_then(|r| r.turn_to).or(state.turn_to);
-        review.agent_message = req
-            .as_ref()
-            .and_then(|r| r.agent_message.clone())
-            .or_else(|| transcript.and_then(|t| state.agent().last_reply(t, turn_to)));
-        review.turn = transcript.and_then(|t| {
-            state
-                .agent()
-                .turn(t, &review_root, state.turn_from, turn_to)
-        });
+        apply_turn_meta(&state, req.as_ref(), &review_root, &mut review);
         // `Source::Session` already scopes reloads to this session's files via
         // `hook_session::load_diffs`; don't freeze `Watch::only` to the initial set.
         review.watch = Some(crate::watch::Watch::lazy(&review_root, None, Vec::new()));
@@ -576,6 +560,20 @@ impl Inbox {
         self.active_id = Some(id.to_owned());
         let mode = if waiting { Mode::Hook } else { Mode::Session };
         Ok((review_root, review, mode))
+    }
+
+    /// Refresh Turn-tab metadata (`session`, `prior`, `agent_message`, `turn`) for
+    /// the currently active inbox session from the latest `SessionState` and any
+    /// waiting `InboxRequest`. Call before reloading so `prepare_fast` re-links `prior`.
+    pub fn refresh_active_turn_meta(&self, repo: &Path, review: &mut Review) {
+        let Some(id) = self.active_id.as_deref() else {
+            return;
+        };
+        let Some(state) = hook_session::load(id) else {
+            return;
+        };
+        let req = read_request(id);
+        apply_turn_meta(&state, req.as_ref(), repo, review);
     }
 
     /// Empty placeholder review shown when the inbox has no pending sessions yet.
@@ -677,6 +675,32 @@ impl Inbox {
         }
         out
     }
+}
+
+fn apply_turn_meta(
+    state: &SessionState,
+    req: Option<&InboxRequest>,
+    review_root: &Path,
+    review: &mut Review,
+) {
+    review.session = Some(state.label());
+    review.prior = state.asked.clone();
+    let transcript = req
+        .and_then(|r| r.transcript.as_deref())
+        .or(state.transcript.as_deref())
+        .map(Path::new);
+    let turn_to = req
+        .and_then(|r| r.turn_to)
+        .or(state.turn_to)
+        .filter(|&to| state.turn_from.is_none_or(|from| to >= from));
+    review.agent_message = req
+        .and_then(|r| r.agent_message.clone())
+        .or_else(|| transcript.and_then(|t| state.agent().last_reply(t, turn_to)));
+    review.turn = transcript.and_then(|t| {
+        state
+            .agent()
+            .turn(t, review_root, state.turn_from, turn_to)
+    });
 }
 
 fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) -> Option<String> {

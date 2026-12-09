@@ -1793,7 +1793,7 @@ impl App {
         let glance = brief::glance(&self.r);
         let mut clicked = None;
         egui::ScrollArea::vertical()
-            .id_salt("turn_tab_scroll")
+            .id_salt(("turn_tab_scroll", self.r.session.as_deref()))
             .auto_shrink(false)
             .show(ui, |ui| {
                 let avail = ui.available_width();

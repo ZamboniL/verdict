@@ -760,6 +760,9 @@ impl App {
 
     /// Read the diff again if it changed (watch mode), or now when asked.
     fn reload(&mut self, ctx: &egui::Context, now: bool) {
+        if now && let Some(inbox) = self.inbox.as_ref() {
+            inbox.refresh_active_turn_meta(&self.repo, &mut self.r);
+        }
         let res = crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now);
         self.apply_reload(ctx, res);
     }

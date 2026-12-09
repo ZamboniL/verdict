@@ -398,6 +398,7 @@ pub fn prompt_submit(
         state.open = true;
         state.gate_bounces = 0;
         state.turn_from = transcript.and_then(|t| std::fs::metadata(t).ok().map(|m| m.len()));
+        state.turn_to = None;
         state.turn_touched.clear();
         state.bash_pre.clear();
         gc_blobs(&sdir, &state);
