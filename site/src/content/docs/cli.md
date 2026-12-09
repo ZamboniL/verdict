@@ -429,6 +429,29 @@ verdict update [--check]
 Checks GitHub Releases for a newer version, verifies its SHA-256 checksum, and
 replaces the binary in place. Pass `--check` to only check without installing.
 
+### `verdict completions`
+
+```text
+verdict completions SHELL
+```
+
+Prints a static shell completion script for `bash`, `elvish`, `fish`,
+`powershell`, or `zsh`.
+
+For dynamic completions (including git branches, tags, session IDs, and agent
+pack names), source the dynamic hook in your shell config instead:
+
+```sh
+# bash (~/.bashrc)
+source <(COMPLETE=bash verdict)
+
+# zsh (~/.zshrc)
+source <(COMPLETE=zsh verdict)
+
+# fish (~/.config/fish/config.fish)
+COMPLETE=fish verdict | source
+```
+
 ## Exit status
 
 Exits `0` when a review finishes (submitted or not) or when there is nothing to

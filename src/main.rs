@@ -35,6 +35,8 @@ mod update;
 mod watch;
 
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueHint};
+use clap_complete::CompleteEnv;
+use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use commands::manual::{self, SessionArg};
 use commands::sources::Input;
 use commands::{hook, info, notes as notes_cmd};
@@ -202,7 +204,7 @@ enum Command {
     /// Review one commit against its parent (default: HEAD)
     Show {
         /// Commit revision (default: HEAD)
-        #[arg(value_name = "REV", default_value = "HEAD")]
+        #[arg(value_name = "REV", default_value = "HEAD", add = ArgValueCompleter::new(complete_git_refs))]
         rev: String,
         /// Repository path (default: .)
         #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
@@ -230,7 +232,7 @@ enum Command {
         #[arg(value_name = "PATH", value_hint = ValueHint::DirPath)]
         path: Option<PathBuf>,
         /// Override the base branch to diff against
-        #[arg(long, value_name = "BRANCH")]
+        #[arg(long, value_name = "BRANCH", add = ArgValueCompleter::new(complete_git_refs))]
         base: Option<String>,
         /// Post the review to GitHub on submit with gh
         #[arg(long)]
@@ -290,7 +292,7 @@ enum Command {
     /// Review a Claude Code session's captured changes, or list sessions
     Session {
         /// Session id (or a unique prefix); omit or pass --list to pick from a list
-        #[arg(value_name = "ID", conflicts_with = "list")]
+        #[arg(value_name = "ID", conflicts_with = "list", add = ArgValueCompleter::new(complete_sessions))]
         id: Option<String>,
         /// List captured sessions in an interactive table
         #[arg(short = 'l', long)]
@@ -429,7 +431,52 @@ impl Cli {
     }
 }
 
+fn complete_git_refs(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let prefix = current.to_str().unwrap_or("");
+    let mut refs = Vec::new();
+    if "HEAD".starts_with(prefix) {
+        refs.push(CompletionCandidate::new("HEAD"));
+    }
+    if let Ok(out) = std::process::Command::new("git")
+        .args([
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads",
+            "refs/tags",
+            "refs/remotes",
+        ])
+        .output()
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if line.starts_with(prefix) {
+                refs.push(CompletionCandidate::new(line));
+            }
+        }
+    }
+    refs
+}
+
+fn complete_sessions(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let prefix = current.to_str().unwrap_or("");
+    hook_session::list()
+        .into_iter()
+        .filter(|e| e.id.starts_with(prefix) || e.short_id.starts_with(prefix))
+        .map(|e| CompletionCandidate::new(e.short_id).help(Some(e.summary.into())))
+        .collect()
+}
+
+pub(crate) fn complete_agents(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let prefix = current.to_str().unwrap_or("");
+    agents::all()
+        .iter()
+        .filter(|a| a.name.starts_with(prefix))
+        .map(|a| CompletionCandidate::new(&a.name))
+        .collect()
+}
+
 fn main() -> ExitCode {
+    CompleteEnv::with_factory(Cli::command).complete();
     wslg_env();
     let cli = Cli::parse();
     if let Err(e) = cli.validate() {

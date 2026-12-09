@@ -15,7 +15,7 @@ use std::process::ExitCode;
 #[derive(clap::Args, Debug, Default)]
 pub struct HookArgs {
     /// Agent pack to speak (default: claude; e.g. claude, antigravity, codex)
-    #[arg(long, value_name = "AGENT", conflicts_with = "commit")]
+    #[arg(long, value_name = "AGENT", conflicts_with = "commit", add = clap_complete::engine::ArgValueCompleter::new(crate::complete_agents))]
     pub agent: Option<String>,
     /// Commit the files SESSION changed, once a review of it asked for a commit
     #[arg(long, requires_all = ["session", "message"])]

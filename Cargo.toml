@@ -13,7 +13,7 @@ categories = ["development-tools", "command-line-utilities"]
 # Already built by clap; strips ANSI/OSC escape sequences from paged diffs.
 anstyle-parse = "1.0"
 clap = { version = "4.6", features = ["derive", "env"] }
-clap_complete = "4.6"
+clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 crossterm = { version = "0.29", features = ["use-dev-tty"], optional = true }
 eframe = { optional = true, version = "0.37.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "system_fonts", "clipboard"] }
 fancy-regex = "0.20"

@@ -14,7 +14,7 @@ use std::process::ExitCode;
 #[command(about = "Inspect what an agent pack reads from a hook's input and what it replies")]
 pub struct AgentArgs {
     /// Agent pack to use (default: claude; built-in or from a plugin)
-    #[arg(long, value_name = "AGENT", global = true)]
+    #[arg(long, value_name = "AGENT", global = true, add = clap_complete::engine::ArgValueCompleter::new(crate::complete_agents))]
     pub agent: Option<String>,
     #[command(subcommand)]
     pub cmd: AgentCommand,
