@@ -701,6 +701,22 @@ impl Registry {
         }
         out
     }
+
+    /// Highlight a standalone code snippet (e.g. a Markdown fenced block) given a
+    /// language tag (`rs`, `rust`, `ts`, ...). Returns `None` when `lang_tag` is
+    /// empty or unknown.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub fn highlight_snippet(
+        &self,
+        lang_tag: &str,
+        code: &str,
+        theme: Option<&str>,
+    ) -> Option<Vec<Line>> {
+        let lang = self.resolve(lang_tag.trim())?;
+        let lines: Vec<String> = code.split('\n').map(|l| format!("{l}\n")).collect();
+        let spans = self.highlight_with_theme(&lang, &lines, lines.len(), theme);
+        (!spans.is_empty()).then_some(spans)
+    }
 }
 
 /// Names user grammars get inside giallo, so they never clash with a builtin.

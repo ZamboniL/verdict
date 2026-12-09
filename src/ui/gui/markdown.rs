@@ -5,6 +5,11 @@
 
 use super::theme::{Palette, mono_light, sans_semibold};
 use eframe::egui::{self, Color32, FontId, Stroke, TextFormat, text::LayoutJob};
+use lru::LruCache;
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 /// Size of body text.
 const BODY: f32 = 13.0;
@@ -29,6 +34,7 @@ pub(super) fn show(ui: &mut egui::Ui, text: &str, pal: &Palette) {
             .strip_prefix("```")
             .map(|_| t.len() - t.trim_start_matches('`').len())
         {
+            let lang = t[fence..].split_whitespace().next().unwrap_or("");
             let mut code = Vec::new();
             for l in lines.by_ref() {
                 if l.trim_start().starts_with(&"`".repeat(fence)) {
@@ -36,7 +42,7 @@ pub(super) fn show(ui: &mut egui::Ui, text: &str, pal: &Palette) {
                 }
                 code.push(l);
             }
-            code_block(ui, &code, pal);
+            code_block_lang(ui, &code, lang, pal);
             continue;
         }
         if t.starts_with('|') {
@@ -110,8 +116,14 @@ pub(super) fn show(ui: &mut egui::Ui, text: &str, pal: &Palette) {
     }
 }
 
-/// A recessed monospace block.
+/// A recessed monospace block (plain text).
 pub(super) fn code_block<S: AsRef<str>>(ui: &mut egui::Ui, lines: &[S], pal: &Palette) {
+    code_block_lang(ui, lines, "", pal);
+}
+
+/// A recessed monospace block, syntax-highlighted with giallo when `lang` is a
+/// recognized language tag.
+fn code_block_lang<S: AsRef<str>>(ui: &mut egui::Ui, lines: &[S], lang: &str, pal: &Palette) {
     egui::Frame::new()
         .fill(pal.canvas)
         .stroke(Stroke::new(1.0, pal.border_soft))
@@ -125,16 +137,89 @@ pub(super) fn code_block<S: AsRef<str>>(ui: &mut egui::Ui, lines: &[S], pal: &Pa
                 .map(AsRef::as_ref)
                 .collect::<Vec<_>>()
                 .join("\n");
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(text)
-                        .font(FontId::monospace(11.5))
-                        .color(pal.muted),
-                )
-                .wrap()
-                .selectable(true),
-            );
+            if let Some(job) = highlighted_code_job(lang, &text, pal) {
+                ui.add(egui::Label::new(job).wrap().selectable(true));
+            } else {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(text)
+                            .font(FontId::monospace(11.5))
+                            .color(pal.muted),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            }
         });
+}
+
+thread_local! {
+    static SNIPPET_CACHE: RefCell<LruCache<u64, Option<Arc<LayoutJob>>>> =
+        RefCell::new(LruCache::new(NonZeroUsize::new(128).unwrap()));
+}
+
+fn highlighted_code_job(lang: &str, code: &str, pal: &Palette) -> Option<Arc<LayoutJob>> {
+    let lang = lang.trim();
+    if lang.is_empty() || code.is_empty() {
+        return None;
+    }
+    let mut h = DefaultHasher::new();
+    lang.hash(&mut h);
+    pal.is_light.hash(&mut h);
+    code.hash(&mut h);
+    let key = h.finish();
+
+    SNIPPET_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(hit) = cache.get(&key) {
+            return hit.clone();
+        }
+        let theme = if pal.is_light {
+            Some(crate::settings::DEFAULT_LIGHT_THEME)
+        } else {
+            None
+        };
+        let job = crate::highlight::registry()
+            .highlight_snippet(lang, code, theme)
+            .map(|hl_lines| {
+                let mut job = LayoutJob::default();
+                let font = FontId::monospace(11.5);
+                for (i, line) in hl_lines.iter().enumerate() {
+                    if i > 0 {
+                        job.append(
+                            "\n",
+                            0.0,
+                            TextFormat {
+                                font_id: font.clone(),
+                                color: pal.muted,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    for sp in line {
+                        let [r, g, b] = sp.rgb;
+                        job.append(
+                            &sp.text,
+                            0.0,
+                            TextFormat {
+                                font_id: font.clone(),
+                                color: Color32::from_rgb(r, g, b),
+                                italics: sp.italic,
+                                underline: if sp.underline {
+                                    Stroke::new(1.0, Color32::from_rgb(r, g, b))
+                                } else {
+                                    Stroke::NONE
+                                },
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+                Arc::new(job)
+            });
+        cache.put(key, job.clone());
+        job
+    })
 }
 
 /// The separator under a table's header: `|---|:--:|`.
