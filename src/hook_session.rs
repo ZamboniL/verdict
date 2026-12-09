@@ -411,8 +411,47 @@ pub fn prompt_submit(
     queued
 }
 
+/// Returns true if `abs` lives inside a `.git` metadata directory or a known
+/// agent home-state directory (`~/.gemini`, `~/.claude`, `~/.codex`, `~/.antigravity`).
+fn is_ignored_path(abs: &Path) -> bool {
+    if abs
+        .components()
+        .any(|c| c.as_os_str() == std::ffi::OsStr::new(".git"))
+    {
+        return true;
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .map(|h| normalize_path(&h));
+    if let Some(home) = home {
+        for dir in [".gemini", ".claude", ".codex", ".antigravity"] {
+            if abs.starts_with(home.join(dir)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Resolve the normalized git repository root containing `abs`, or `None` when
+/// `abs` is outside any git repository or inside an ignored path (such as `.git`
+/// or agent memory/state directories).
+pub fn git_root_for(abs: &Path) -> Option<PathBuf> {
+    if is_ignored_path(abs) {
+        return None;
+    }
+    let dir = abs.ancestors().skip(1).find(|d| d.is_dir())?;
+    let root = normalize_path(&git::toplevel(dir)?);
+    if abs.starts_with(&root) {
+        Some(root)
+    } else {
+        None
+    }
+}
+
 /// `PreToolUse` on `Edit|Write|MultiEdit|NotebookEdit`: snapshot the file's pre-edit
-/// bytes before the agent modifies it.
+/// bytes before the agent modifies it, ignoring files outside git repositories.
 pub fn pre_edit(id: &str, cwd: &Path, raw_path: &str) {
     let Some(sdir) = session_dir(id) else {
         return;
@@ -430,8 +469,12 @@ pub fn pre_edit(id: &str, cwd: &Path, raw_path: &str) {
         cwd.join(p)
     };
     let abs = normalize_path(&joined);
-    if let Some(parent) = abs.parent() {
-        state.note_repo(parent);
+    let Some(root) = git_root_for(&abs) else {
+        return;
+    };
+    let root_key = path_key(&root);
+    if !state.repos.contains(&root_key) {
+        state.repos.push(root_key);
     }
     let key = path_key(&abs);
     if !state.files.contains_key(&key) {
@@ -681,6 +724,7 @@ pub fn load_diffs(
         .files
         .keys()
         .filter(|k| !only_turn || state.turn_touched.contains(*k))
+        .filter(|k| git_root_for(Path::new(k)).is_some())
         .cloned()
         .collect();
     if keys.is_empty() {
@@ -728,8 +772,10 @@ pub fn load_diffs(
             diffs.push(fd);
         }
     }
-    state.display_map = display_map;
-    save(&sdir, &state);
+    if display_map != state.display_map {
+        state.display_map = display_map;
+        save(&sdir, &state);
+    }
     let mut diffs = diff::pair_renames(diffs);
     diffs.sort_by(|a, b| a.path.cmp(&b.path));
     Some((review_root, diffs))
@@ -856,10 +902,7 @@ fn compute_display_paths(keys: &[String], cwd: Option<&str>) -> (PathBuf, HashMa
     let mut repos: HashMap<&str, Option<PathBuf>> = HashMap::new();
     let mut distinct_repos: BTreeSet<PathBuf> = BTreeSet::new();
     for k in keys {
-        let r = Path::new(k)
-            .parent()
-            .and_then(git::toplevel)
-            .map(|p| normalize_path(&p));
+        let r = git_root_for(Path::new(k));
         if let Some(ref root) = r {
             distinct_repos.insert(root.clone());
         }
@@ -882,10 +925,12 @@ fn compute_display_paths(keys: &[String], cwd: Option<&str>) -> (PathBuf, HashMa
         return (root, map);
     }
 
-    // Multi-repo or non-git case.
+    // Multi-repo case: prefix every file with `<repo-name>/<rel>` when basenames
+    // are unique so frontend + backend group symmetrically.
     let review_root = cwd
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
+        .or_else(|| distinct_repos.iter().next().cloned())
         .or_else(|| {
             keys.first()
                 .and_then(|k| Path::new(k).parent().map(Path::to_path_buf))
@@ -903,20 +948,53 @@ fn compute_display_paths(keys: &[String], cwd: Option<&str>) -> (PathBuf, HashMa
     let mut map = HashMap::new();
     for k in keys {
         let p = Path::new(k);
-        let display = if let Ok(rel) = p.strip_prefix(&review_root) {
-            slash_path(rel)
-        } else if let Some(Some(repo_root)) = repos.get(k.as_str())
+        let display = if let Some(Some(repo_root)) = repos.get(k.as_str())
             && let Some(name) = repo_root.file_name().and_then(|n| n.to_str())
             && name_counts.get(name) == Some(&1)
             && let Ok(rel) = p.strip_prefix(repo_root)
         {
             format!("{name}/{}", slash_path(rel))
+        } else if let Ok(rel) = p.strip_prefix(&review_root) {
+            slash_path(rel)
         } else {
             slash_path(p)
         };
         map.insert(k.clone(), display);
     }
     (review_root, map)
+}
+
+/// Distinct git repository roots touched by unapproved files in session `id`,
+/// falling back to `state.repos` that still exist on disk.
+pub fn active_repos(id: &str) -> Vec<PathBuf> {
+    let Some(state) = load(id) else {
+        return Vec::new();
+    };
+    let mut set: BTreeSet<PathBuf> = BTreeSet::new();
+    for k in state.files.keys() {
+        if let Some(root) = git_root_for(Path::new(k)) {
+            set.insert(root);
+        }
+    }
+    if set.is_empty() {
+        for r in &state.repos {
+            let p = PathBuf::from(r);
+            if p.is_dir() && git::toplevel(&p).is_some() {
+                set.insert(normalize_path(&p));
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Resolve the git repository root and repo-relative path for a `display` path
+/// shown in session `id`'s review.
+pub fn repo_and_rel_for_display(id: &str, display: &str) -> Option<(PathBuf, String)> {
+    let state = load(id)?;
+    let abs = PathBuf::from(state.display_map.get(display)?);
+    let root = git_root_for(&abs)?;
+    let rel = abs.strip_prefix(&root).ok().map(slash_path)?;
+    Some((root, rel))
 }
 
 fn slash_path(p: &Path) -> String {
@@ -1275,5 +1353,42 @@ mod tests {
         assert!(p.ends_with(Path::new("sub").join("new.txt")));
         assert!(!p.to_string_lossy().starts_with(r"\\?\"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_root_for_ignores_non_git_and_dot_git_paths() {
+        let non_git = testutil::temp_dir("hook-nongit");
+        let outside = normalize_path(&non_git.join("memory.md"));
+        assert_eq!(git_root_for(&outside), None);
+
+        let repo = testutil::temp_dir("hook-git");
+        testutil::git(&repo, &["init", "-q"]);
+        let inside = normalize_path(&repo.join("src/new_file.rs"));
+        assert_eq!(git_root_for(&inside), Some(normalize_path(&repo)));
+
+        let dot_git = normalize_path(&repo.join(".git/config"));
+        assert_eq!(git_root_for(&dot_git), None);
+
+        let _ = std::fs::remove_dir_all(&non_git);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn compute_display_paths_prefixes_both_repos_symmetrically() {
+        let base = testutil::temp_dir("hook-multi");
+        let front = base.join("frontend");
+        let back = base.join("backend");
+        std::fs::create_dir_all(&front).unwrap();
+        std::fs::create_dir_all(&back).unwrap();
+        testutil::git(&front, &["init", "-q"]);
+        testutil::git(&back, &["init", "-q"]);
+
+        let f1 = path_key(&normalize_path(&front.join("src/App.tsx")));
+        let f2 = path_key(&normalize_path(&back.join("src/main.rs")));
+        let (_, map) = compute_display_paths(&[f1.clone(), f2.clone()], Some(&path_key(&front)));
+        assert_eq!(map.get(&f1).map(String::as_str), Some("frontend/src/App.tsx"));
+        assert_eq!(map.get(&f2).map(String::as_str), Some("backend/src/main.rs"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
