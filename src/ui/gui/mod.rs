@@ -419,6 +419,7 @@ fn run_with_inbox(
                 peek: overlays::PeekState::default(),
                 rail: crate::rail::Rail::default(),
                 ruler_scroll_y: None,
+                diff_scroll: DiffScrollMemo::default(),
                 suggest_edit: None,
                 inbox,
                 update,
@@ -457,6 +458,13 @@ pub(super) struct CommitInspectBackup {
     pub(super) commit_subject: String,
 }
 
+/// What the Git tab's context depends on: `(active_session_id, cur_file, repo,
+/// selected_repo)`.
+type GitCtxKey = (Option<String>, Option<String>, PathBuf, Option<PathBuf>);
+
+/// Which repo and file a Git tab snapshot was loaded for.
+type GitSnapshotKey = (PathBuf, Option<String>);
+
 /// State for the read-only GitLens-style Git sidebar tab.
 pub(super) struct GitPanelState {
     pub(super) selected_repo: Option<PathBuf>,
@@ -467,12 +475,12 @@ pub(super) struct GitPanelState {
     pub(super) show_worktrees: bool,
     /// Cached resolution of `(active_session_id, cur_file, repo, selected_repo)` so
     /// the UI thread never spawns `git` or reads `state.json` every frame.
-    ctx_cache_key: Option<(Option<String>, Option<String>, PathBuf, Option<PathBuf>)>,
+    ctx_cache_key: Option<GitCtxKey>,
     ctx_cache_val: (Vec<PathBuf>, Option<PathBuf>, Option<String>),
-    pub(super) loaded_key: Option<(PathBuf, Option<String>)>,
+    pub(super) loaded_key: Option<GitSnapshotKey>,
     pub(super) snapshot: Option<crate::git_history::RepoSnapshot>,
     pub(super) loading: bool,
-    rx: Option<mpsc::Receiver<((PathBuf, Option<String>), crate::git_history::RepoSnapshot)>>,
+    rx: Option<mpsc::Receiver<(GitSnapshotKey, crate::git_history::RepoSnapshot)>>,
     pub(super) inspect_backup: Option<CommitInspectBackup>,
 }
 
@@ -574,6 +582,8 @@ struct App {
     rail: crate::rail::Rail,
     /// One-shot vertical scroll offset requested by clicking/dragging the overview ruler.
     ruler_scroll_y: Option<f32>,
+    /// Where the diff view is scrolled, by file, so a reload keeps the reader's place.
+    diff_scroll: DiffScrollMemo,
     /// Active inline suggested-edit buffer (`E`).
     suggest_edit: Option<SuggestEditState>,
     /// Multi-session inbox controller (`verdict inbox`).
@@ -582,6 +592,20 @@ struct App {
     update: UpdateState,
     /// Read-only Git history sidebar tab state.
     git_panel: GitPanelState,
+}
+
+/// Where the diff view was scrolled, by file. The scroll offset is in pixels, so a
+/// reload that adds or drops files above the reader would otherwise shift what
+/// they were looking at.
+#[derive(Default)]
+struct DiffScrollMemo {
+    /// Last frame's scroll offset.
+    offset: f32,
+    /// Last frame's top of each file section, relative to the content's top.
+    file_tops: Vec<f32>,
+    /// Set by a reload: the file the view was in and how far into it, to scroll
+    /// back to once the new layout is known.
+    anchor: Option<(String, f32)>,
 }
 
 /// Text boxes to focus and scrolling to do on the next frame, asked for by a key or
@@ -763,14 +787,28 @@ impl App {
         if now && let Some(inbox) = self.inbox.as_ref() {
             inbox.refresh_active_turn_meta(&self.repo, &mut self.r);
         }
+        let anchor = self.scroll_anchor();
         let res = crate::ui::reload(&self.repo, &mut self.r, &mut self.drafts, now);
+        if matches!(res, Ok(Some(_))) {
+            self.diff_scroll.anchor = anchor;
+        }
         self.apply_reload(ctx, res);
+    }
+
+    /// The file at the top of the diff view and how far into it the view is.
+    fn scroll_anchor(&self) -> Option<(String, f32)> {
+        let m = &self.diff_scroll;
+        let fi = m.file_tops.iter().rposition(|&top| top <= m.offset)?;
+        Some((
+            self.r.files.get(fi)?.path.clone(),
+            m.offset - m.file_tops[fi],
+        ))
     }
 
     fn apply_reload(
         &mut self,
         ctx: &egui::Context,
-        res: Result<Option<(Vec<crate::ui::HlJob>, String)>, String>,
+        res: Result<Option<crate::ui::Reloaded>, String>,
     ) {
         match res {
             Ok(Some((jobs, msg))) => {
@@ -792,7 +830,7 @@ impl App {
                 self.expanded_gaps.clear();
                 self.suggest_edit = None;
                 self.search.recompute(&self.r.files);
-                self.notice = Some(msg);
+                self.notice = msg;
             }
             Ok(None) => {}
             Err(e) => self.notice = Some(e),
@@ -1065,13 +1103,14 @@ impl App {
         repo: &std::path::Path,
         commit: &crate::git_history::CommitEntry,
     ) {
-        let (source, files) = match crate::git_history::load_commit_diff(repo, &commit.hash, &commit.short_hash) {
-            Ok(v) => v,
-            Err(e) => {
-                self.notice = Some(format!("Could not load commit {}: {e}", commit.short_hash));
-                return;
-            }
-        };
+        let (source, files) =
+            match crate::git_history::load_commit_diff(repo, &commit.hash, &commit.short_hash) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.notice = Some(format!("Could not load commit {}: {e}", commit.short_hash));
+                    return;
+                }
+            };
         if files.is_empty() {
             self.notice = Some(format!("Commit {} has no diff changes.", commit.short_hash));
             return;
@@ -1913,6 +1952,7 @@ mod tests {
             peek: overlays::PeekState::default(),
             rail: crate::rail::Rail::default(),
             ruler_scroll_y: None,
+            diff_scroll: DiffScrollMemo::default(),
             suggest_edit: None,
             inbox: None,
             update: UpdateState::idle(),

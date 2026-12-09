@@ -331,7 +331,10 @@ pub fn commit(session: &str, message: &str) -> ExitCode {
 ///   isn't left staged behind.
 ///
 /// A file the session created and deleted again is in none of those and is left out.
-fn known_paths<'a>(repo: &Path, paths: &'a [String]) -> Result<(Vec<&'a str>, Vec<&'a str>), String> {
+fn known_paths<'a>(
+    repo: &Path,
+    paths: &'a [String],
+) -> Result<(Vec<&'a str>, Vec<&'a str>), String> {
     let mut ls = vec!["ls-files", "-z", "--"];
     ls.extend(paths.iter().map(String::as_str));
     let out = git::run(repo, &ls).map_err(|e| e.to_string())?;

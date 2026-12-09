@@ -99,7 +99,7 @@ impl App {
         let mut spans = Vec::new();
         if let Some(inbox) = &self.inbox {
             spans.push(Span::styled(
-                format!(" INBOX ({}) [I] ", inbox.items.len()),
+                format!(" Inbox ({}) [I] ", inbox.items.len()),
                 Style::new()
                     .fg(Color::Black)
                     .bg(pal::ACCENT)
@@ -618,7 +618,7 @@ impl App {
         let what = self.r.files[l.fi].hunks[l.hi].lines_label(a, b);
         Line::from(vec![
             Span::styled(
-                format!(" LINES {what} "),
+                format!(" Lines {what} "),
                 Style::new().fg(Color::Black).bg(pal::ACCENT),
             ),
             Span::styled(

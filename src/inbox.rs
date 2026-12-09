@@ -565,6 +565,7 @@ impl Inbox {
     /// Refresh Turn-tab metadata (`session`, `prior`, `agent_message`, `turn`) for
     /// the currently active inbox session from the latest `SessionState` and any
     /// waiting `InboxRequest`. Call before reloading so `prepare_fast` re-links `prior`.
+    #[cfg(feature = "gui")]
     pub fn refresh_active_turn_meta(&self, repo: &Path, review: &mut Review) {
         let Some(id) = self.active_id.as_deref() else {
             return;
@@ -696,11 +697,8 @@ fn apply_turn_meta(
     review.agent_message = req
         .and_then(|r| r.agent_message.clone())
         .or_else(|| transcript.and_then(|t| state.agent().last_reply(t, turn_to)));
-    review.turn = transcript.and_then(|t| {
-        state
-            .agent()
-            .turn(t, review_root, state.turn_from, turn_to)
-    });
+    review.turn =
+        transcript.and_then(|t| state.agent().turn(t, review_root, state.turn_from, turn_to));
 }
 
 fn deliver_session_submit(id: &str, submitted: &Submitted, ui_cfg: &UiConfig) -> Option<String> {
@@ -807,7 +805,10 @@ mod tests {
         );
         assert_eq!(
             format_repo_names(
-                &[PathBuf::from("/work/frontend"), PathBuf::from("/work/backend")],
+                &[
+                    PathBuf::from("/work/frontend"),
+                    PathBuf::from("/work/backend")
+                ],
                 fb,
             ),
             "frontend, backend"

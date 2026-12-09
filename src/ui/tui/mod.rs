@@ -505,10 +505,7 @@ impl App {
         self.apply_reload(res)
     }
 
-    fn apply_reload(
-        &mut self,
-        res: Result<Option<(Vec<crate::ui::HlJob>, String)>, String>,
-    ) -> bool {
+    fn apply_reload(&mut self, res: Result<Option<crate::ui::Reloaded>, String>) -> bool {
         match res {
             Ok(Some((jobs, msg))) => {
                 let (tx, rx) = mpsc::channel();
@@ -517,7 +514,9 @@ impl App {
                 self.hl_rx = rx;
                 self.rows_key = None;
                 self.search.recompute(&self.r.files);
-                self.info(msg);
+                if let Some(msg) = msg {
+                    self.info(msg);
+                }
                 true
             }
             Ok(None) => false,

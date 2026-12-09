@@ -140,7 +140,7 @@ impl App {
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("SESSIONS")
+                RichText::new("Sessions")
                     .font(sans_semibold(10.5))
                     .color(pal.faint),
             );
@@ -204,7 +204,7 @@ impl App {
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("GIT")
+                RichText::new("Git")
                     .font(sans_semibold(10.5))
                     .color(pal.faint),
             );
@@ -224,10 +224,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 for repo in &available_repos {
-                    let name = repo
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(".");
+                    let name = repo.file_name().and_then(|n| n.to_str()).unwrap_or(".");
                     let active = target_repo.as_ref() == Some(repo);
                     if toggle_button(ui, name, None, active, true, pal)
                         .on_hover_text(repo.display().to_string())
@@ -246,11 +243,7 @@ impl App {
             } else {
                 "No active git repository."
             };
-            ui.label(
-                RichText::new(msg)
-                    .font(sans_light(12.0))
-                    .color(pal.muted),
-            );
+            ui.label(RichText::new(msg).font(sans_light(12.0)).color(pal.muted));
             return;
         }
 
@@ -309,8 +302,13 @@ impl App {
                     GitCommitsFilter::Branch => &snap.branch_commits,
                     GitCommitsFilter::Recent => &snap.recent_commits,
                 };
-                if git_section_header(ui, "COMMITS", commits.len(), &mut self.git_panel.show_commits, pal)
-                    && self.git_panel.show_commits
+                if git_section_header(
+                    ui,
+                    "Commits",
+                    commits.len(),
+                    &mut self.git_panel.show_commits,
+                    pal,
+                ) && self.git_panel.show_commits
                 {
                     if snap.base_ref.is_some() {
                         ui.horizontal(|ui| {
@@ -369,9 +367,9 @@ impl App {
                 let file_title = match snap.file_path.as_deref() {
                     Some(p) => {
                         let base = p.rsplit('/').next().unwrap_or(p);
-                        format!("FILE HISTORY · {base}")
+                        format!("File history · {base}")
                     }
-                    None => "FILE HISTORY".to_owned(),
+                    None => "File history".to_owned(),
                 };
                 if git_section_header(
                     ui,
@@ -406,7 +404,7 @@ impl App {
                 // ── Branches ──
                 if git_section_header(
                     ui,
-                    "BRANCHES",
+                    "Branches",
                     snap.branches.len(),
                     &mut self.git_panel.show_branches,
                     pal,
@@ -451,7 +449,7 @@ impl App {
                 if snap.worktrees.len() > 1
                     && git_section_header(
                         ui,
-                        "WORKTREES",
+                        "Worktrees",
                         snap.worktrees.len(),
                         &mut self.git_panel.show_worktrees,
                         pal,
@@ -459,11 +457,7 @@ impl App {
                     && self.git_panel.show_worktrees
                 {
                     for wt in &snap.worktrees {
-                        let folder = wt
-                            .path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(".");
+                        let folder = wt.path.file_name().and_then(|n| n.to_str()).unwrap_or(".");
                         let label = match &wt.branch {
                             Some(br) => format!("{folder} ({br})"),
                             None => format!("{folder} ({})", wt.head_short),
@@ -485,11 +479,11 @@ impl App {
                                 (ui.available_width() - 10.0).max(40.0),
                                 text_width(ui.painter(), font.clone()),
                             );
-                            ui.label(
-                                RichText::new(fit)
-                                    .font(font)
-                                    .color(if wt.is_current { pal.text } else { pal.muted }),
-                            )
+                            ui.label(RichText::new(fit).font(font).color(if wt.is_current {
+                                pal.text
+                            } else {
+                                pal.muted
+                            }))
                             .on_hover_text(wt.path.display().to_string());
                         });
                     }
@@ -1454,7 +1448,7 @@ impl App {
                 if !self.r.notes.tour.is_empty() {
                     rail_section_header(
                         ui,
-                        "GUIDED TOUR",
+                        "Guided tour",
                         &format!("{}", self.r.notes.tour.len()),
                         pal.blue,
                         pal,
@@ -1528,7 +1522,7 @@ impl App {
                     ui.add_space(6.0);
                     rail_section_header(
                         ui,
-                        "FILES",
+                        "Files",
                         &format!("{}", self.r.files.len()),
                         pal.faint,
                         pal,

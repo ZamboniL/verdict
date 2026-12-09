@@ -9,6 +9,7 @@ mod diff;
 mod draft;
 mod followup;
 mod git;
+#[cfg(feature = "gui")]
 mod git_history;
 mod github;
 mod highlight;

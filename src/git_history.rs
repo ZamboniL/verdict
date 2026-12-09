@@ -71,14 +71,16 @@ pub fn load_snapshot(repo_root: &Path, active_file_rel: Option<&str>) -> RepoSna
 
     let branch = git_trimmed(repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])
         .unwrap_or_else(|| "HEAD".into());
-    let head_short =
-        git_trimmed(repo_root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
+    let head_short = git_trimmed(repo_root, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
     let base_ref = detect_base_ref(repo_root, &branch);
 
     let branch_commits = match base_ref.as_deref() {
         Some(base) => {
             let range = format!("{base}..HEAD");
-            git_log(repo_root, &["log", &format!("--format={LOG_FORMAT}"), "-n", "50", &range])
+            git_log(
+                repo_root,
+                &["log", &format!("--format={LOG_FORMAT}"), "-n", "50", &range],
+            )
         }
         None => Vec::new(),
     };
@@ -130,8 +132,11 @@ pub fn load_commit_diff(
     short_hash: &str,
 ) -> Result<(git::Source, Vec<FileDiff>), String> {
     let parent_spec = format!("{hash}^");
-    let old = git_trimmed(repo_root, &["rev-parse", "--verify", "--quiet", &parent_spec])
-        .unwrap_or_else(|| EMPTY_TREE_OID.to_owned());
+    let old = git_trimmed(
+        repo_root,
+        &["rev-parse", "--verify", "--quiet", &parent_spec],
+    )
+    .unwrap_or_else(|| EMPTY_TREE_OID.to_owned());
     let new = git_trimmed(repo_root, &["rev-parse", "--verify", "--quiet", hash])
         .unwrap_or_else(|| hash.to_owned());
     let source = git::Source::Range {

@@ -304,8 +304,8 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let badge = match &active {
-                        Some(s) => format!("GUIDED TOUR · {}/{total}", s.number),
-                        None => format!("GUIDED TOUR · {total} steps"),
+                        Some(s) => format!("Guided tour · {}/{total}", s.number),
+                        None => format!("Guided tour · {total} steps"),
                     };
                     ui.label(
                         RichText::new(badge)
@@ -502,6 +502,7 @@ impl App {
             let hidden_file_notes = &self.hidden_file_notes;
             let expanded_gaps = &self.expanded_gaps;
             let suggest_edit = &mut self.suggest_edit;
+            let mut file_tops = Vec::with_capacity(files.len());
 
             ui.add_space(28.0);
             ui.horizontal(|ui| {
@@ -515,6 +516,7 @@ impl App {
                             if fi > 0 {
                                 ui.add_space(42.0);
                             }
+                            file_tops.push(ui.cursor().top() - content_top);
                             let sec = FileSection {
                                 fi,
                                 collapsed: collapsed.contains(&fi),
@@ -542,11 +544,25 @@ impl App {
                     },
                 );
             });
-            (content_top, ruler_marks)
+            (content_top, ruler_marks, file_tops)
         });
 
+        let (content_top, ruler_marks, file_tops) = scroll_out.inner;
+        let offset = scroll_out.state.clamped_offset().y;
+        // After a reload, scroll back to the file the reader was in, since files
+        // added or dropped above it moved it.
+        if let Some((path, into)) = self.diff_scroll.anchor.take()
+            && let Some(fi) = self.r.files.iter().position(|f| f.path == path)
+            && let Some(&top) = file_tops.get(fi)
+            && (top + into - offset).abs() > 0.5
+        {
+            self.ruler_scroll_y = Some(top + into);
+            ui.ctx().request_repaint();
+        }
+        self.diff_scroll.offset = offset;
+        self.diff_scroll.file_tops = file_tops;
+
         if show_ruler {
-            let (content_top, ruler_marks) = scroll_out.inner;
             let ruler_rect = Rect::from_min_max(
                 pos2(scroll_rect.right(), scroll_out.inner_rect.top()),
                 pos2(full_area.right(), scroll_out.inner_rect.bottom()),

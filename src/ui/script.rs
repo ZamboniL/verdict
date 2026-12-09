@@ -517,7 +517,7 @@ fn reload(
     r: &mut Review,
     drafts: &mut Drafts,
     now: bool,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Option<String>>, String> {
     Ok(crate::ui::reload(repo, r, drafts, now)?.map(|(_, msg)| msg))
 }
 

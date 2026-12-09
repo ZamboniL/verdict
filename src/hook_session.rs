@@ -398,7 +398,6 @@ pub fn prompt_submit(
         state.open = true;
         state.gate_bounces = 0;
         state.turn_from = transcript.and_then(|t| std::fs::metadata(t).ok().map(|m| m.len()));
-        state.turn_to = None;
         state.turn_touched.clear();
         state.bash_pre.clear();
         gc_blobs(&sdir, &state);
@@ -990,6 +989,7 @@ pub fn active_repos(id: &str) -> Vec<PathBuf> {
 
 /// Resolve the git repository root and repo-relative path for a `display` path
 /// shown in session `id`'s review.
+#[cfg(feature = "gui")]
 pub fn repo_and_rel_for_display(id: &str, display: &str) -> Option<(PathBuf, String)> {
     let state = load(id)?;
     let abs = PathBuf::from(state.display_map.get(display)?);
@@ -1387,8 +1387,14 @@ mod tests {
         let f1 = path_key(&normalize_path(&front.join("src/App.tsx")));
         let f2 = path_key(&normalize_path(&back.join("src/main.rs")));
         let (_, map) = compute_display_paths(&[f1.clone(), f2.clone()], Some(&path_key(&front)));
-        assert_eq!(map.get(&f1).map(String::as_str), Some("frontend/src/App.tsx"));
-        assert_eq!(map.get(&f2).map(String::as_str), Some("backend/src/main.rs"));
+        assert_eq!(
+            map.get(&f1).map(String::as_str),
+            Some("frontend/src/App.tsx")
+        );
+        assert_eq!(
+            map.get(&f2).map(String::as_str),
+            Some("backend/src/main.rs")
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
