@@ -210,7 +210,7 @@ fn load_branches(repo: &Path) -> Vec<BranchEntry> {
         &[
             "branch",
             "--sort=-committerdate",
-            "--format=%(HEAD)%x1f%(refname:short)%x1f%(upstream:short)%x1f%(upstream:trackshort)",
+            "--format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(upstream:trackshort)",
         ],
     ) else {
         return Vec::new();
@@ -218,14 +218,14 @@ fn load_branches(repo: &Path) -> Vec<BranchEntry> {
     parse_branches(&String::from_utf8_lossy(&out))
 }
 
-/// Parse `git branch --format=%(HEAD)%x1f%(refname:short)%x1f%(upstream:short)%x1f%(upstream:trackshort)`.
+/// Parse `git branch --format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(upstream:trackshort)`.
 pub fn parse_branches(text: &str) -> Vec<BranchEntry> {
     let mut out = Vec::new();
     for line in text.lines().take(30) {
         if line.is_empty() {
             continue;
         }
-        let mut parts = line.splitn(4, '\x1f');
+        let mut parts = line.splitn(4, '\t');
         let head = parts.next().unwrap_or("");
         let Some(name) = parts.next().filter(|s| !s.is_empty()) else {
             continue;
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn parse_branches_extracts_current_and_upstream() {
-        let raw = "*\x1fmain\x1forigin/main\x1f>\n \x1ffeat/inbox\x1f\x1f\n";
+        let raw = "*\tmain\torigin/main\t>\n \tfeat/inbox\t\t\n";
         let branches = parse_branches(raw);
         assert_eq!(branches.len(), 2);
         assert!(branches[0].current);

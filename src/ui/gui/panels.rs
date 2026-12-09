@@ -241,8 +241,13 @@ impl App {
         }
 
         if target_repo.is_none() {
+            let msg = if self.inbox.is_some() {
+                "No active session."
+            } else {
+                "No active git repository."
+            };
             ui.label(
-                RichText::new("No active git repository.")
+                RichText::new(msg)
                     .font(sans_light(12.0))
                     .color(pal.muted),
             );
@@ -572,7 +577,24 @@ impl App {
                                 .color(pal.text),
                         );
                         ui.label(RichText::new("/").font(sans_light(14.0)).color(pal.border));
-                        let name = self.repo.file_name().unwrap_or_default().to_string_lossy();
+                        let (name, hover_full) = if let Some(inbox) = &self.inbox {
+                            match inbox.active_item() {
+                                Some(item) => (
+                                    item.repo_name.clone(),
+                                    item.repo_root.display().to_string(),
+                                ),
+                                None => ("Inbox".to_owned(), String::new()),
+                            }
+                        } else {
+                            (
+                                self.repo
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                                self.repo.display().to_string(),
+                            )
+                        };
                         let font = sans_medium(13.5);
                         // Leave the source pill at least a little room after the name.
                         let pill_min = if self.r.source.read_only() { 80.0 } else { 0.0 };
@@ -580,8 +602,8 @@ impl App {
                         let fit = fit_end(&name, room, text_width(ui.painter(), font.clone()));
                         let cut = fit != name;
                         let resp = ui.label(RichText::new(fit).font(font).color(pal.muted));
-                        if cut {
-                            resp.on_hover_text(self.repo.display().to_string());
+                        if cut && !hover_full.is_empty() {
+                            resp.on_hover_text(hover_full);
                         }
 
                         if self.r.source.read_only() {
@@ -2619,15 +2641,19 @@ fn git_commit_row(
     let resp = egui::Frame::new()
         .fill(bg)
         .corner_radius(6.0)
-        .stroke(Stroke::new(if active { 1.0 } else { 0.0 }, border))
+        .stroke(Stroke::new(1.0, border))
         .inner_margin(egui::Margin::symmetric(7, 5))
         .show(ui, |ui| {
-            ui.set_width((w - 14.0).max(60.0));
+            // Subtract inner margin (14) + stroke (2) so the frame never exceeds `w`
+            // and never causes the resizable sidebar panel to creep wider.
+            let inner_w = (w - 16.0).max(60.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.spacing_mut().item_spacing.y = 2.0;
             let subj_font = sans_medium(11.5);
             let fit = fit_end(
                 &c.subject,
-                ui.available_width(),
+                inner_w,
                 text_width(ui.painter(), subj_font.clone()),
             );
             ui.label(RichText::new(fit).font(subj_font).color(pal.text));
@@ -2642,7 +2668,7 @@ fn git_commit_row(
                 let meta_font = sans_light(10.0);
                 let meta_fit = fit_end(
                     &meta,
-                    ui.available_width(),
+                    (inner_w - 62.0).max(24.0),
                     text_width(ui.painter(), meta_font.clone()),
                 );
                 ui.label(RichText::new(meta_fit).font(meta_font).color(pal.faint));

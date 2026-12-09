@@ -973,33 +973,35 @@ impl App {
             return self.git_panel.ctx_cache_val.clone();
         }
 
-        let val = if let Some(inbox) = &self.inbox
-            && let Some(item) = inbox.active_item()
-        {
-            let repos = if item.repos.is_empty() {
-                crate::git::toplevel(&item.repo_root)
-                    .map(|p| vec![crate::hook_session::normalize_path(&p)])
-                    .unwrap_or_default()
+        let val = if let Some(inbox) = &self.inbox {
+            if let Some(item) = inbox.active_item() {
+                let repos = if item.repos.is_empty() {
+                    crate::git::toplevel(&item.repo_root)
+                        .map(|p| vec![crate::hook_session::normalize_path(&p)])
+                        .unwrap_or_default()
+                } else {
+                    item.repos.clone()
+                };
+                let file_ctx = cur_path
+                    .as_deref()
+                    .and_then(|p| crate::hook_session::repo_and_rel_for_display(&item.id, p));
+                let explicit = self
+                    .git_panel
+                    .selected_repo
+                    .as_ref()
+                    .filter(|r| repos.contains(*r))
+                    .cloned();
+                let target = explicit
+                    .or_else(|| file_ctx.as_ref().map(|(r, _)| r.clone()))
+                    .or_else(|| repos.first().cloned());
+                let file_rel = match (&target, &file_ctx) {
+                    (Some(t), Some((fr, rel))) if fr == t => Some(rel.clone()),
+                    _ => None,
+                };
+                (repos, target, file_rel)
             } else {
-                item.repos.clone()
-            };
-            let file_ctx = cur_path
-                .as_deref()
-                .and_then(|p| crate::hook_session::repo_and_rel_for_display(&item.id, p));
-            let explicit = self
-                .git_panel
-                .selected_repo
-                .as_ref()
-                .filter(|r| repos.contains(*r))
-                .cloned();
-            let target = explicit
-                .or_else(|| file_ctx.as_ref().map(|(r, _)| r.clone()))
-                .or_else(|| repos.first().cloned());
-            let file_rel = match (&target, &file_ctx) {
-                (Some(t), Some((fr, rel))) if fr == t => Some(rel.clone()),
-                _ => None,
-            };
-            (repos, target, file_rel)
+                (Vec::new(), None, None)
+            }
         } else if let Some(root) =
             crate::git::toplevel(&self.repo).map(|p| crate::hook_session::normalize_path(&p))
         {
