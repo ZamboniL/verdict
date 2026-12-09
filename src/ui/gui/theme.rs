@@ -315,6 +315,7 @@ static SANS_SEMIBOLD: LazyLock<FontFamily> =
     LazyLock::new(|| FontFamily::Name("sans_semibold".into()));
 static MONO_LIGHT: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("mono_light".into()));
 static MONO_MEDIUM: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("mono_medium".into()));
+static ICONS: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name("icons".into()));
 
 /// Font family name for the editorial serif wordmark (`Verdict`).
 pub(super) fn serif_family() -> FontFamily {
@@ -344,6 +345,11 @@ pub(super) fn mono_light(size: f32) -> FontId {
 /// Geist Mono Medium (500) for file heading basenames, hunk counters, stats, and shortcuts.
 pub(super) fn mono_medium(size: f32) -> FontId {
     FontId::new(size, MONO_MEDIUM.clone())
+}
+
+/// Bundled Lucide icon font at `size` points.
+pub(super) fn icon(size: f32) -> FontId {
+    FontId::new(size, ICONS.clone())
 }
 
 /// Register the bundled Geist + Geist Mono weights as the default UI and code
@@ -382,6 +388,7 @@ pub(super) fn setup_fonts(ctx: &egui::Context) {
             "geist_mono_medium",
             include_bytes!("fonts/GeistMono-Medium.ttf").as_slice(),
         ),
+        ("lucide", include_bytes!("fonts/lucide.ttf").as_slice()),
     ] {
         defs.font_data
             .insert(name.into(), FontData::from_static(bytes).into());
@@ -453,6 +460,8 @@ pub(super) fn setup_fonts(ctx: &egui::Context) {
         FontFamily::Name("mono_medium".into()),
         with_fallback("geist_mono_medium", "geist_mono_regular", &mono_fallback),
     );
+    defs.families
+        .insert(FontFamily::Name("icons".into()), vec!["lucide".into()]);
 
     let candidates = [
         // Linux / WSL common serif fonts (italic preferred for the editorial wordmark)
