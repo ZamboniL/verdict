@@ -4,7 +4,7 @@
 
 use super::{BINARY, FileDiff, Hunk, MODE_CHANGED, compute_hunks, is_binary, split_lines};
 use crate::git::{self, Index, Mode, Rev, Status};
-use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
+use similar::{Algorithm, capture_diff_slices_deadline, diff_ratio};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -271,12 +271,8 @@ fn similarity(del: &FileDiff, add: &FileDiff) -> f32 {
         return 0.0;
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-    let same: usize = capture_diff_slices_deadline(Algorithm::Myers, a, b, Some(deadline))
-        .iter()
-        .filter(|o| o.tag() == DiffTag::Equal)
-        .map(|o| o.old_range().len())
-        .sum();
-    2.0 * same as f32 / total
+    let ops = capture_diff_slices_deadline(Algorithm::Myers, a, b, Some(deadline));
+    diff_ratio(&ops, a.len(), b.len())
 }
 
 /// The two versions of a file, to diff.
