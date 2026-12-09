@@ -1323,14 +1323,27 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         if let Some(inbox) = self.inbox.as_mut() {
+            let prev_active = inbox
+                .active_item()
+                .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
             let changed = inbox.poll();
+            let next_active = inbox
+                .active_item()
+                .map(|i| (i.pending_hunks, i.high_flags, i.waiting_hook, i.updated_at));
             let auto_load = if inbox.active_id.is_none() {
                 inbox.first_id()
             } else {
                 None
             };
+            let active_changed = prev_active.is_some() && next_active != prev_active;
+            let became_waiting = next_active.is_some_and(|(_, _, w, _)| w);
             if let Some(next_id) = auto_load {
                 self.switch_inbox_session(&ctx, &next_id);
+            } else if active_changed {
+                if became_waiting {
+                    self.mode = Mode::Hook;
+                }
+                self.reload(&ctx, true);
             } else if changed {
                 ctx.request_repaint();
             }

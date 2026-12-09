@@ -6,7 +6,6 @@
 use crate::agents::{self, Agent, Event, HookInput, Tool};
 use crate::ui::{self, Choice};
 use crate::{config, git, hook_session, review};
-use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -219,10 +218,6 @@ impl Hook {
             println!("{}", self.agent.block_reply(&msg));
             return;
         }
-        let shown: HashSet<String> = files
-            .iter()
-            .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
-            .collect();
         let cfg = ui::ui_config();
         let route_to_inbox = (cfg.inbox || std::env::var_os("VERDICT_INBOX").is_some())
             && crate::inbox::is_running();
@@ -270,11 +265,7 @@ impl Hook {
         review.prior = state.asked;
         review.cfg = review_cfg;
         // Ctrl+R reads this session's files again, e.g. after you fixed one by hand.
-        review.watch = Some(crate::watch::Watch::lazy(
-            &review_root,
-            Some(shown),
-            Vec::new(),
-        ));
+        review.watch = Some(crate::watch::Watch::lazy(&review_root, None, Vec::new()));
         review.prepare_fast(&review_root);
         let outcome = ui::run(review_root, review, ui::Mode::Hook, choice, &cfg);
         let continues = matches!(

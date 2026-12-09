@@ -389,6 +389,12 @@ impl Inbox {
         self.items.first().map(|i| i.id.clone())
     }
 
+    /// The [`InboxItem`] for the currently active session, if still pending.
+    pub fn active_item(&self) -> Option<&InboxItem> {
+        let id = self.active_id.as_deref()?;
+        self.items.iter().find(|i| i.id == id)
+    }
+
     /// Build a [`Review`] for session `id`, ready to display in GUI or TUI.
     pub fn load_session(
         &mut self,
@@ -402,10 +408,6 @@ impl Inbox {
         let (review_root, files) = hook_session::load_diffs(id, waiting, None)
             .filter(|(_, f)| !f.is_empty())
             .ok_or_else(|| format!("session {id} has no pending changes left"))?;
-        let shown: HashSet<String> = files
-            .iter()
-            .flat_map(|f| std::iter::once(f.path.clone()).chain(f.old_path.clone()))
-            .collect();
         let review_cfg = config::load_for(&review_root);
         let source = git::Source::Session { id: id.to_owned() };
         let mut review = Review::new(files, ui_cfg.split, source);
@@ -428,11 +430,9 @@ impl Inbox {
                 .agent()
                 .turn(t, &review_root, state.turn_from, turn_to)
         });
-        review.watch = Some(crate::watch::Watch::lazy(
-            &review_root,
-            Some(shown),
-            Vec::new(),
-        ));
+        // `Source::Session` already scopes reloads to this session's files via
+        // `hook_session::load_diffs`; don't freeze `Watch::only` to the initial set.
+        review.watch = Some(crate::watch::Watch::lazy(&review_root, None, Vec::new()));
         review.prepare_fast(&review_root);
         self.active_id = Some(id.to_owned());
         let mode = if waiting { Mode::Hook } else { Mode::Session };
@@ -614,5 +614,33 @@ mod tests {
         assert!(t.contains("claude"), "{t}");
         assert!(t.contains("Fix token bucket"), "{t}");
         assert!(t.contains('●'), "{t}");
+    }
+
+    #[test]
+    fn active_item_tracks_currently_selected_session() {
+        let mut inbox = Inbox {
+            lease: None,
+            items: vec![InboxItem {
+                id: "sess-a".into(),
+                short_id: "sess-a".into(),
+                repo_name: "verdict".into(),
+                repo_root: PathBuf::from("/tmp/verdict"),
+                agent: "claude".into(),
+                summary: "Work".into(),
+                files: 1,
+                pending_hunks: 2,
+                high_flags: 0,
+                waiting_hook: false,
+                updated_at: 100,
+            }],
+            active_id: Some("sess-a".into()),
+            cache: HashMap::new(),
+            last_poll: Instant::now(),
+        };
+        assert_eq!(inbox.active_item().map(|i| i.pending_hunks), Some(2));
+        inbox.items[0].pending_hunks = 10;
+        assert_eq!(inbox.active_item().map(|i| i.pending_hunks), Some(10));
+        inbox.active_id = None;
+        assert!(inbox.active_item().is_none());
     }
 }
