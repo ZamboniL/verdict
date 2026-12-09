@@ -48,9 +48,14 @@ written for Hunk work in verdict without changes.
 | `annotations[].rationale` | no | extra reasoning shown under the headline |
 | `annotations[].author` | no | author label (defaults to `Agent`) |
 | `annotations[].confidence` | no | `low`, `medium`, or `high` |
+| `annotations[].session` | no | the agent session that wrote it (verdict extension); only that session's review shows it |
+| `tour[]` | no | guided tour steps: `title`, `path`, and optional `description`, `newRange`, `hunk` and `session` |
+| `sessionSummaries` | no | overall summary per session id (verdict extension), shown instead of `summary` in that session's review |
 
 Notes with a line range attach to the hunk containing those lines (or the
-nearest hunk); notes without a range or hunk attach to the file. Extra fields
+nearest hunk); notes without a range or hunk attach to the file. `verdict note`
+fills in `session` (and files a `summary` under `sessionSummaries`) when it runs
+inside an agent session; notes without one show in every review. Extra fields
 (like Hunk's `id`, `tags`, or `createdAt`) are ignored, and a bare JSON array
 of `files` entries is also accepted.
 

@@ -494,6 +494,14 @@ impl Source {
         matches!(self, Source::Worktree | Source::Session { .. })
     }
 
+    /// The agent session this review is of, if any.
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Source::Session { id } => Some(id),
+            _ => None,
+        }
+    }
+
     /// Short description for headers and the feedback message.
     pub fn describe(&self) -> String {
         match self {

@@ -77,10 +77,27 @@ answer on those lines with `verdict note`. On the next review, your question
 as a thread above the hunk. Notes left on rejected or commented hunks appear as
 replies the same way.
 
+## Notes from parallel sessions
+
+Every session working in a repository writes to the same notes file, so each
+note, tour step and `--summary` is filed under the session that wrote it. Inside
+Claude Code that's the session in `CLAUDE_CODE_SESSION_ID`, inside Codex the one
+in `CODEX_THREAD_ID`, and anywhere else the one in
+[`VERDICT_SESSION`](environment.md#verdict_session) if it's set. The review of a
+session shows only its own notes and tour, plus notes written outside any
+session; working-tree reviews show everyone's.
+
+## Notes on files not in the review
+
+A note about a file that isn't in the review, often one you already approved,
+has no hunk to sit on. The [Turn overview](turn.md) lists these under **Notes on
+files not in this review**, with the file and the reasoning.
+
 ## Listing and clearing notes
 
-Submitting a working-tree review clears notes for the files it covered. You can
-also inspect or clear notes by hand:
+Submitting a review clears the notes it showed: those on the files it covered,
+and those listed as being on files not in the review. A session's review leaves
+other sessions' notes alone. You can also inspect or clear notes by hand:
 
 ```sh
 verdict notes                 # list pending notes

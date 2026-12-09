@@ -116,7 +116,7 @@ verdict agent --agent antigravity transcript /path/to/transcript_full.jsonl --re
 version = 1
 name = "claude"
 display = "Claude Code"
-author = { env = "CLAUDECODE", name = "Claude" }
+author = { env = "CLAUDECODE", name = "Claude", session = "CLAUDE_CODE_SESSION_ID" }
 transcript = "claude-jsonl"
 
 [input]
@@ -177,8 +177,10 @@ Unknown keys or syntax errors cause the plugin to be skipped; run
   Required.
 
 `author`
-: Optional `{ env = "...", name = "..." }`. When `env` is set in the
-  environment, `verdict note` defaults its author label to `name`.
+: Optional `{ env = "...", name = "...", session = "..." }`. When `env` is set
+  in the environment, `verdict note` defaults its author label to `name`, and
+  files the note under the session id in the `session` variable (if given), so
+  only that session's review shows it.
 
 `transcript`
 : How to parse session transcripts for the [Turn overview](turn.md). Accepts

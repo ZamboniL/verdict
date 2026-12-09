@@ -5,9 +5,13 @@
 //! The agent writes them with `verdict note` while it works, into
 //! `.git/verdict/notes.json`. An open review picks them up within a second, and
 //! shows each one over the hunk it's about, next to verdict's own risk flags, so
-//! you see the agent's claim and verdict's check side by side. Submitting a review
-//! of the working tree clears the notes about the files it covered: they were about
-//! that version of the change.
+//! you see the agent's claim and verdict's check side by side. Notes about files
+//! that aren't in the review are listed in the Turn panel. Submitting a review
+//! clears the notes it showed: they were about that version of the change.
+//!
+//! Each note, tour step and summary written inside an agent session carries that
+//! session's id, and a session's review shows only its own (plus notes written
+//! outside any session), so parallel sessions in one repo stay apart.
 //!
 //! The file format is Hunk's agent-context sidecar (`version`, `summary`, `files[]`
 //! with `path`, `summary` and `annotations[]` of `newRange`/`oldRange`, `summary`,
@@ -20,6 +24,7 @@
 use crate::diff::FileDiff;
 use crate::store;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -40,6 +45,9 @@ pub struct TourStep {
     /// Optional 1-based hunk number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hunk: Option<usize>,
+    /// The agent session that wrote it; empty when it wasn't written in one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
 }
 
 /// The notes file: Hunk's agent-context format.
@@ -55,6 +63,13 @@ pub struct NoteFile {
     /// Ordered walkthrough steps across files and hunks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tour: Vec<TourStep>,
+    /// What the change is about, per agent session that wrote a summary.
+    #[serde(
+        default,
+        rename = "sessionSummaries",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub session_summaries: BTreeMap<String, String>,
 }
 
 fn one() -> u32 {
@@ -68,6 +83,7 @@ impl Default for NoteFile {
             summary: String::new(),
             files: Vec::new(),
             tour: Vec::new(),
+            session_summaries: BTreeMap::new(),
         }
     }
 }
@@ -107,6 +123,9 @@ pub struct Note {
     /// `low`, `medium` or `high`: how sure the agent is of the change.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub confidence: String,
+    /// The agent session that wrote it; empty when it wasn't written in one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub session: String,
 }
 
 impl Note {
@@ -182,6 +201,7 @@ pub fn parse(text: &str) -> Result<NoteFile, String> {
                 rationale: c.rationale,
                 author: c.author,
                 confidence: String::new(),
+                session: String::new(),
             };
             nf.add(&c.file_path, note);
         }
@@ -276,11 +296,67 @@ impl NoteFile {
         self.tour.len()
     }
 
+    /// Set what the change is about: for `session` when the note comes from an
+    /// agent session, for the whole repo otherwise.
+    pub fn set_summary(&mut self, session: &str, text: &str) {
+        let text = text.trim().to_owned();
+        if session.is_empty() {
+            self.summary = text;
+        } else {
+            self.session_summaries.insert(session.to_owned(), text);
+        }
+    }
+
+    /// Mark every note, tour step and summary of `self` that has no session as
+    /// written by `session`. Nothing changes when `session` is empty.
+    pub fn tag_session(&mut self, session: &str) {
+        if session.is_empty() {
+            return;
+        }
+        for n in self.files.iter_mut().flat_map(|f| &mut f.annotations) {
+            if n.session.is_empty() {
+                n.session = session.to_owned();
+            }
+        }
+        for s in &mut self.tour {
+            if s.session.is_empty() {
+                s.session = session.to_owned();
+            }
+        }
+        if !self.summary.trim().is_empty() {
+            let summary = std::mem::take(&mut self.summary);
+            self.set_summary(session, &summary);
+        }
+    }
+
+    /// What a review of session `id` shows: its own notes, tour steps and summary,
+    /// plus those written outside any session. Notes from other sessions working
+    /// in the same repo are left out. With no session, everything is kept.
+    pub fn for_session(&self, id: Option<&str>) -> NoteFile {
+        let Some(id) = id else {
+            return self.clone();
+        };
+        let mine = |s: &str| s.is_empty() || s == id;
+        let mut out = self.clone();
+        for f in &mut out.files {
+            f.annotations.retain(|n| mine(&n.session));
+        }
+        out.files
+            .retain(|f| !f.annotations.is_empty() || !f.summary.is_empty());
+        out.tour.retain(|s| mine(&s.session));
+        if let Some(s) = out.session_summaries.get(id) {
+            out.summary.clone_from(s);
+        }
+        out.session_summaries.clear();
+        out
+    }
+
     /// Take in every note of `other`.
     pub fn merge(&mut self, other: NoteFile) {
         if !other.summary.trim().is_empty() {
             self.summary = other.summary;
         }
+        self.session_summaries.extend(other.session_summaries);
         for f in other.files {
             if !f.summary.is_empty() {
                 self.set_file_summary(&f.path, &f.summary);
@@ -296,8 +372,42 @@ impl NoteFile {
 
     /// Drop the notes about `paths`, and the summary once no file is left.
     pub fn forget(&mut self, paths: &[&str]) {
-        self.files.retain(|f| !paths.contains(&f.path.as_str()));
-        self.tour.retain(|s| !paths.contains(&s.path.as_str()));
+        self.forget_for(paths, None);
+    }
+
+    /// Drop the notes about `paths` that a review of session `id` showed (see
+    /// [`NoteFile::for_session`]): other sessions' notes on the same files stay.
+    /// A summary goes once nothing it was about is left.
+    pub fn forget_for(&mut self, paths: &[&str], id: Option<&str>) {
+        let gone = |path: &str, session: &str| {
+            paths.contains(&path) && id.is_none_or(|id| session.is_empty() || session == id)
+        };
+        for f in &mut self.files {
+            let path = f.path.as_str();
+            f.annotations.retain(|n| !gone(path, &n.session));
+            if paths.contains(&path) {
+                f.summary.clear();
+            }
+        }
+        self.files
+            .retain(|f| !f.annotations.is_empty() || !f.summary.is_empty());
+        self.tour.retain(|s| !gone(&s.path, &s.session));
+        let left = |session: &str| {
+            self.files
+                .iter()
+                .flat_map(|f| &f.annotations)
+                .any(|n| n.session == session)
+                || self.tour.iter().any(|s| s.session == session)
+        };
+        let stale: Vec<String> = self
+            .session_summaries
+            .keys()
+            .filter(|s| !left(s))
+            .cloned()
+            .collect();
+        for s in stale {
+            self.session_summaries.remove(&s);
+        }
         if self.files.is_empty() && self.tour.is_empty() {
             self.summary.clear();
         }
@@ -305,7 +415,10 @@ impl NoteFile {
 
     /// Whether the file holds no summary, tour steps, or notes.
     pub fn is_empty(&self) -> bool {
-        self.summary.trim().is_empty() && self.files.is_empty() && self.tour.is_empty()
+        self.summary.trim().is_empty()
+            && self.session_summaries.is_empty()
+            && self.files.is_empty()
+            && self.tour.is_empty()
     }
 
     /// How many notes, file summaries, and tour steps.
@@ -407,8 +520,10 @@ pub struct Placed {
     pub file_summary: Vec<String>,
     /// Ordered guided tour steps that matched files in this review.
     pub tour: Vec<PlacedTourStep>,
-    /// Notes about files that aren't in this review.
-    pub elsewhere: usize,
+    /// Notes, file summaries and tour steps about files that aren't in this
+    /// review, e.g. ones already approved: `(path, note)`, so the review can still
+    /// show them.
+    pub others: Vec<(String, Note)>,
 }
 
 impl Placed {
@@ -453,6 +568,14 @@ impl Placed {
             .filter(|s| !s.is_empty())
     }
 
+    /// The files the notes in [`Placed::others`] are about, each once.
+    pub fn other_paths(&self) -> Vec<&str> {
+        let mut v: Vec<&str> = self.others.iter().map(|(p, _)| p.as_str()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
     /// Notes placed in the review, file summaries included.
     pub fn total(&self) -> usize {
         self.by_file.iter().map(Vec::len).sum::<usize>()
@@ -493,14 +616,23 @@ pub fn place(notes: &NoteFile, files: &[FileDiff]) -> Placed {
         by_file: vec![Vec::new(); files.len()],
         file_summary: vec![String::new(); files.len()],
         tour: Vec::new(),
-        elsewhere: 0,
+        others: Vec::new(),
     };
     for fnotes in &notes.files {
         let Some(fi) = files
             .iter()
             .position(|f| f.path == fnotes.path || f.old_path.as_deref() == Some(&fnotes.path))
         else {
-            p.elsewhere += fnotes.annotations.len() + usize::from(!fnotes.summary.is_empty());
+            if !fnotes.summary.is_empty() {
+                let summary = Note {
+                    summary: fnotes.summary.clone(),
+                    ..Note::default()
+                };
+                p.others.push((fnotes.path.clone(), summary));
+            }
+            for n in &fnotes.annotations {
+                p.others.push((fnotes.path.clone(), n.clone()));
+            }
             continue;
         };
         let f = &files[fi];
@@ -530,7 +662,15 @@ pub fn place(notes: &NoteFile, files: &[FileDiff]) -> Placed {
             .iter()
             .position(|f| f.path == step.path || f.old_path.as_deref() == Some(&step.path))
         else {
-            p.elsewhere += 1;
+            let as_note = Note {
+                new_range: step.new_range,
+                hunk: step.hunk,
+                summary: step.title.clone(),
+                rationale: step.description.clone(),
+                session: step.session.clone(),
+                ..Note::default()
+            };
+            p.others.push((step.path.clone(), as_note));
             continue;
         };
         let f = &files[fi];
@@ -570,6 +710,8 @@ pub struct Live {
     next: std::time::Instant,
     /// Notes from `--agent-context`, kept on every reload.
     extra: NoteFile,
+    /// The agent session under review: other sessions' notes are left out.
+    session: Option<String>,
 }
 
 impl Live {
@@ -580,12 +722,19 @@ impl Live {
             stamp: stamp(repo),
             next: std::time::Instant::now(),
             extra,
+            session: None,
         }
+    }
+
+    /// Show only what session `id` wrote (and notes from outside any session).
+    pub fn for_session(mut self, id: Option<&str>) -> Live {
+        self.session = id.map(str::to_owned);
+        self
     }
 
     /// Everything to show: the repo's notes and the extra ones.
     pub fn read(&self) -> NoteFile {
-        let mut n = load(&self.repo);
+        let mut n = load(&self.repo).for_session(self.session.as_deref());
         n.merge(self.extra.clone());
         n
     }
@@ -742,7 +891,9 @@ mod tests {
         let p = place(&n, &[file("a.txt", OLD, NEW)]);
         assert_eq!(p.on_hunk(0, 0).next().unwrap().summary, "why B");
         assert_eq!(p.on_hunk(0, 1).next().unwrap().summary, "second");
-        assert_eq!(p.elsewhere, 1);
+        assert_eq!(p.others.len(), 1);
+        assert_eq!(p.others[0].0, "gone.txt");
+        assert_eq!(p.others[0].1.summary, "x");
     }
 
     #[test]
@@ -828,5 +979,93 @@ mod tests {
         assert!(t("src/a.rs:9-3").is_err());
         assert!(t("src/a.rs:0").is_err());
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    fn by(session: &str, summary: &str) -> Note {
+        Note {
+            hunk: Some(1),
+            summary: summary.into(),
+            session: session.into(),
+            ..Note::default()
+        }
+    }
+
+    fn step(session: &str, title: &str) -> TourStep {
+        TourStep {
+            title: title.into(),
+            path: "a".into(),
+            session: session.into(),
+            ..TourStep::default()
+        }
+    }
+
+    #[test]
+    fn a_session_sees_its_own_notes_and_unsessioned_ones() {
+        let mut n = NoteFile::default();
+        n.add("a", by("s1", "mine"));
+        n.add("a", by("s2", "theirs"));
+        n.add("a", by("", "anyone's"));
+        n.add("b", by("s2", "theirs only"));
+        n.add_tour(step("s1", "my step"));
+        n.add_tour(step("s2", "their step"));
+        n.set_summary("", "repo");
+        n.set_summary("s1", "my change");
+        n.set_summary("s2", "their change");
+
+        let mine = n.for_session(Some("s1"));
+        let a: Vec<&str> = mine.files[0]
+            .annotations
+            .iter()
+            .map(|n| n.summary.as_str())
+            .collect();
+        assert_eq!(a, ["mine", "anyone's"]);
+        assert_eq!(mine.files.len(), 1, "b only had the other session's note");
+        assert_eq!(mine.tour.len(), 1);
+        assert_eq!(mine.tour[0].title, "my step");
+        assert_eq!(mine.summary, "my change");
+
+        // A session that wrote no summary falls back to the repo's.
+        assert_eq!(n.for_session(Some("s3")).summary, "repo");
+        // Outside a session everything shows.
+        assert_eq!(n.for_session(None), n);
+    }
+
+    #[test]
+    fn submitting_a_session_keeps_other_sessions_notes() {
+        let mut n = NoteFile::default();
+        n.add("a", by("s1", "mine"));
+        n.add("a", by("s2", "theirs"));
+        n.add_tour(step("s1", "my step"));
+        n.add_tour(step("s2", "their step"));
+        n.set_summary("s1", "my change");
+        n.set_summary("s2", "their change");
+
+        n.forget_for(&["a"], Some("s1"));
+        assert_eq!(n.files[0].annotations, [by("s2", "theirs")]);
+        assert_eq!(n.tour, [step("s2", "their step")]);
+        assert!(!n.session_summaries.contains_key("s1"));
+        assert_eq!(n.session_summaries["s2"], "their change");
+
+        n.forget_for(&["a"], None);
+        assert!(n.is_empty());
+    }
+
+    #[test]
+    fn a_batch_is_filed_under_the_session_that_sent_it() {
+        let mut batch = NoteFile::default();
+        batch.add("a", by("", "x"));
+        batch.add("a", by("other", "y"));
+        batch.add_tour(step("", "t"));
+        batch.summary = "what".into();
+        batch.tag_session("s1");
+        assert_eq!(batch.files[0].annotations[0].session, "s1");
+        assert_eq!(batch.files[0].annotations[1].session, "other");
+        assert_eq!(batch.tour[0].session, "s1");
+        assert!(batch.summary.is_empty());
+        assert_eq!(batch.session_summaries["s1"], "what");
+
+        let text = serde_json::to_string(&batch).unwrap();
+        assert!(text.contains("\"sessionSummaries\""), "{text}");
+        assert_eq!(parse(&text).unwrap(), batch);
     }
 }

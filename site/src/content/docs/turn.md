@@ -57,6 +57,11 @@ What the agent says it did
 : The summary left with `verdict note --summary`, followed by each
   [note](agent-notes.md) the agent added on a hunk or file.
 
+Notes on files not in this review
+: Notes the agent left on files that aren't in the review, such as ones you
+  already approved, with the file and the reasoning. Submitting the review
+  clears them.
+
 Your last review
 : Earlier rejections, comments, and questions on files the agent hasn't touched
   since, plus your previous general message.

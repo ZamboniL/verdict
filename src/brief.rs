@@ -225,6 +225,9 @@ pub fn sections(r: &Review) -> Vec<Section> {
     if let Some(s) = agent_notes(r) {
         out.push(s);
     }
+    if let Some(s) = other_notes(r) {
+        out.push(s);
+    }
     if let Some(s) = last_review(r) {
         out.push(s);
     }
@@ -318,12 +321,37 @@ fn agent_notes(r: &Review) -> Option<Section> {
             ),
         ));
     }
-    if r.notes.elsewhere > 0 {
+    Some(s)
+}
+
+/// Notes the agent wrote about files that aren't in this review, often ones you
+/// already approved: there's no hunk to show them on, so they're listed here.
+fn other_notes(r: &Review) -> Option<Section> {
+    let others = &r.notes.others;
+    if others.is_empty() {
+        return None;
+    }
+    let mut s = Section::new("Notes on files not in this review");
+    for (path, n) in others.iter().take(NOTES_LISTED) {
+        let place = n.place();
+        let meta = if place.is_empty() {
+            path.clone()
+        } else {
+            format!("{path}, {place}")
+        };
+        let mut line = Line::new(Tone::Text, n.summary.clone()).meta(meta);
+        if !n.rationale.is_empty() {
+            line.detail = Some(n.rationale.clone());
+            line.open = true;
+        }
+        s.lines.push(line);
+    }
+    if others.len() > NOTES_LISTED {
         s.lines.push(Line::new(
             Tone::Dim,
             format!(
-                "{} more about files not in this review (verdict notes lists them)",
-                r.notes.elsewhere
+                "…and {} more (verdict notes lists them)",
+                others.len() - NOTES_LISTED
             ),
         ));
     }

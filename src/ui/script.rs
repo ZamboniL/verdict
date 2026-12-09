@@ -106,6 +106,32 @@ fn file_json(f: &FileDiff) -> Value {
     })
 }
 
+/// The agent's notes as the review placed them: its summary, the tour step
+/// titles, and each note as `[path, summary]`.
+fn notes_json(r: &Review) -> Value {
+    let on: Vec<Value> = r
+        .notes
+        .by_file
+        .iter()
+        .enumerate()
+        .flat_map(|(fi, list)| {
+            let path = r.files.get(fi).map(|f| f.path.as_str()).unwrap_or_default();
+            list.iter().map(move |(_, n)| json!([path, n.summary]))
+        })
+        .collect();
+    json!({
+        "summary": r.notes.summary,
+        "tour": r.notes.tour.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(),
+        "on": on,
+        "others": r
+            .notes
+            .others
+            .iter()
+            .map(|(path, n)| json!([path, n.summary]))
+            .collect::<Vec<_>>(),
+    })
+}
+
 struct Run {
     dir: PathBuf,
     seq: usize,
@@ -122,6 +148,7 @@ impl Run {
             "session": r.session,
             "agent_message": r.agent_message,
             "files": r.files.iter().map(file_json).collect::<Vec<_>>(),
+            "notes": notes_json(r),
         });
         if let (Value::Object(m), Value::Object(e)) = (&mut v, extra) {
             m.extend(e);

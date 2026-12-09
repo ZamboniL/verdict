@@ -31,6 +31,13 @@ Default label for notes written with `verdict note` when `--author` isn't
 passed. Without it, notes written inside Claude Code are labeled `Claude`, and
 all others are labeled `Agent`.
 
+## `VERDICT_SESSION`
+
+The agent session `verdict note` files notes under, so only that session's
+review shows them. Without it, verdict uses the agent's own variable
+(`CLAUDE_CODE_SESSION_ID` in Claude Code, `CODEX_THREAD_ID` in Codex). See
+[notes from parallel sessions](agent-notes.md#notes-from-parallel-sessions).
+
 ## `VERDICT_CLAUDE`
 
 Command to run instead of `claude` when
@@ -82,3 +89,4 @@ for the key syntax.
 | `TMUX`, `TMUX_PANE` | detecting tmux for hook reviews and session resumes |
 | `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE` | detecting the display server on Linux |
 | `CLAUDECODE` | detecting when `verdict note` runs inside Claude Code |
+| `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID` | the session `verdict note` files notes under |

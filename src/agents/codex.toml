@@ -2,9 +2,9 @@
 version = 1
 name = "codex"
 display = "Codex"
-# Codex sets CODEX_THREAD_ID for the commands it runs, so `verdict note` inside it
-# signs notes as "Codex".
-author = { env = "CODEX_THREAD_ID", name = "Codex" }
+# Codex sets CODEX_THREAD_ID (its session id) for the commands it runs, so
+# `verdict note` inside it signs notes as "Codex" and files them under that session.
+author = { env = "CODEX_THREAD_ID", name = "Codex", session = "CODEX_THREAD_ID" }
 # Codex's rollout transcript isn't a stable format, so verdict doesn't read it:
 # the review takes the agent's last reply from the Stop hook's input.
 transcript = "none"

@@ -255,12 +255,15 @@ fn load_worktrees(repo: &Path) -> Vec<WorktreeEntry> {
     let Ok(out) = git::run(repo, &["worktree", "list", "--porcelain"]) else {
         return Vec::new();
     };
-    let norm_cur = crate::hook_session::normalize_path(repo);
-    parse_worktrees(&String::from_utf8_lossy(&out), &norm_cur)
+    parse_worktrees(&String::from_utf8_lossy(&out), repo)
 }
 
-/// Parse `git worktree list --porcelain` blocks.
+/// Parse `git worktree list --porcelain` blocks. Both sides are normalized before
+/// comparing with `current_root`, since normalizing can rewrite a path (`/tmp` is
+/// `/private/tmp` on macOS).
 pub fn parse_worktrees(text: &str, current_root: &Path) -> Vec<WorktreeEntry> {
+    let current_root = crate::hook_session::normalize_path(current_root);
+    let current_root = current_root.as_path();
     let mut out = Vec::new();
     let mut path: Option<PathBuf> = None;
     let mut head_short = String::new();

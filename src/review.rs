@@ -254,7 +254,8 @@ impl Review {
         }
         let live = match self.live.take() {
             Some(l) => l,
-            None => notes::Live::new(repo, std::mem::take(&mut self.extra_notes)),
+            None => notes::Live::new(repo, std::mem::take(&mut self.extra_notes))
+                .for_session(self.source.session_id()),
         };
         let raw_notes = live.read();
         let mut order: Vec<usize> = (0..self.files.len()).collect();
@@ -1849,7 +1850,12 @@ impl Review {
                 .iter()
                 .flat_map(|f| std::iter::once(f.path.as_str()).chain(f.old_path.as_deref()))
                 .collect();
-            let _ = notes::update(repo, |n| n.forget(&paths));
+            // Notes on files outside the review were listed in the Turn panel, so
+            // they've been read too.
+            let mut paths = paths;
+            paths.extend(self.notes.other_paths());
+            let session = self.source.session_id();
+            let _ = notes::update(repo, |n| n.forget_for(&paths, session));
         }
         let failed_checks = self
             .checks
@@ -2548,6 +2554,7 @@ pub(crate) mod tests {
             path: "z.rs".into(),
             new_range: Some([1, 1]),
             hunk: None,
+            ..Default::default()
         });
         r.extra_notes.add_tour(notes::TourStep {
             title: "Then check a".into(),
@@ -2555,6 +2562,7 @@ pub(crate) mod tests {
             path: "a.rs".into(),
             new_range: None,
             hunk: Some(1),
+            ..Default::default()
         });
         r.prepare_fast(&repo);
 

@@ -2,8 +2,9 @@
 version = 1
 name = "claude"
 display = "Claude Code"
-# Inside Claude Code, `verdict note` signs notes as "Claude".
-author = { env = "CLAUDECODE", name = "Claude" }
+# Inside Claude Code, `verdict note` signs notes as "Claude", and files them under
+# the session in CLAUDE_CODE_SESSION_ID so only that session's review shows them.
+author = { env = "CLAUDECODE", name = "Claude", session = "CLAUDE_CODE_SESSION_ID" }
 # What Claude Code's transcripts look like, for the turn panel and last reply.
 transcript = "claude-jsonl"
 

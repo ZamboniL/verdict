@@ -17,7 +17,8 @@
 //! - where `verdict setup` installs the hooks, the skill and the commit
 //!   permission (`[install]`);
 //! - how to read the agent's transcript (`transcript`), and which environment
-//!   variable means a command runs inside the agent (`author`).
+//!   variable means a command runs inside the agent, and which holds its session
+//!   id (`author`).
 //!
 //! Everything the hooks do between those edges ([`crate::hook_session`], the
 //! review, the feedback message) is the same for every agent, so supporting one
@@ -387,6 +388,10 @@ pub struct Author {
     /// Set in the environment of commands the agent runs.
     pub env: String,
     pub name: String,
+    /// The variable holding the agent's session id (the one its hooks send), so
+    /// `verdict note` can tell which session's review a note belongs to.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -828,6 +833,22 @@ pub fn default() -> &'static Agent {
 /// recorded, or from an agent this build doesn't know, get the default.
 pub fn for_session(name: Option<&str>) -> &'static Agent {
     name.and_then(get).unwrap_or_else(default)
+}
+
+/// The agent session a command runs in: `VERDICT_SESSION`, or the session
+/// variable of the agent whose `author` variable is set. Empty outside any.
+pub fn session_here() -> String {
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+    if let Some(id) = var("VERDICT_SESSION") {
+        return id.trim().to_owned();
+    }
+    all()
+        .iter()
+        .filter_map(|a| a.author.as_ref())
+        .filter(|a| std::env::var_os(&a.env).is_some())
+        .find_map(|a| var(a.session.as_deref()?))
+        .map(|id| id.trim().to_owned())
+        .unwrap_or_default()
 }
 
 /// The author of notes written from inside an agent, by its environment.

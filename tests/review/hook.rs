@@ -1280,3 +1280,151 @@ fn hook_routes_into_running_inbox_when_enabled() {
     assert_eq!(reply["decision"], "block");
     assert!(reply["reason"].as_str().unwrap().contains("keep one"));
 }
+
+#[test]
+fn inbox_closed_before_submit_ends_the_turn() {
+    let w = World::with("inbox-closed", &[("a.txt", "one\n")]);
+    let cfg_dir = w.home.join(".config").join("verdict");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("config.toml"),
+        "version = 1\n\n[ui]\ninbox = true\n",
+    )
+    .unwrap();
+
+    let mut inbox = w.review(&["inbox"]);
+    inbox.open().unwrap();
+
+    let a = Agent::new(&w, "closed-sess");
+    a.prompt("Rename one");
+    a.edit("a.txt", "two\n");
+    let mut stop_cmd = w.verdict(&["hook"]);
+    stop_cmd
+        .env("VERDICT_INBOX", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let payload = json!({
+        "hook_event_name": "Stop",
+        "session_id": "closed-sess",
+        "cwd": w.repo,
+        "transcript_path": a.transcript,
+    })
+    .to_string();
+    let hook_handle = std::thread::spawn(move || {
+        use std::io::Write;
+        let mut child = stop_cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    });
+
+    inbox.send(
+        json!({ "do": "wait_inbox", "min_items": 1, "waiting_hook": true, "timeout_ms": 10_000 }),
+    );
+    inbox.expect("inbox_update");
+    // Close the inbox without submitting: the agent may stop.
+    inbox.quit();
+    inbox.finish();
+    let hook_out = hook_handle.join().unwrap();
+    assert!(hook_out.status.success(), "{hook_out:?}");
+    assert_eq!(Agent::blocked(&hook_out), None);
+
+    // The next turn only chats, so its Stop has nothing to review.
+    a.prompt("capital of France?");
+    a.says("Paris.");
+    let mut r = a.stop();
+    assert!(r.open().is_none(), "the closed turn's files came back");
+    r.finish();
+}
+
+#[test]
+fn a_session_review_shows_only_that_sessions_notes() {
+    let w = World::with("notes-per-session", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let note = |session: &str, args: &[&str]| {
+        let out = w
+            .verdict(&[&["note"], args].concat())
+            .env("VERDICT_SESSION", session)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+
+    let one = Agent::new(&w, "s1");
+    one.prompt("change a");
+    one.edit("a.txt", "A\n");
+    note("s1", &["a.txt:1", "Uppercased a"]);
+    note("s1", &["--tour", "a.txt:1", "Start with a"]);
+    note("s1", &["--summary", "Uppercase a"]);
+
+    // Another session working in the same repo writes about the same file.
+    let two = Agent::new(&w, "s2");
+    two.prompt("change b");
+    two.edit("b.txt", "B\n");
+    note("s2", &["a.txt:1", "Not this session's note"]);
+    note("s2", &["--tour", "a.txt:1", "Not this session's step"]);
+    note("s2", &["--summary", "Uppercase b"]);
+
+    let mut r = one.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["a.txt"]);
+    assert_eq!(s.0["notes"]["summary"], "Uppercase a");
+    assert_eq!(s.0["notes"]["tour"], json!(["Start with a"]));
+    assert_eq!(s.0["notes"]["on"], json!([["a.txt", "Uppercased a"]]));
+    r.approve_all();
+    r.submit();
+    r.finish();
+
+    // Submitting s1's review cleared only s1's notes: s2's are still there.
+    let left = w.verdict(&["notes", "--json"]).output().unwrap();
+    let left: Value = serde_json::from_slice(&left.stdout).unwrap();
+    assert_eq!(
+        left["files"][0]["annotations"][0]["summary"],
+        "Not this session's note"
+    );
+    assert_eq!(left["tour"][0]["title"], "Not this session's step");
+    assert_eq!(left["sessionSummaries"], json!({ "s2": "Uppercase b" }));
+}
+
+#[test]
+fn a_note_on_an_approved_file_is_listed_and_then_cleared() {
+    let w = World::with("notes-approved", &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let a = Agent::new(&w, "s1");
+    a.prompt("change a");
+    a.edit("a.txt", "A\n");
+    let mut r = a.stop();
+    r.open().unwrap();
+    r.approve_all();
+    r.submit();
+    r.finish();
+
+    // Next turn: the agent changes b, and explains a, which is already approved.
+    a.prompt("change b");
+    a.edit("b.txt", "B\n");
+    let out = w
+        .verdict(&["note", "a.txt:1", "Uppercased for the header"])
+        .env("VERDICT_SESSION", "s1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    let mut r = a.stop();
+    let s = r.open().unwrap();
+    assert_eq!(s.files(), ["b.txt"]);
+    assert_eq!(
+        s.0["notes"]["others"],
+        json!([["a.txt", "Uppercased for the header"]])
+    );
+    r.approve_all();
+    r.submit();
+    r.finish();
+
+    // It was shown, so submitting cleared it like the others.
+    let left = w.verdict(&["notes", "--json"]).output().unwrap();
+    let left: Value = serde_json::from_slice(&left.stdout).unwrap();
+    assert_eq!(left["files"], json!([]), "{left}");
+}

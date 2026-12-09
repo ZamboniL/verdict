@@ -149,6 +149,7 @@ impl Hook {
         if let Some(author) = &self.agent.author {
             cmd.env(&author.env, &self.input.session);
         }
+        cmd.env("VERDICT_SESSION", &self.input.session);
         let Ok(out) = cmd.output() else {
             return false;
         };
@@ -212,7 +213,7 @@ impl Hook {
         }
         let review_cfg = config::load_for(&review_root);
         if state.gate_bounces < review_cfg.gate_max_bounces
-            && let Some(msg) = gate_message(&review_root, &files, &review_cfg)
+            && let Some(msg) = gate_message(&review_root, sess, &files, &review_cfg)
         {
             hook_session::record_gate_bounce(sess);
             println!("{}", self.agent.block_reply(&msg));
@@ -246,6 +247,9 @@ impl Hook {
                 crate::inbox::RouteResult::ClosedBeforeSubmit => {
                     // The inbox closed before reviewing this session: let the agent stop
                     // without losing the captured diffs (reviewable later in `verdict inbox`).
+                    // The turn still ends, so the next prompt starts a fresh one and its
+                    // Stop doesn't review this turn's files again.
+                    hook_session::finish_stop(sess, false, None, turn_to);
                     self.allow(Event::Stop);
                     return;
                 }
@@ -456,6 +460,7 @@ fn try_commit(session: &str, message: &str) -> Result<Vec<String>, String> {
 /// flag at or above its threshold has no agent note explaining it.
 fn gate_message(
     repo: &Path,
+    session: &str,
     files: &[crate::diff::FileDiff],
     cfg: &config::ReviewConfig,
 ) -> Option<String> {
@@ -469,7 +474,9 @@ fn gate_message(
     }
     let insights = crate::risk::analyze(Some(repo), files, cfg);
     let placed = crate::notes::place(
-        &crate::notes::Live::new(repo, crate::notes::NoteFile::default()).read(),
+        &crate::notes::Live::new(repo, crate::notes::NoteFile::default())
+            .for_session(Some(session))
+            .read(),
         files,
     );
 

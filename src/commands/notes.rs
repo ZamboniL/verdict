@@ -24,8 +24,12 @@ pub enum Confidence {
 To answer a question from the reviewer's last review, write the answer as a note on
 the same lines: it shows right under the question in the next review.
 
-Notes are kept in .git/verdict/notes.json until a review of those files is
-submitted. `verdict notes` lists them."
+Notes are kept in .git/verdict/notes.json until a review that shows them is
+submitted. `verdict notes` lists them.
+
+Inside an agent session (or with VERDICT_SESSION set), each note, tour step and
+summary is filed under that session, and only its review shows them, so
+parallel sessions in one repository don't see each other's notes."
 )]
 pub struct NoteArgs {
     /// Reason shown after the summary
@@ -126,6 +130,7 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
         .map(|v| v.get_name().to_owned())
         .unwrap_or_default();
     let (repo, cwd) = repo_here()?;
+    let session = crate::agents::session_here();
     if args.stdin {
         let mut text = String::new();
         std::io::stdin()
@@ -135,7 +140,10 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
             let steps = parse_tour_batch(&repo, &cwd, &text)?;
             let n = steps.len();
             notes::update(&repo, |all| {
-                for step in steps {
+                for mut step in steps {
+                    if step.session.is_empty() {
+                        step.session.clone_from(&session);
+                    }
                     all.add_tour(step);
                 }
             })?;
@@ -154,6 +162,7 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
         for step in &mut batch.tour {
             step.path = step.path.trim_start_matches("./").replace('\\', "/");
         }
+        batch.tag_session(&session);
         let n = batch.count();
         notes::update(&repo, |all| all.merge(batch))?;
         return Ok(format!("verdict: added {n} note(s)"));
@@ -163,7 +172,7 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
         if text.trim().is_empty() {
             return Err("--summary needs the summary text".into());
         }
-        notes::update(&repo, |n| n.summary = text.trim().to_owned())?;
+        notes::update(&repo, |n| n.set_summary(&session, &text))?;
         return Ok("verdict: summary saved".into());
     }
     let Some((target, rest)) = args.pos.split_first() else {
@@ -189,6 +198,7 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
             } else {
                 args.hunk.map(std::num::NonZeroUsize::get)
             },
+            session: session.clone(),
         };
         let mut num = 0;
         notes::update(&repo, |n| {
@@ -208,6 +218,7 @@ fn note_inner(args: NoteArgs) -> Result<String, String> {
         rationale: why.trim().to_owned(),
         author,
         confidence,
+        session,
     };
     let place = note.place();
     notes::update(&repo, |n| n.add(&path, note))?;
@@ -275,6 +286,7 @@ fn parse_tour_batch(repo: &Path, cwd: &Path, text: &str) -> Result<Vec<notes::To
             path,
             new_range: lines,
             hunk: None,
+            session: String::new(),
         });
     }
     if steps.is_empty() {
@@ -333,6 +345,10 @@ pub fn render(n: &NoteFile) -> String {
     let mut s = String::new();
     if !n.summary.is_empty() {
         s.push_str(&format!("Summary: {}\n\n", n.summary));
+    }
+    for (session, summary) in &n.session_summaries {
+        let short: String = session.chars().take(8).collect();
+        s.push_str(&format!("Summary (session {short}): {summary}\n\n"));
     }
     if !n.tour.is_empty() {
         s.push_str("Tour:\n");
