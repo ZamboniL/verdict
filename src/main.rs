@@ -9,6 +9,7 @@ mod diff;
 mod draft;
 mod followup;
 mod git;
+mod git_history;
 mod github;
 mod highlight;
 mod hook_session;
